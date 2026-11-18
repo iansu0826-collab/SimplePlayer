@@ -1,0 +1,47 @@
+//! 判斷檔案是否在網路磁碟(SMB / NFS 等)上。
+
+use std::path::Path;
+
+#[cfg(windows)]
+pub fn is_network(p: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let s = p.to_string_lossy();
+    // \\server\share、\\?\UNC\server\share
+    if s.starts_with(r"\\?\UNC\") || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\")) {
+        return true;
+    }
+    let body = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let b = body.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let root: Vec<u16> = std::ffi::OsStr::new(&format!("{}:\\", b[0] as char))
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        return unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE;
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn is_network(p: &Path) -> bool {
+    // 測試用:把某個路徑前綴當作網路磁碟
+    if let Ok(prefix) = std::env::var("SP_DEBUG_NET_PREFIX") {
+        if p.to_string_lossy().starts_with(&prefix) {
+            return true;
+        }
+    }
+    let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else { return false };
+    let ps = p.to_string_lossy();
+    let mut best: Option<(usize, bool)> = None;
+    for line in mounts.lines() {
+        let mut it = line.split_whitespace();
+        let (_, Some(mnt), Some(fs)) = (it.next(), it.next(), it.next()) else { continue };
+        if ps.starts_with(mnt) && best.map(|(l, _)| mnt.len() > l).unwrap_or(true) {
+            let net = matches!(fs, "cifs" | "smb3" | "smbfs" | "nfs" | "nfs4" | "fuse.sshfs" | "9p");
+            best = Some((mnt.len(), net));
+        }
+    }
+    best.map(|(_, n)| n).unwrap_or(false)
+}

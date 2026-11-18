@@ -1,0 +1,1127 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod assoc;
+mod display;
+mod features;
+mod fontmap;
+mod fsanim;
+mod ipc;
+mod winstate;
+mod ytlist;
+mod tabs;
+mod sort;
+mod subs;
+mod translate;
+mod localtr;
+mod substyle;
+mod netfs;
+mod playlist;
+mod scan;
+mod mpv;
+mod store;
+mod thumb;
+mod ui;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
+    RichText, Sense, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Vec2,
+};
+use eframe::{egui_glow, glow};
+use glow::HasContext as _;
+use mpv::{Mpv, RenderContext};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use store::{ResumeDb, Settings};
+use thumb::ThumbWorker;
+use features::is_url_path;
+
+const MAX_ZOOM: f32 = 10.0;
+
+#[cfg(feature = "alloc-stats")]
+pub(crate) mod alloc_stats {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    pub static BYTES: AtomicIsize = AtomicIsize::new(0);
+    pub static COUNT: AtomicIsize = AtomicIsize::new(0);
+    pub struct Counting;
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let p = System.alloc(l);
+            if !p.is_null() {
+                BYTES.fetch_add(l.size() as isize, Ordering::Relaxed);
+                COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            p
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            System.dealloc(p, l);
+            BYTES.fetch_sub(l.size() as isize, Ordering::Relaxed);
+            COUNT.fetch_sub(1, Ordering::Relaxed);
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            let q = System.realloc(p, l, n);
+            if !q.is_null() {
+                BYTES.fetch_add(n as isize - l.size() as isize, Ordering::Relaxed);
+            }
+            q
+        }
+    }
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+}
+
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// 單一視窗:在視窗建立前收到的訊息,要等 egui 啟動後才能喚醒畫面
+static IPC_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// 除錯計時(SP_DEBUG_LOG 開啟時輸出「距程式啟動幾毫秒」)。
+pub(crate) fn dbg_t(label: &str) {
+    if std::env::var_os("SP_DEBUG_LOG").is_some() {
+        let t = START.get_or_init(Instant::now).elapsed();
+        eprintln!("[{:>7.1} ms] {label}", t.as_secs_f64() * 1000.0);
+    }
+}
+
+/// 啟動計時:第幾個 egui 畫面、第一個影片畫面是否已繪製(只用於 SP_DEBUG_LOG)
+pub(crate) static DBG_FRAME_NO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static DBG_FIRST_VIDEO: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+pub(crate) fn dbg_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SP_DEBUG_LOG").is_some())
+}
+/// 播放中每幀 CPU 時間統計(微秒總和、幀數、mpv 實際繪製次數、上次輸出時間)
+pub(crate) struct FrameStats {
+    pub sum_us: u64,
+    pub max_us: u64,
+    pub frames: u32,
+    pub renders: u32,
+    pub since: Option<Instant>,
+}
+pub(crate) static DBG_STATS: Mutex<FrameStats> =
+    Mutex::new(FrameStats { sum_us: 0, max_us: 0, frames: 0, renders: 0, since: None });
+
+/// 從行程建立到現在經過的毫秒數(含 Windows 載入執行檔與靜態相依 DLL 的時間)
+#[cfg(windows)]
+fn ms_since_process_creation() -> Option<f64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let z = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut c, mut e, mut k, mut u, mut now) = (z(), z(), z(), z(), z());
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) } != 0;
+    if !ok {
+        return None;
+    }
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    let v = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    Some(v(&now).saturating_sub(v(&c)) as f64 / 10_000.0)
+}
+const MAX_CHAPTERS: usize = 2000;
+const APP_TITLE: &str = "簡易播放器";
+const VIDEO_EXTS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg",
+    "3gp", "ogv", "vob", "rmvb",
+];
+const SPEEDS: &[f64] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+const ACCENT: Color32 = Color32::from_rgb(0xff, 0x45, 0x45);
+
+// ============================================================================
+// 小工具
+// ============================================================================
+
+fn fmt_time(secs: f64) -> String {
+    let s = if secs.is_finite() && secs > 0.0 { secs as u64 } else { 0 };
+    let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
+fn is_video(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn natural_key(s: &str) -> Vec<(u8, String, u64)> {
+    let mut out = Vec::new();
+    let mut digits = String::new();
+    let mut text = String::new();
+    let flush_d = |d: &mut String, out: &mut Vec<(u8, String, u64)>| {
+        if !d.is_empty() {
+            out.push((0, String::new(), d.parse::<u64>().unwrap_or(u64::MAX)));
+            d.clear();
+        }
+    };
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            if !text.is_empty() {
+                out.push((1, text.to_lowercase(), 0));
+                text.clear();
+            }
+            digits.push(ch);
+        } else {
+            flush_d(&mut digits, &mut out);
+            text.push(ch);
+        }
+    }
+    flush_d(&mut digits, &mut out);
+    if !text.is_empty() {
+        out.push((1, text.to_lowercase(), 0));
+    }
+    out
+}
+
+fn pictures_dir() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures"))
+    } else {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures"))
+    };
+    base.unwrap_or_else(std::env::temp_dir).join("SimplePlayer")
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        for n in ["msjh.ttc", "msyh.ttc", "mingliu.ttc", "simsun.ttc", "YuGothM.ttc", "malgun.ttf"] {
+            cands.push(win.join("Fonts").join(n));
+        }
+    } else {
+        for n in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        ] {
+            cands.push(PathBuf::from(n));
+        }
+    }
+    // 只載入第一個找到的 CJK 字型,避免多載浪費記憶體。
+    // 用記憶體映射而不是整檔讀入:只有用到的字形頁面才會載入,也不算私有記憶體
+    for p in cands {
+        if let Some(map) = fontmap::MappedFile::open(&p) {
+            fonts
+                .font_data
+                .insert("cjk".to_owned(), Arc::new(egui::FontData::from_blob(Arc::new(map), 0)));
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                if let Some(list) = fonts.families.get_mut(&fam) {
+                    list.push("cjk".to_owned());
+                }
+            }
+            break;
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn make_icon() -> egui::IconData {
+    let n = 64usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let r = 12.0f32;
+            // 圓角方塊
+            let dx = (fx - 32.0).abs() - (32.0 - r - 2.0);
+            let dy = (fy - 32.0).abs() - (32.0 - r - 2.0);
+            let inside = dx.max(0.0).hypot(dy.max(0.0)) <= r && dx.max(dy) <= r;
+            if !inside {
+                continue;
+            }
+            let i = (y * n + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[0x22, 0x26, 0x30, 255]);
+            // 播放三角形
+            let (ax, ay, bx, by, cx, cy) = (24.0f32, 18.0, 24.0, 46.0, 47.0, 32.0);
+            let d = |px: f32, py: f32, qx: f32, qy: f32, rx: f32, ry: f32| (px - rx) * (qy - ry) - (qx - rx) * (py - ry);
+            let (d1, d2, d3) = (d(fx, fy, ax, ay, bx, by), d(fx, fy, bx, by, cx, cy), d(fx, fy, cx, cy, ax, ay));
+            let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+            let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+            if !(neg && pos) {
+                rgba[i..i + 4].copy_from_slice(&[0xff, 0x45, 0x45, 255]);
+            }
+        }
+    }
+    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+// ============================================================================
+// GL 共用狀態(給 paint callback 用)
+// ============================================================================
+
+struct GlState {
+    render: Option<RenderContext>,
+    tex: glow::Texture,
+    fbo: glow::Framebuffer,
+    size: (i32, i32),
+    dump: Option<PathBuf>,
+}
+unsafe impl Send for GlState {}
+
+struct Notifier {
+    ctx: egui::Context,
+    redraw: Arc<AtomicBool>,
+}
+
+unsafe extern "C" fn on_render_update(data: *mut c_void) {
+    let n = &*(data as *const Notifier);
+    n.redraw.store(true, Ordering::Release);
+    n.ctx.request_repaint();
+}
+
+unsafe extern "C" fn on_mpv_wakeup(data: *mut c_void) {
+    let n = &*(data as *const Notifier);
+    n.ctx.request_repaint();
+}
+
+fn alloc_texture(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32) {
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            w,
+            h,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        gl.bind_texture(glow::TEXTURE_2D, None);
+    }
+}
+
+fn dump_fbo(gl: &glow::Context, fbo: glow::Framebuffer, w: i32, h: i32, path: &Path) {
+    unsafe {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        // 儲存成 PPM(P6),上下翻轉成一般影像方向(FBO 本身是翻轉的,再翻一次等於原樣)
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for y in 0..h as usize {
+            let row = &buf[y * w as usize * 4..(y + 1) * w as usize * 4];
+            for x in 0..w as usize {
+                out.extend_from_slice(&row[x * 4..x * 4 + 3]);
+            }
+        }
+        let _ = std::fs::write(path, out);
+    }
+}
+
+// ============================================================================
+// 播放狀態
+// ============================================================================
+
+#[derive(Default, Clone)]
+struct PState {
+    pos: f64,
+    dur: f64,
+    paused: bool,
+    volume: f64,
+    mute: bool,
+    speed: f64,
+    dw: i64,
+    dh: i64,
+    chapter: i64,
+    title: String,
+    buffering: bool,
+    loaded: bool,
+}
+
+struct Chapter {
+    time: f64,
+    title: String,
+}
+
+struct App {
+    mpv: Arc<Mpv>,
+    gl: Arc<Mutex<GlState>>,
+    redraw: Arc<AtomicBool>,
+    tex_id: Option<TextureId>,
+    tex_raw: glow::Texture,
+
+    st: PState,
+    settings: Settings,
+    resume: ResumeDb,
+
+    playlist: Vec<PathBuf>,
+    idx: usize,
+    cur_path: Option<PathBuf>,
+    chapters: Vec<Chapter>,
+
+    // 縮放 / 平移(單位:egui points,相對於視訊區域中心)
+    zoom: f32,
+    off: Vec2,
+    applied_view: (f64, f64, f64),
+
+    // 介面
+    fullscreen: bool,
+    last_activity: Instant,
+    ctrl_rect: Rect,
+    show_playlist: bool,
+    show_help: bool,
+    error: Option<String>,
+    osd: Option<(String, Instant)>,
+    chap_osd: Option<(String, Instant)>,
+    last_title: String,
+
+    // 進度條
+    drag_t: Option<f64>,
+    last_drag_seek: Instant,
+    last_drag_sent: f64,
+
+    // 縮圖預覽
+    thumbs: ThumbWorker,
+    thumb_cache: HashMap<i64, TextureHandle>,
+    thumb_order: VecDeque<i64>,
+    last_thumb: Option<TextureHandle>,
+    last_thumb_req: i64,
+
+    // 除錯 / 自動測試(環境變數控制,正常使用不會啟用)
+    dbg_frames: u32,
+    dbg_dump: Option<String>,
+    dbg_thumb: Option<f64>,
+    dbg_off: Option<(f32, f32, f32)>,
+    vrect: Rect,
+
+    // 音軌 / 字幕
+    tracks: Vec<features::Track>,
+    aid: String,
+    sid: String,
+    sub_delay: f64,
+    audio_delay: f64,
+    sub_visible: bool,
+    // A-B 循環
+    ab: (Option<f64>, Option<f64>),
+    // 剪貼簿與背景工作訊息
+    clip: Arc<Mutex<Option<arboard::Clipboard>>>,
+    clip_tx: std::sync::mpsc::Sender<features::ClipMsg>,
+    clip_rx: std::sync::mpsc::Receiver<features::ClipMsg>,
+    clip_busy: Arc<AtomicBool>,
+    // 網址串流
+    show_url: bool,
+    url_input: String,
+    url_focused: bool,
+    ytdlp: Option<PathBuf>,
+    last_errors: VecDeque<String>,
+    // 畫質
+    quality_defaults: Vec<(String, String)>,
+    adjust: [f64; 4],
+    hwdec_cur: String,
+    // 全螢幕轉場
+    fs_anim: Option<fsanim::FsAnim>,
+    fs_pending: Option<Instant>,
+    fs_saved: Option<Rect>,
+    fs_inner_before: Option<Rect>,
+    // 預設播放器詢問
+    show_default_prompt: bool,
+    // 音量平衡(YouTube 標準)
+    agc_gain: f64,
+    agc_valid: bool,
+    agc_pending: bool,
+    agc_last: Instant,
+    // 插幀:偵測到的螢幕更新率
+    detected_hz: Option<f64>,
+    hz_check: Option<Instant>,
+    // 背景掃描 / 播放清單
+    scan_gen: u64,
+    scan_tx: std::sync::mpsc::Sender<scan::ScanResult>,
+    scan_rx: std::sync::mpsc::Receiver<scan::ScanResult>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    scanning: bool,
+    sub_cache: HashMap<PathBuf, Vec<PathBuf>>,
+    subs_added_for: Option<PathBuf>,
+    pl_filter: String,
+    pl_view: Vec<usize>,
+    pl_view_len: usize,
+    pl_dirty: bool,
+    pl_scroll_to_current: bool,
+    // 網路磁碟
+    cur_is_net: bool,
+    net_profile_set: bool,
+    net_defaults: Vec<(String, String)>,
+    // 單一視窗
+    ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Msg>>,
+    ipc_last: Option<Instant>,
+    ipc_burst: Vec<PathBuf>,
+    // 繪圖後端
+    is_angle: bool,
+    gl_version: String,
+    gl_renderer: String,
+    // 記住視窗大小 / 位置
+    win_fix_done: bool,
+    win_settle: Option<Instant>,
+    win_dirty: Option<Instant>,
+    // YouTube 播放清單匯入
+    /// 清單項目(watch 網址)→ 影片標題,給清單視窗顯示
+    yt_titles: HashMap<PathBuf, String>,
+    yt_gen: u64,
+    yt_tx: std::sync::mpsc::Sender<ytlist::Fetched>,
+    yt_rx: std::sync::mpsc::Receiver<ytlist::Fetched>,
+    yt_cancel: Option<Arc<AtomicBool>>,
+    yt_loading: bool,
+    /// 清單中連續無法播放的次數(避免整份清單都失敗時無限跳過)
+    yt_fail_streak: u32,
+    /// 預先解析的下一部
+    yt_prefetch: Option<features::Prefetch>,
+    /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
+    yt_prefetch_used: Option<PathBuf>,
+    /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
+    vcodec: String,
+    /// 串流中斷時的自動重連:(哪個網址, 已重試次數, 上次重試時間, 從哪個位置重開)
+    stream_retry: Option<(PathBuf, u32, Instant, f64)>,
+    /// 已經檢查過 AV1 解碼方式的影片(每部只查一次)
+    av1_checked_for: Option<PathBuf>,
+    // 播放清單分頁(見 tabs.rs)
+    tabs: Vec<tabs::Tab>,
+    /// 播放中的分頁:它的清單就是上面的 playlist / idx / yt_titles
+    play_tab: usize,
+    /// 清單視窗正在看的分頁
+    view_tab: usize,
+    /// 保存的分頁有變動,等這個時間後寫檔
+    tabs_dirty: Option<Instant>,
+    tabs_sig: (usize, usize, usize),
+    /// 重新命名中的分頁與輸入框內容
+    tab_rename: Option<(usize, String)>,
+    // 播放清單排序(見 sort.rs)
+    sort_tx: std::sync::mpsc::Sender<tabs::SortDone>,
+    sort_rx: std::sync::mpsc::Receiver<tabs::SortDone>,
+    /// 正在背景讀取檔案時間
+    sort_busy: bool,
+    // 字幕(見 subs.rs)
+    /// 已經自動選過字幕的影片
+    sub_autoselected_for: Option<PathBuf>,
+    /// 這部影片已經檢查過(要不要轉換 / 翻譯)的外部字幕檔
+    sub_seen: std::collections::HashSet<PathBuf>,
+    /// 我們產生的字幕檔(不再拿來轉換)
+    sub_generated: std::collections::HashSet<PathBuf>,
+    /// 產生的字幕檔 → 它的來源字幕檔(雙語字幕用)
+    sub_sources: HashMap<PathBuf, PathBuf>,
+    /// 我們產生的字幕檔 → 字幕軌標題
+    sub_titles: HashMap<PathBuf, String>,
+    /// 正在 sub-reload 本機翻譯的字幕(期間 mpv 短暫沒有選字幕)
+    sub_reloading: bool,
+    /// 本機翻譯:模型下載工作、測試結果
+    local_install: Option<Arc<localtr::InstallJob>>,
+    local_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    local_msg: String,
+    /// 目前播放位置(秒,f64 位元):本機翻譯從這裡開始翻
+    play_pos: Arc<std::sync::atomic::AtomicU64>,
+    /// 每換一部影片加一:背景翻譯用來判斷該不該停
+    video_gen: Arc<std::sync::atomic::AtomicU64>,
+    sub_tx: std::sync::mpsc::Sender<subs::SubJobDone>,
+    sub_rx: std::sync::mpsc::Receiver<subs::SubJobDone>,
+    // 字幕翻譯設定視窗
+    show_trans_settings: bool,
+    /// 輸入中的 API 金鑰(只在視窗開著時存在記憶體,儲存後清空)
+    key_input: String,
+    key_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    key_test_msg: String,
+    // 字幕樣式視窗
+    show_sub_style: bool,
+    /// 目前設給 mpv 的 secondary-sid(雙語字幕的原文,在最下排)
+    secondary_sid: String,
+    /// 雙語字幕:目前這句原文估計的行數(決定繁中要往上移多少)
+    bil_lines: u32,
+    /// 目前設給 mpv 的 sub-pos
+    sub_pos_set: i64,
+    /// 主字幕這一句估計的行數(0 = 畫面上沒有字幕)
+    sub_lines: u32,
+    /// 長按左鍵拖曳字幕的狀態
+    sub_press: Option<substyle::SubPress>,
+    /// 設定有變動,稍後存檔(拖動滑桿時不要每一格都寫檔)
+    settings_dirty: Option<Instant>,
+    // SP_DEBUG_SORT 測試用
+    dbg_sort_step: usize,
+    dbg_sort_logged: usize,
+    dbg_sort_done: bool,
+}
+
+impl App {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        api: Arc<mpv::Api>,
+        files: Vec<PathBuf>,
+        ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Msg>>,
+    ) -> Result<Self, String> {
+        dbg_t("App::new entered (window + GL ready)");
+        let _ = IPC_CTX.set(cc.egui_ctx.clone());
+        setup_fonts(&cc.egui_ctx);
+        dbg_t("setup_fonts done (file read)");
+        let settings = Settings::load();
+        let gl = cc.gl.as_ref().ok_or("目前的繪圖後端沒有提供 OpenGL")?.clone();
+        let (gl_version, gl_renderer) = unsafe {
+            (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::RENDERER))
+        };
+        let is_angle = gl_version.contains("ANGLE") || gl_renderer.contains("ANGLE");
+        dbg_t(&format!("GL: {gl_version} | {gl_renderer}"));
+        let get_proc = cc
+            .get_proc_address
+            .as_ref()
+            .ok_or("無法取得 OpenGL 函式載入器")?
+            .clone();
+
+        // ---- mpv ----
+        dbg_t("settings loaded (2nd) + GL strings");
+        let mpv = Mpv::new(api.clone())?;
+        let hw = hwdec_value(&settings.hwdec);
+        for (k, v) in [
+            ("config", "no"),
+            ("terminal", "no"),
+            ("vo", "libmpv"),
+            ("hwdec", hw),
+            ("keep-open", "yes"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("osc", "no"),
+            ("osd-level", "0"),
+            ("resume-playback", "no"),
+            ("save-position-on-quit", "no"),
+            // 不跟隨影片檔內的外部參照(例如 QuickTime 參照影片指向其他檔案或網址)
+            ("access-references", "no"),
+            ("load-scripts", "no"),
+            ("idle", "yes"),
+            ("audio-client-name", "SimplePlayer"),
+            ("demuxer-max-bytes", "64MiB"),
+            ("demuxer-max-back-bytes", "24MiB"),
+            ("cursor-autohide", "no"),
+        ] {
+            mpv.option(k, v);
+        }
+        if settings.compat_render {
+            mpv.option("gpu-dumb-mode", "yes");
+        }
+        // 硬體解碼直通用的 interop:預設 mpv 會逐一嘗試全部,其中 CUDA 會呼叫 cuInit,
+        // 在雙顯示卡筆電上會喚醒休眠中的 NVIDIA 獨顯,實測讓啟動多花 0.7~1.4 秒,
+        // 而且只有「OpenGL 後端 + NVIDIA 負責繪圖」時才可能成功。複製模式不需要 interop。
+        mpv.option("gpu-hwdec-interop", hwdec_interop(is_angle, &gl_renderer));
+        // shader 快取:config=no 時 mpv 沒有快取資料夾,每次開檔都要重新編譯 shader
+        if let Some(dir) = shader_cache_dir() {
+            mpv.option("gpu-shader-cache-dir", &dir.to_string_lossy());
+        }
+        // 排錯用:SP_MPV_OPTS="key=value,key=value" 額外傳給 mpv
+        if let Ok(extra) = std::env::var("SP_MPV_OPTS") {
+            for kv in extra.split(',') {
+                if let Some((k, v)) = kv.split_once('=') {
+                    mpv.option(k.trim(), v.trim());
+                }
+            }
+        }
+        mpv.option("volume", &format!("{}", settings.volume));
+        mpv.option("mute", if settings.mute { "yes" } else { "no" });
+        App::init_options(&mpv, &settings, &gl_renderer);
+        dbg_t("mpv_create + options set");
+        mpv.initialize()?;
+        dbg_t("mpv_initialize done");
+
+        let mut tex_raw = None;
+        let mut fbo_raw = None;
+        unsafe {
+            let tex = gl.create_texture().map_err(|e| format!("建立紋理失敗: {e}"))?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            for (p, v) in [
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            alloc_texture(&gl, tex, 16, 16);
+            let fbo = gl.create_framebuffer().map_err(|e| format!("建立 FBO 失敗: {e}"))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                return Err(format!("FBO 不完整 (0x{status:x})"));
+            }
+            tex_raw = Some(tex);
+            fbo_raw = Some(fbo);
+        }
+        let (tex_raw, fbo_raw) = (tex_raw.unwrap(), fbo_raw.unwrap());
+
+        // 載入器留存到程式結束(只配置一次)
+        let get_proc: &'static std::sync::Arc<dyn Fn(&std::ffi::CStr) -> *const c_void + Send + Sync> =
+            Box::leak(Box::new(get_proc));
+        let render = RenderContext::new(&mpv, &**get_proc)?;
+        dbg_t("mpv render context created");
+        let redraw = Arc::new(AtomicBool::new(true));
+        // 回呼資料刻意洩漏(程式結束才釋放),避免回呼執行緒讀到已釋放的記憶體
+        let notifier: &'static Notifier =
+            Box::leak(Box::new(Notifier { ctx: cc.egui_ctx.clone(), redraw: redraw.clone() }));
+        unsafe {
+            render.set_update_callback(on_render_update, notifier as *const Notifier as *mut c_void);
+            mpv.set_wakeup(on_mpv_wakeup, notifier as *const Notifier as *mut c_void);
+        }
+        let gl_state = Arc::new(Mutex::new(GlState {
+            render: Some(render),
+            tex: tex_raw,
+            fbo: fbo_raw,
+            size: (16, 16),
+            dump: None,
+        }));
+
+        for (id, name, fmt) in [
+            (1u64, "time-pos", mpv::FMT_DOUBLE),
+            (2, "duration", mpv::FMT_DOUBLE),
+            (3, "pause", mpv::FMT_FLAG),
+            (4, "volume", mpv::FMT_DOUBLE),
+            (5, "mute", mpv::FMT_FLAG),
+            (6, "speed", mpv::FMT_DOUBLE),
+            (7, "eof-reached", mpv::FMT_FLAG),
+            (8, "dwidth", mpv::FMT_INT64),
+            (9, "dheight", mpv::FMT_INT64),
+            (10, "chapter", mpv::FMT_INT64),
+            (11, "media-title", mpv::FMT_STRING),
+            (12, "paused-for-cache", mpv::FMT_FLAG),
+            // 整份清單以 mpv_node 隨事件送來,不必在 UI 執行緒逐筆同步讀取
+            (13, "track-list", mpv::FMT_NODE),
+            (19, "chapter-list", mpv::FMT_NODE),
+            (20, "current-tracks/video/codec", mpv::FMT_STRING),
+            (14, "aid", mpv::FMT_STRING),
+            (15, "sid", mpv::FMT_STRING),
+            (16, "hwdec-current", mpv::FMT_STRING),
+            (17, "sub-delay", mpv::FMT_DOUBLE),
+            (18, "audio-delay", mpv::FMT_DOUBLE),
+            (21, "secondary-sub-text", mpv::FMT_STRING),
+            (22, "sub-text", mpv::FMT_STRING),
+        ] {
+            mpv.observe(id, name, fmt);
+        }
+
+        let wake_ctx = cc.egui_ctx.clone();
+        let thumbs = ThumbWorker::spawn(api, Arc::new(move || wake_ctx.request_repaint()));
+
+        let (clip_tx, clip_rx) = std::sync::mpsc::channel();
+        let (scan_tx, scan_rx) = std::sync::mpsc::channel();
+        let (yt_tx, yt_rx) = std::sync::mpsc::channel();
+        let (sort_tx, sort_rx) = std::sync::mpsc::channel();
+        let (sub_tx, sub_rx) = std::sync::mpsc::channel();
+        // 30 天沒用到的字幕快取(轉換 / 翻譯結果)
+        let _ = std::thread::Builder::new().name("sub-cache-clean".into()).spawn(subs::clean_cache);
+        let wake_ctx2 = cc.egui_ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx2.request_repaint());
+        dbg_t("observe + thumb thread spawned");
+        assoc::refresh_if_registered();
+        let show_default_prompt = settings.default_prompt == "ask" && !assoc::is_default();
+        dbg_t("registry checks done");
+        let mut app = App {
+            mpv: Arc::new(mpv),
+            gl: gl_state,
+            redraw,
+            tex_id: None,
+            tex_raw,
+            st: PState { volume: settings.volume, mute: settings.mute, speed: 1.0, chapter: -1, ..Default::default() },
+            settings,
+            resume: ResumeDb::load(),
+            playlist: Vec::new(),
+            idx: 0,
+            cur_path: None,
+            chapters: Vec::new(),
+            zoom: 1.0,
+            off: Vec2::ZERO,
+            applied_view: (0.0, 0.0, 0.0),
+            fullscreen: false,
+            last_activity: Instant::now(),
+            ctrl_rect: Rect::NOTHING,
+            show_playlist: false,
+            show_help: false,
+            error: None,
+            osd: None,
+            chap_osd: None,
+            last_title: String::new(),
+            drag_t: None,
+            last_drag_seek: Instant::now(),
+            last_drag_sent: -1.0,
+            thumbs,
+            thumb_cache: HashMap::new(),
+            thumb_order: VecDeque::new(),
+            last_thumb: None,
+            last_thumb_req: i64::MIN,
+            dbg_frames: 0,
+            dbg_dump: std::env::var("SP_DEBUG_DUMP").ok(),
+            dbg_thumb: std::env::var("SP_DEBUG_THUMB").ok().and_then(|s| s.parse().ok()),
+            dbg_off: None,
+            vrect: Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)),
+            tracks: Vec::new(),
+            aid: "auto".into(),
+            sid: "auto".into(),
+            sub_delay: 0.0,
+            audio_delay: 0.0,
+            sub_visible: true,
+            ab: (None, None),
+            clip: Arc::new(Mutex::new(None)),
+            clip_tx,
+            clip_rx,
+            clip_busy: Arc::new(AtomicBool::new(false)),
+            show_url: false,
+            url_input: String::new(),
+            url_focused: false,
+            ytdlp: features::tool_path("yt-dlp"),
+            last_errors: VecDeque::new(),
+            quality_defaults: Vec::new(),
+            adjust: [0.0; 4],
+            hwdec_cur: String::new(),
+            fs_anim: None,
+            fs_pending: None,
+            fs_saved: None,
+            fs_inner_before: None,
+            show_default_prompt,
+            agc_gain: 0.0,
+            agc_valid: false,
+            agc_pending: false,
+            agc_last: Instant::now(),
+            detected_hz: None,
+            hz_check: None,
+            scan_gen: 0,
+            scan_tx,
+            scan_rx,
+            wake,
+            scanning: false,
+            sub_cache: HashMap::new(),
+            subs_added_for: None,
+            pl_filter: String::new(),
+            pl_view: Vec::new(),
+            pl_view_len: 0,
+            pl_dirty: true,
+            pl_scroll_to_current: false,
+            cur_is_net: false,
+            net_profile_set: false,
+            net_defaults: Vec::new(),
+            ipc_rx,
+            ipc_last: None,
+            ipc_burst: Vec::new(),
+            is_angle,
+            gl_version,
+            gl_renderer,
+            win_fix_done: false,
+            win_settle: None,
+            win_dirty: None,
+            yt_titles: HashMap::new(),
+            yt_gen: 0,
+            yt_tx,
+            yt_rx,
+            yt_cancel: None,
+            yt_loading: false,
+            yt_fail_streak: 0,
+            yt_prefetch: None,
+            yt_prefetch_used: None,
+            vcodec: String::new(),
+            stream_retry: None,
+            av1_checked_for: None,
+            tabs: Vec::new(),
+            play_tab: 0,
+            view_tab: 0,
+            tabs_dirty: None,
+            tabs_sig: (0, 0, 0),
+            tab_rename: None,
+            sort_tx,
+            sort_rx,
+            sort_busy: false,
+            sub_autoselected_for: None,
+            sub_seen: Default::default(),
+            sub_generated: Default::default(),
+            sub_sources: HashMap::new(),
+            sub_titles: HashMap::new(),
+            sub_reloading: false,
+            sub_tx,
+            sub_rx,
+            show_trans_settings: false,
+            local_install: None,
+            local_test_rx: None,
+            local_msg: String::new(),
+            play_pos: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            video_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            key_input: String::new(),
+            key_test_rx: None,
+            key_test_msg: String::new(),
+            show_sub_style: false,
+            secondary_sid: "no".into(),
+            bil_lines: 1,
+            sub_pos_set: 100,
+            sub_lines: 0,
+            sub_press: None,
+            settings_dirty: None,
+            dbg_sort_step: 0,
+            dbg_sort_logged: 0,
+            dbg_sort_done: false,
+        };
+        // 之前異常結束時沒清掉、已過期的預先解析結果(含綁定 IP 的串流網址)
+        ytlist::clear_stale_prefetch();
+        // 還原保存的播放清單分頁(要在開啟命令列的檔案之前)
+        app.init_tabs();
+        dbg_t("App struct built (resume.json, tool_path)");
+        app.init_after();
+        substyle::apply(&app.mpv, &app.settings.sub_style);
+        app.init_playlist_support();
+        app.apply_interpolation();
+        app.apply_loop();
+        dbg_t("init_after / playlist support / interpolation done");
+        if !files.is_empty() {
+            app.ipc_burst = files.clone();
+            app.ipc_last = Some(Instant::now());
+            app.open_paths(files, false);
+            dbg_t("open_paths returned");
+        }
+        if let Ok(z) = std::env::var("SP_DEBUG_ZOOM") {
+            // "倍率,x偏移比例,y偏移比例"(偏移為視訊區域寬高的比例)
+            let v: Vec<f32> = z.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            if v.len() == 3 {
+                app.dbg_off = Some((v[0].clamp(1.0, MAX_ZOOM), v[1], v[2]));
+            }
+        }
+        dbg_t("App::new returning");
+        Ok(app)
+    }
+}
+
+/// 設定值 → mpv 的 hwdec 清單(依序嘗試,失敗自動跳到下一個)。
+///
+/// 本程式用 OpenGL 繪圖;在 Windows 上 d3d11va / qsv 的「直通」模式需要 ANGLE(EGL)
+/// 才能和 OpenGL 共用畫面,沒有時 mpv 會直接放棄硬體解碼。所以每個選項後面都接上
+/// 對應的 -copy(複製模式:顯示卡解碼後複製回記憶體),確保真的用到顯示卡。
+fn hwdec_value(s: &str) -> &'static str {
+    match s {
+        // 先試各種直通(零複製)模式,都不行再用複製模式:
+        // - OpenGL 後端:NVDEC 可直通(CUDA↔OpenGL),D3D11VA / QSV 只能複製
+        // - Direct3D 11(ANGLE)後端:D3D11VA 可直通,NVDEC 只能複製
+        "nvdec" => "nvdec,d3d11va,nvdec-copy,d3d11va-copy",
+        "d3d11va" => "d3d11va,d3d11va-copy",
+        // Intel Quick Sync:一定使用 Intel 內顯的解碼單元(雙顯示卡筆電也一樣)
+        "intel" => "qsv,d3d11va,qsv-copy,d3d11va-copy",
+        "no" => "no",
+        _ => "auto-safe",
+    }
+}
+
+/// 依繪圖後端決定要載入的 hwdec interop(mpv 的 gpu-hwdec-interop)。
+/// - ANGLE:只有 d3d11-egl 能用(D3D11VA / QSV 直通)
+/// - OpenGL 且由 NVIDIA 繪圖:cuda(NVDEC 直通)
+/// - 其他 OpenGL:沒有可用的直通方式,只用複製模式
+fn hwdec_interop(is_angle: bool, gl_renderer: &str) -> &'static str {
+    if is_angle {
+        "d3d11-egl"
+    } else if gl_renderer.to_ascii_uppercase().contains("NVIDIA") {
+        "cuda"
+    } else {
+        "no"
+    }
+}
+
+/// mpv shader 快取資料夾(%LOCALAPPDATA%\SimplePlayer\shader-cache)。建立失敗就不使用快取。
+fn shader_cache_dir() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+    }?;
+    let dir = base.join(if cfg!(windows) { "SimplePlayer" } else { "simpleplayer" }).join("shader-cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// ANGLE(libEGL.dll + libGLESv2.dll)是否和執行檔放在一起
+pub(crate) fn angle_available() -> bool {
+    if !cfg!(windows) {
+        // 其他平台沒有 ANGLE;測試時可用環境變數模擬「EGL 優先」
+        return std::env::var_os("SP_DEBUG_PREFER_EGL").is_some();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("libEGL.dll").is_file() && d.join("libGLESv2.dll").is_file()))
+        .unwrap_or(false)
+}
+
+/// mpv 回報的 hwdec-current → 顯示用名稱
+pub(crate) fn hwdec_label(cur: &str) -> String {
+    if cur.is_empty() || cur == "no" {
+        return "軟體解碼(CPU)".into();
+    }
+    let (base, copy) = match cur.strip_suffix("-copy") {
+        Some(b) => (b, true),
+        None => (cur, false),
+    };
+    let name = match base {
+        "nvdec" | "cuda" => "NVIDIA NVDEC",
+        "d3d11va" => "D3D11VA",
+        "d3d12va" => "D3D12VA",
+        "qsv" => "Intel Quick Sync",
+        "dxva2" => "DXVA2",
+        "vaapi" => "VA-API",
+        "vulkan" => "Vulkan",
+        other => other,
+    };
+    if copy {
+        format!("{name}(複製模式)")
+    } else {
+        name.to_string()
+    }
+}
+
+/// 命令列的相對路徑轉成絕對路徑(要在切換工作目錄之前做)。
+/// 含 `:` 的不動:網址、mpv 協定(交給 sanitize_inputs 判斷是否拒絕)、`C:\...` 本來就是絕對路徑。
+fn absolute_if_relative(p: PathBuf) -> PathBuf {
+    if p.is_relative() && !p.to_string_lossy().contains(':') {
+        std::path::absolute(&p).unwrap_or(p)
+    } else {
+        p
+    }
+}
+
+fn fatal(msg: &str) {
+    eprintln!("{msg}");
+    #[cfg(windows)]
+    {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(APP_TITLE)
+            .set_description(msg)
+            .show();
+    }
+}
+
+/// Windows:限制 DLL 只從執行檔資料夾與系統資料夾載入,
+/// 不再搜尋目前工作目錄與 PATH(防止 DLL 植入)。必須在載入任何 DLL 之前呼叫。
+#[cfg(windows)]
+fn harden_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, SetDllDirectoryW, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        let empty: [u16; 1] = [0];
+        SetDllDirectoryW(empty.as_ptr());
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    harden_dll_search();
+    START.get_or_init(Instant::now);
+    #[cfg(windows)]
+    if std::env::var_os("SP_DEBUG_LOG").is_some() {
+        if let Some(ms) = ms_since_process_creation() {
+            eprintln!("[startup] process creation -> main(): {ms:.1} ms");
+        }
+    }
+    dbg_t("main() entered");
+    #[cfg(feature = "alloc-stats")]
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(10));
+        use std::sync::atomic::Ordering;
+        eprintln!(
+            "ALLOC rust_bytes={} rust_blocks={}",
+            alloc_stats::BYTES.load(Ordering::Relaxed),
+            alloc_stats::COUNT.load(Ordering::Relaxed)
+        );
+    });
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).map(absolute_if_relative).collect();
+    // 工作目錄改到執行檔所在資料夾。從檔案總管開啟時,工作目錄通常是影片所在的資料夾;
+    // yt-dlp 找不到 deno 時會搜尋工作目錄(實測會執行那裡的 deno.exe),
+    // 所以不能讓工作目錄停在來路不明的下載資料夾。相對路徑已在上一行轉成絕對路徑。
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        let _ = std::env::set_current_dir(dir);
+    }
+    let settings = Settings::load();
+    dbg_t("settings loaded (1st)");
+
+    // 繪圖後端:Direct3D 11(ANGLE)需要 libEGL.dll / libGLESv2.dll 和執行檔放在一起;
+    // 找不到時 eframe 會自動用 OpenGL。要在建立任何執行緒之前設定環境變數。
+    if settings.render_backend == "d3d11" && angle_available() {
+        std::env::set_var("EFRAME_GL_PREFER_EGL", "1");
+    }
+
+    // 已經有播放器在執行時,依設定決定「交給它播放(取代)」或「開新視窗」。
+    // 檔案總管一次開啟多個檔案時會同時啟動很多個程式,所以「誰負責接收」要在
+    // 載入 libmpv、建立視窗之前就決定;搶輸的就重試轉交。
+    // 設定由新啟動的程式讀取,所以切換後立即生效,不必重新啟動已開著的播放器。
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+        if let Some(c) = IPC_CTX.get() {
+            c.request_repaint();
+        }
+    });
+    // 「重新啟動」時新程式不轉交給(正在結束的)舊程式,而是等它結束後接手
+    let no_forward = std::env::var_os("SP_NO_FORWARD").is_some();
+    // 取代模式用一直開著的 Main 通道;開新視窗模式用短暫的 Burst 通道,
+    // 只合併「同一次多選開啟」的檔案,之後再開檔案就是另一個新視窗
+    let (first, idle) = if settings.open_mode == "new_window" {
+        (ipc::Channel::Burst, Some(Duration::from_millis(2000)))
+    } else {
+        (ipc::Channel::Main, None)
+    };
+    let mut served = false;
+    for _ in 0..30 {
+        if !no_forward && ipc::try_forward(first, &files) {
+            dbg_t("forwarded to running instance");
+            return;
+        }
+        match ipc::serve(first, tx.clone(), wake.clone(), idle) {
+            ipc::Serve::Ok => {
+                served = true;
+                break;
+            }
+            ipc::Serve::Failed => break, // 無法建立:照常啟動,只是不接收轉交
+            ipc::Serve::Busy => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    // 開新視窗模式下,如果還沒有人負責 Main 通道就順便接下(只試一次,不等待),
+    // 這樣日後切回「取代」模式時,檔案會交給這個視窗
+    if first == ipc::Channel::Burst && ipc::serve(ipc::Channel::Main, tx.clone(), wake.clone(), None) == ipc::Serve::Ok {
+        served = true;
+    }
+    dbg_t(&format!("ipc setup done (mode {}, receiving: {served})", settings.open_mode));
+    let ipc_rx = served.then_some(rx);
+
+    dbg_t("single-instance check done");
+    let api = match mpv::load_api() {
+        Ok(a) => a,
+        Err(e) => {
+            fatal(&e);
+            return;
+        }
+    };
+    dbg_t("libmpv loaded (load_api)");
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_TITLE)
+        .with_inner_size([settings.win_w, settings.win_h])
+        .with_maximized(settings.win_maximized);
+    if let (Some(x), Some(y)) = (settings.win_x, settings.win_y) {
+        viewport = viewport.with_position([x, y]);
+    }
+    let opts = eframe::NativeOptions {
+        viewport: viewport
+            .with_min_inner_size([480.0, 320.0])
+            .with_icon(make_icon())
+            .with_drag_and_drop(true),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    dbg_t("calling run_native (window + GL creation)");
+    let res = eframe::run_native(
+        "SimplePlayer",
+        opts,
+        Box::new(move |cc| match App::new(cc, api, files, ipc_rx) {
+            Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
+            Err(e) => Err(e.into()),
+        }),
+    );
+    if let Err(e) = res {
+        fatal(&format!("程式啟動失敗:\n{e}"));
+    }
+}

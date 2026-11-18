@@ -1,0 +1,15 @@
+# Build output
+/target/
+/dist/
+
+# Third-party binaries downloaded by build.bat (libmpv, ANGLE, yt-dlp, Deno)
+/libs/
+
+# Editor / OS clutter
+*.log
+*.tmp
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

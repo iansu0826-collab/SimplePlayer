@@ -1,0 +1,286 @@
+//! 設定與續播記錄(JSON,存在 %APPDATA%\SimplePlayer 或 ~/.config/simpleplayer)。
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub fn data_dir() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.unwrap_or_else(std::env::temp_dir)
+        .join(if cfg!(windows) { "SimplePlayer" } else { "simpleplayer" })
+}
+
+fn read_limited(path: &PathBuf) -> Option<String> {
+    // 設定檔不該很大;超過 2MB 一律視為損毀
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    // 去掉 UTF-8 BOM:用舊版記事本或 PowerShell 編輯存檔時會加上,serde_json 不接受,
+    // 否則整份設定會被當成損毀而默默回到預設值
+    std::fs::read_to_string(path).ok().map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t))
+}
+
+pub(crate) fn write_atomic(path: &PathBuf, text: &str) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub volume: f64,
+    pub mute: bool,
+    /// "auto" | "nvdec" | "d3d11va" | "no"
+    pub hwdec: String,
+    /// "stop" | "next" | "loop"
+    pub end_action: String,
+    pub chapter_osd: bool,
+    pub interpolation: bool,
+    pub display_hz: f64,
+    /// 相容渲染模式(mpv 的 gpu-dumb-mode):畫面異常時的備援
+    pub compat_render: bool,
+    /// 繪圖後端:"d3d11"(ANGLE,Direct3D 11)| "opengl"
+    pub render_backend: String,
+    /// 音量平衡:"off" | "youtube"(目標 -14 LUFS)| "night"(壓縮動態範圍)
+    pub audio_norm: String,
+    /// 渲染品質:"fast" | "standard" | "high"
+    pub render_quality: String,
+    pub deband: bool,
+    /// 串流畫質上限:"best" | "2160" | "1440" | "1080" | "720" | "480" | "audio"
+    pub stream_quality: String,
+    /// 串流時避開 AV1 編碼(舊顯示卡沒有 AV1 硬體解碼)
+    pub avoid_av1: bool,
+    /// 串流時的 AV1:"auto"(依顯示卡能否硬體解碼自動決定)| "avoid"(一律避開)| "allow"(不避開)
+    pub av1_mode: String,
+    /// 實際播放 AV1 時偵測到的結果:這張顯示卡能不能硬體解碼 AV1(None = 還沒偵測過)
+    pub av1_hw: Option<bool>,
+    /// av1_hw 是哪張顯示卡的結果(GL_RENDERER);換了顯示卡就重新偵測
+    pub av1_hw_gpu: String,
+    /// 偵測時 AV1 實際用的解碼方式(hwdec-current),給設定選單顯示原因
+    pub av1_hw_via: String,
+    /// 簡體字幕檔自動轉成繁體(台灣用語)
+    pub sub_s2twp: bool,
+    /// Google Cloud Translation API 金鑰(DPAPI 加密後的十六進位字串,不是明文)
+    pub gct_key: String,
+    /// 沒有中文字幕時,自動把外語字幕檔翻譯成繁體中文
+    pub translate_auto: bool,
+    /// 要自動翻譯的來源語言("en" / "ja" / "ko")
+    pub translate_langs: Vec<String>,
+    /// 翻譯方式:"google"(Google Cloud Translation)| "local"(本機模型,離線)
+    pub translate_engine: String,
+    /// 本機翻譯只用 CPU(不占用顯示卡)
+    pub local_cpu_only: bool,
+    /// 字幕樣式與雙語字幕
+    pub sub_style: crate::substyle::SubStyle,
+    pub fs_animation: bool,
+    /// 舊版設定(單一視窗開關),只用來移轉到 open_mode;寫回時與 open_mode 保持一致
+    pub single_instance: bool,
+    /// 已經有影片在播放時,再開啟另一個檔案:
+    /// "replace" = 在目前視窗播放(取代)| "new_window" = 開新視窗播放
+    pub open_mode: String,
+    /// 啟動時詢問設為預設播放器:"ask" | "never"
+    pub default_prompt: String,
+    pub win_w: f32,
+    pub win_h: f32,
+    /// 一般(非最大化)視窗左上角位置,單位 points
+    pub win_x: Option<f32>,
+    pub win_y: Option<f32>,
+    pub win_maximized: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            volume: 80.0,
+            mute: false,
+            hwdec: "auto".into(),
+            end_action: "next".into(),
+            chapter_osd: true,
+            interpolation: false,
+            display_hz: 0.0,
+            compat_render: false,
+            render_backend: "d3d11".into(),
+            audio_norm: "off".into(),
+            render_quality: "standard".into(),
+            deband: false,
+            stream_quality: "1080".into(),
+            avoid_av1: false,
+            av1_mode: "auto".into(),
+            av1_hw: None,
+            av1_hw_gpu: String::new(),
+            av1_hw_via: String::new(),
+            sub_s2twp: true,
+            gct_key: String::new(),
+            translate_auto: true,
+            translate_langs: vec!["en".into(), "ja".into(), "ko".into()],
+            translate_engine: "google".into(),
+            local_cpu_only: false,
+            sub_style: Default::default(),
+            fs_animation: true,
+            single_instance: true,
+            open_mode: "replace".into(),
+            default_prompt: "ask".into(),
+            win_w: 1100.0,
+            win_h: 680.0,
+            win_x: None,
+            win_y: None,
+            win_maximized: false,
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        data_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        let text = read_limited(&Self::path());
+        let mut s: Settings = text.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+        // 舊版只有 single_instance:關閉的人移轉成「開新視窗播放」
+        let raw = text.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+        let has = |k: &str| raw.as_ref().map(|v| v.get(k).is_some()).unwrap_or(false);
+        if !has("open_mode") {
+            s.open_mode = if s.single_instance { "replace" } else { "new_window" }.into();
+        }
+        // 舊版只有「避開 AV1」勾選框:勾了的維持一律避開,沒勾的改成自動
+        if !has("av1_mode") {
+            s.av1_mode = if s.avoid_av1 { "avoid" } else { "auto" }.into();
+        }
+        if !["auto", "avoid", "allow"].contains(&s.av1_mode.as_str()) {
+            s.av1_mode = "auto".into();
+        }
+        s.avoid_av1 = s.av1_mode == "avoid";
+        s.sub_style.sanitize();
+        s.translate_langs.retain(|l| ["en", "ja", "ko"].contains(&l.as_str()));
+        s.translate_langs.dedup();
+        if !["google", "local"].contains(&s.translate_engine.as_str()) {
+            s.translate_engine = "google".into();
+        }
+        if s.gct_key.len() > 16_384 || !s.gct_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            s.gct_key.clear();
+        }
+        if s.av1_hw_gpu.len() > 512 || s.av1_hw_via.len() > 64 {
+            s.av1_hw = None;
+            s.av1_hw_gpu.clear();
+            s.av1_hw_via.clear();
+        }
+        if !["replace", "new_window"].contains(&s.open_mode.as_str()) {
+            s.open_mode = "replace".into();
+        }
+        s.single_instance = s.open_mode == "replace";
+        // 驗證:損毀或被竄改的值回到預設
+        if !s.volume.is_finite() || !(0.0..=100.0).contains(&s.volume) {
+            s.volume = 80.0;
+        }
+        if !["d3d11", "opengl"].contains(&s.render_backend.as_str()) {
+            s.render_backend = "d3d11".into();
+        }
+        if !["auto", "nvdec", "intel", "d3d11va", "no"].contains(&s.hwdec.as_str()) {
+            s.hwdec = "auto".into();
+        }
+        if !["stop", "next", "loop"].contains(&s.end_action.as_str()) {
+            s.end_action = "next".into();
+        }
+        if !["off", "youtube", "night"].contains(&s.audio_norm.as_str()) {
+            s.audio_norm = "off".into();
+        }
+        if !["fast", "standard", "high"].contains(&s.render_quality.as_str()) {
+            s.render_quality = "standard".into();
+        }
+        if !["best", "2160", "1440", "1080", "720", "480", "audio"].contains(&s.stream_quality.as_str()) {
+            s.stream_quality = "1080".into();
+        }
+        if !["ask", "never"].contains(&s.default_prompt.as_str()) {
+            s.default_prompt = "ask".into();
+        }
+        // 0 = 自動偵測
+        if !s.display_hz.is_finite() || !(s.display_hz == 0.0 || (24.0..=500.0).contains(&s.display_hz)) {
+            s.display_hz = 0.0;
+        }
+        if !s.win_w.is_finite() || !(320.0..=10000.0).contains(&s.win_w) {
+            s.win_w = 1100.0;
+        }
+        if !s.win_h.is_finite() || !(240.0..=10000.0).contains(&s.win_h) {
+            s.win_h = 680.0;
+        }
+        let pos_ok = |v: Option<f32>| v.map(|x| x.is_finite() && (-30000.0..=30000.0).contains(&x)).unwrap_or(false);
+        if !pos_ok(s.win_x) || !pos_ok(s.win_y) {
+            s.win_x = None;
+            s.win_y = None;
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        if let Ok(t) = serde_json::to_string_pretty(self) {
+            write_atomic(&Self::path(), &t);
+        }
+    }
+}
+
+const RESUME_MAX: usize = 100;
+
+#[derive(Default)]
+pub struct ResumeDb {
+    /// 最近使用的在最後
+    items: Vec<(String, f64)>,
+}
+
+impl ResumeDb {
+    fn path() -> PathBuf {
+        data_dir().join("resume.json")
+    }
+
+    pub fn load() -> Self {
+        let raw: Vec<(String, f64)> = read_limited(&Self::path())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut items: Vec<(String, f64)> = raw
+            .into_iter()
+            .filter(|(p, s)| !p.is_empty() && s.is_finite() && *s > 0.0 && *s < 1e7)
+            .collect();
+        if items.len() > RESUME_MAX {
+            items.drain(..items.len() - RESUME_MAX);
+        }
+        Self { items }
+    }
+
+    pub fn get(&self, path: &str) -> Option<f64> {
+        self.items.iter().find(|(p, _)| p == path).map(|(_, s)| *s)
+    }
+
+    pub fn set(&mut self, path: &str, secs: f64) {
+        self.items.retain(|(p, _)| p != path);
+        self.items.push((path.to_string(), secs));
+        if self.items.len() > RESUME_MAX {
+            self.items.remove(0);
+        }
+    }
+
+    pub fn remove(&mut self, path: &str) {
+        self.items.retain(|(p, _)| p != path);
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.save();
+    }
+
+    pub fn save(&self) {
+        if let Ok(t) = serde_json::to_string(&self.items) {
+            write_atomic(&Self::path(), &t);
+        }
+    }
+}

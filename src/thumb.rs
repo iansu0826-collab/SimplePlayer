@@ -1,0 +1,197 @@
+//! 進度條縮圖預覽:背景執行緒中的第二個 mpv 實例(無視窗、無音訊),
+//! 用關鍵影格 seek 加 `screenshot-raw` 取得縮圖。只處理最新請求。
+
+use crate::mpv::{self, Api, Mpv};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const THUMB_W: i32 = 200;
+const IDLE_RELEASE: Duration = Duration::from_secs(20);
+
+pub enum Cmd {
+    SetSource(Option<PathBuf>),
+    Request(f64),
+    Quit,
+}
+
+pub struct Thumb {
+    /// 請求時的時間點(秒,已 bucket 化),方便 UI 當 cache key
+    pub secs: f64,
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub struct ThumbWorker {
+    tx: Sender<Cmd>,
+    pub rx: Receiver<Thumb>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ThumbWorker {
+    pub fn spawn(api: Arc<Api>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (tx, cmd_rx) = mpsc::channel::<Cmd>();
+        let (res_tx, rx) = mpsc::channel::<Thumb>();
+        let join = std::thread::Builder::new()
+            .name("thumb".into())
+            .spawn(move || worker(api, cmd_rx, res_tx, wake))
+            .ok();
+        Self { tx, rx, join }
+    }
+
+    pub fn set_source(&self, p: Option<PathBuf>) {
+        let _ = self.tx.send(Cmd::SetSource(p));
+    }
+
+    pub fn request(&self, secs: f64) {
+        let _ = self.tx.send(Cmd::Request(secs));
+    }
+}
+
+impl Drop for ThumbWorker {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Quit);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn make_mpv(api: &Arc<Api>) -> Option<Mpv> {
+    let m = Mpv::new(api.clone()).ok()?;
+    let vf = format!("scale={}:-2", THUMB_W);
+    for (k, v) in [
+        ("config", "no"),
+        ("terminal", "no"),
+        ("vo", "null"),
+        ("ao", "null"),
+        ("aid", "no"),
+        ("sid", "no"),
+        ("pause", "yes"),
+        ("keep-open", "yes"),
+        ("hr-seek", "no"),
+        ("cache", "no"),
+        ("demuxer-max-bytes", "8MiB"),
+        ("demuxer-max-back-bytes", "1MiB"),
+        ("demuxer-readahead-secs", "1"),
+        ("vd-lavc-fast", "yes"),
+        ("vd-lavc-skiploopfilter", "all"),
+        ("vd-lavc-threads", "2"),
+        ("hwdec", "no"),
+        ("vf", vf.as_str()),
+        ("resume-playback", "no"),
+        ("access-references", "no"),
+        // 縮圖不需要外部字幕 / 音訊 / 封面,也就不必每次掃描資料夾(網路磁碟上很慢)
+        ("sub-auto", "no"),
+        ("audio-file-auto", "no"),
+        ("cover-art-auto", "no"),
+        ("load-scripts", "no"),
+        ("ytdl", "no"),
+    ] {
+        m.option(k, v);
+    }
+    m.initialize().ok()?;
+    Some(m)
+}
+
+/// 等待特定事件,逾時回傳 false。
+fn wait_for(m: &Mpv, want: i32, total: Duration) -> bool {
+    let deadline = std::time::Instant::now() + total;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let ev = m.wait_event(left.as_secs_f64().min(0.25));
+        match ev.event_id {
+            id if id == want => return true,
+            mpv::EV_SHUTDOWN => return false,
+            mpv::EV_END_FILE => {
+                // 載入失敗時會收到 end-file(reason = error)
+                let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
+                if want == mpv::EV_FILE_LOADED || ef.reason == mpv::END_REASON_ERROR {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let mut mpv: Option<Mpv> = None;
+    let mut path: Option<PathBuf> = None;
+    let mut loaded = false;
+    let mut dead = false; // 目前這個檔案無法產生縮圖
+    let mut pending: Option<f64> = None;
+
+    loop {
+        // 取一個命令(閒置逾時就釋放解碼器)
+        let first = match rx.recv_timeout(IDLE_RELEASE) {
+            Ok(c) => Some(c),
+            Err(RecvTimeoutError::Timeout) => {
+                if mpv.is_some() {
+                    mpv = None; // 釋放檔案、解碼器與記憶體
+                    loaded = false;
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut cmds = vec![first.unwrap()];
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        for c in cmds {
+            match c {
+                Cmd::Quit => return,
+                Cmd::SetSource(p) => {
+                    path = p;
+                    loaded = false;
+                    dead = false;
+                    pending = None;
+                    mpv = None;
+                }
+                Cmd::Request(t) => pending = Some(t),
+            }
+        }
+        let (Some(t), Some(p)) = (pending.take(), path.clone()) else { continue };
+        if dead {
+            continue;
+        }
+        if mpv.is_none() {
+            mpv = make_mpv(&api);
+            loaded = false;
+        }
+        let Some(m) = mpv.as_ref() else {
+            dead = true;
+            continue;
+        };
+        if !loaded {
+            let ps = p.to_string_lossy().into_owned();
+            if m.command(&["loadfile", &ps]).is_err() || !wait_for(m, mpv::EV_FILE_LOADED, Duration::from_secs(8)) {
+                dead = true;
+                continue;
+            }
+            loaded = true;
+        }
+        let ts = format!("{:.3}", t.max(0.0));
+        if m.command(&["seek", &ts, "absolute+keyframes"]).is_err() {
+            continue;
+        }
+        wait_for(m, mpv::EV_PLAYBACK_RESTART, Duration::from_secs(3));
+        match m.screenshot_raw() {
+            Ok((w, h, rgba)) => {
+                if tx.send(Thumb { secs: t, w, h, rgba }).is_err() {
+                    return;
+                }
+                wake();
+            }
+            Err(_) => {
+                // 單次失敗不要放棄,但連續失敗由下次 SetSource 重置
+            }
+        }
+    }
+}
