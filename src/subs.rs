@@ -218,6 +218,11 @@ impl SubSource {
     fn file(p: PathBuf) -> Self {
         Self { track: p.clone(), file: p, asr: false }
     }
+
+    /// 整理過的原文字幕檔(YouTube 下載的);外部字幕檔直接用原本的字幕軌
+    fn cleaned(&self) -> Option<PathBuf> {
+        (self.file != self.track).then(|| self.file.clone())
+    }
 }
 
 /// 在背景執行緒裡呼叫:依翻譯方式翻譯並回報結果
@@ -245,7 +250,7 @@ fn local_in_background(
     let my_gen = gen.load(Ordering::Relaxed);
     let alive = || gen.load(Ordering::Relaxed) == my_gen;
     let send = |out: Option<PathBuf>, msg: Option<String>| {
-        let _ = tx.send(SubJobDone { video: video.clone(), src: src.track.clone(), out, title: TITLE.into(), msg, select_src: false });
+        let _ = tx.send(SubJobDone { video: video.clone(), src: src.track.clone(), src_file: src.cleaned(), out, title: TITLE.into(), msg, ..Default::default() });
         wake();
     };
     if localtr::final_path(&src.file, lang).map(|p| !p.is_file()).unwrap_or(true) {
@@ -290,21 +295,17 @@ fn localtr_lang(lang: &str) -> &'static str {
 
 /// 在背景執行緒裡呼叫:翻譯並回報結果(開始時先送一個進度訊息)
 fn translate_in_background(tx: &std::sync::mpsc::Sender<SubJobDone>, wake: &Arc<dyn Fn() + Send + Sync>, video: PathBuf, src: SubSource, lang: &str, key: &str) {
+    let src_file = src.cleaned();
     let (track, src) = (src.track, src.file);
-    let name = match lang {
-        "en" => "英文",
-        "ja" => "日文",
-        "ko" => "韓文",
-        _ => "外語",
-    };
-    let _ = tx.send(SubJobDone { video: video.clone(), src: track.clone(), out: None, title: String::new(), msg: Some(format!("正在翻譯{name}字幕…")), select_src: false });
+    let name = localtr_lang(lang);
+    let _ = tx.send(SubJobDone { video: video.clone(), src: track.clone(), src_file: src_file.clone(), msg: Some(format!("正在翻譯{name}字幕…")), ..Default::default() });
     wake();
     let t0 = Instant::now();
     let res = translate::translate_file(&src, lang, key);
     dbg_t(&format!("translate {:?} ({lang}): {:?} in {:.0} ms", src.file_name(), res.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())), t0.elapsed().as_secs_f64() * 1000.0));
     let done = match res {
-        Ok(out) => SubJobDone { video, src: track, out: Some(out), title: "繁體中文(Google 翻譯)".into(), msg: None, select_src: false },
-        Err(e) => SubJobDone { video, src: track, out: None, title: String::new(), msg: Some(format!("字幕翻譯失敗:{e}")), select_src: false },
+        Ok(out) => SubJobDone { video, src: track, src_file, out: Some(out), title: "繁體中文(Google 翻譯)".into(), ..Default::default() },
+        Err(e) => SubJobDone { video, src: track, msg: Some(format!("字幕翻譯失敗:{e}")), ..Default::default() },
     };
     let _ = tx.send(done);
     wake();
@@ -316,6 +317,8 @@ pub struct SubJobDone {
     /// 開始時正在播的影片(換片了就不加入)
     pub video: PathBuf,
     pub src: PathBuf,
+    /// 整理過的原文字幕檔(YouTube 語音辨識字幕的片段合併、去掉重疊):雙語時用它當下排原文
+    pub src_file: Option<PathBuf>,
     pub out: Option<PathBuf>,
     pub title: String,
     pub msg: Option<String>,
@@ -370,7 +373,8 @@ fn fetch_yt_sub(video: &Path, t: &features::Track) -> Result<PathBuf, String> {
     let url = yt_sub_url(&t.external_filename).ok_or("不是 YouTube 字幕網址")?;
     let kind = if t.yt == features::YtSub::Asr { "asr" } else { "human" };
     let lang: String = t.lang.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(16).collect();
-    let dest = cache_dir().ok_or("無法建立快取")?.join(format!("yt-{}-{lang}-{kind}.srt", yt_video_key(video)));
+    // 「-c1」:整理過的版本(舊版快取是 YouTube 的原始檔,不沿用)
+    let dest = cache_dir().ok_or("無法建立快取")?.join(format!("yt-{}-{lang}-{kind}-c1.srt", yt_video_key(video)));
     if std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(dest);
     }
@@ -378,10 +382,184 @@ fn fetch_yt_sub(video: &Path, t: &features::Track) -> Result<PathBuf, String> {
     if data.iter().all(|b| b.is_ascii_whitespace()) {
         return Err("YouTube 字幕是空的".into());
     }
+    let cues = tidy_cues(parse_srt_cues(&String::from_utf8_lossy(&data)), t.yt == features::YtSub::Asr);
+    let data = if cues.is_empty() { data } else { write_srt(&cues).into_bytes() };
     let tmp = dest.with_extension("tmp");
     std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
     Ok(dest)
+}
+
+// ---- 字幕整理:一次只顯示一句、盡量一行 ---------------------------------------
+
+/// 一句字幕
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cue {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// 「00:00:02,120」「00:02.120」→ 秒
+fn srt_clock(s: &str) -> Option<f64> {
+    let s = s.trim().replace(',', ".");
+    let mut t = 0.0;
+    for p in s.split(':') {
+        t = t * 60.0 + p.trim().parse::<f64>().ok()?;
+    }
+    t.is_finite().then_some(t)
+}
+
+fn fmt_clock(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// SRT / VTT → 字幕句(依開始時間排序)
+pub fn parse_srt_cues(text: &str) -> Vec<Cue> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some((a, b)) = lines[i].split_once("-->") else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        let mut body = Vec::new();
+        while j < lines.len() && !lines[j].trim().is_empty() {
+            body.push(lines[j].trim());
+            j += 1;
+        }
+        if let (Some(start), Some(end)) = (srt_clock(a), b.split_whitespace().next().and_then(srt_clock)) {
+            let text = body.join("\n");
+            if end > start && !text.trim().is_empty() {
+                out.push(Cue { start, end, text });
+            }
+        }
+        i = j.max(i + 1);
+    }
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3000..=0x30FF | 0x3400..=0x9FFF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+/// 接成一行:中日韓文字之間不加空白
+fn join_text(a: &str, b: &str) -> String {
+    let (a, b) = (a.trim_end(), b.trim_start());
+    if a.is_empty() || b.is_empty() {
+        return format!("{a}{b}");
+    }
+    let cjk = a.chars().last().is_some_and(is_cjk) && b.chars().next().is_some_and(is_cjk);
+    if cjk { format!("{a}{b}") } else { format!("{a} {b}") }
+}
+
+/// 一句裡的多行併成一行(對話「- 甲 / - 乙」保留分行)
+fn one_line(t: &str) -> String {
+    let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() > 1 && lines.iter().filter(|l| l.starts_with('-')).count() >= 2 {
+        return lines.join("\n");
+    }
+    lines.iter().fold(String::new(), |acc, l| join_text(&acc, l))
+}
+
+/// 大約幾個字寬(中日韓 1、其他約 0.55)
+fn em_width(t: &str) -> f32 {
+    t.chars().map(|c| if is_cjk(c) { 1.0 } else { 0.55 }).sum()
+}
+
+/// 合併後一句最多幾個字寬(預設字型大小下,畫面一行約 26 個中文字寬)
+const MAX_EM: f32 = 24.0;
+
+/// 整理字幕:一句一行、同一時間只有一句。
+/// 語音辨識字幕(YouTube 自動字幕)是「滾動式」:每段約 2 秒的片段、彼此重疊,mpv 會同時顯示兩段、輪流更新。
+/// 這裡把太短的片段併成一句(句尾、停頓、換人說話、太長就斷開),再去掉重疊。
+pub fn tidy_cues(cues: Vec<Cue>, asr: bool) -> Vec<Cue> {
+    let mut cues: Vec<Cue> = cues.into_iter().map(|c| Cue { text: one_line(&c.text).replace("-->", "→"), ..c }).filter(|c| !c.text.is_empty()).collect();
+    // 同時開始的(多人對話分成兩段)併成一句
+    let mut merged: Vec<Cue> = Vec::with_capacity(cues.len());
+    for c in cues.drain(..) {
+        match merged.last_mut() {
+            Some(k) if (c.start - k.start).abs() < 0.05 => {
+                k.text = format!("{}\n{}", k.text, c.text);
+                k.end = k.end.max(c.end);
+            }
+            _ => merged.push(c),
+        }
+    }
+    let mut out: Vec<Cue> = Vec::with_capacity(merged.len());
+    if asr {
+        let mut last_end = f64::NEG_INFINITY;
+        for mut c in merged {
+            // 「>>」是換人說話的記號
+            let speaker = c.text.starts_with(">>");
+            c.text = c.text.trim_start_matches(">>").trim_start().to_string();
+            if let Some(k) = out.last_mut() {
+                let ends = |t: &str| t.trim_end().ends_with(['.', '?', '!', '。', '？', '！', '…']);
+                // 上一句沒講完、這段開頭就是句尾(「…but it is for」+「me. These…」):把句尾移到上一句
+                if !speaker && !ends(&k.text) && c.start - last_end <= 0.8 {
+                    let chars: Vec<(usize, char)> = c.text.char_indices().collect();
+                    let cut = chars.iter().enumerate().find_map(|(n, &(i, ch))| {
+                        let term = matches!(ch, '.' | '?' | '!' | '。' | '？' | '！');
+                        let next_space = chars.get(n + 1).is_some_and(|&(_, nc)| nc.is_whitespace());
+                        (term && (next_space || is_cjk(ch))).then_some(i + ch.len_utf8())
+                    });
+                    if let Some(cut) = cut {
+                        let (tail, rest) = (c.text[..cut].trim().to_string(), c.text[cut..].trim().to_string());
+                        if !rest.is_empty() && em_width(&tail) * 3.0 <= em_width(&c.text) && em_width(&join_text(&k.text, &tail)) <= MAX_EM + 3.0 {
+                            k.text = join_text(&k.text, &tail);
+                            // 語音辨識的片段約有一半時間和下一段重疊:依字數估計句尾講完的時間
+                            let frac = (em_width(&tail) / em_width(&c.text)) as f64;
+                            c.start = ((c.start + (c.end - c.start) * 0.5 * frac) * 1000.0).round() / 1000.0;
+                            c.text = rest;
+                        }
+                    }
+                }
+                let sentence_end = ends(&k.text) && em_width(&k.text) >= 8.0;
+                let sound = |t: &str| t.starts_with('[') || t.ends_with(']');
+                let brk = speaker
+                    || sentence_end
+                    || sound(&k.text)
+                    || sound(&c.text)
+                    || c.start - last_end > 0.8
+                    || c.start - k.start > 7.0
+                    || em_width(&join_text(&k.text, &c.text)) > MAX_EM;
+                if !brk {
+                    k.text = join_text(&k.text, &c.text);
+                    k.end = c.end;
+                    last_end = c.end;
+                    continue;
+                }
+            }
+            last_end = c.end;
+            if !c.text.is_empty() {
+                out.push(c);
+            }
+        }
+    } else {
+        out = merged;
+    }
+    // 去掉重疊:每句最晚在下一句開始時結束
+    for i in 1..out.len() {
+        let next = out[i].start;
+        if out[i - 1].end > next {
+            out[i - 1].end = next;
+        }
+    }
+    out.retain(|c| c.end - c.start >= 0.05);
+    out
+}
+
+pub fn write_srt(cues: &[Cue]) -> String {
+    let mut s = String::from("\u{feff}");
+    for (i, c) in cues.iter().enumerate() {
+        s.push_str(&format!("{}\r\n{} --> {}\r\n{}\r\n\r\n", i + 1, fmt_clock(c.start), fmt_clock(c.end), c.text.replace('\n', "\r\n")));
+    }
+    s
 }
 
 /// 中文字幕的優先順序(數字越小越好);YouTube 機器翻譯不列入(常常載入失敗,另外檢查)
@@ -550,13 +728,13 @@ impl App {
                     dbg_t(&format!("s2twp check {:?}: {:?} in {:.0} ms", src.file_name(), res.as_ref().map(|o| o.is_some()), t0.elapsed().as_secs_f64() * 1000.0));
                     match res {
                         Ok(Some(out)) => {
-                            let _ = tx.send(SubJobDone { video, src, out: Some(out), title: "繁體中文(自動轉換)".into(), msg: None, select_src: false });
+                            let _ = tx.send(SubJobDone { video, src, out: Some(out), title: "繁體中文(自動轉換)".into(), msg: None, ..Default::default() });
                             wake();
                             return;
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            let _ = tx.send(SubJobDone { video, src, out: None, title: String::new(), msg: Some(format!("簡轉繁失敗:{e}")), select_src: false });
+                            let _ = tx.send(SubJobDone { video, src, out: None, title: String::new(), msg: Some(format!("簡轉繁失敗:{e}")), ..Default::default() });
                             wake();
                             return;
                         }
@@ -613,22 +791,27 @@ impl App {
             if let (Some(t), true) = (&simp, s2twp_on) {
                 match fetch_yt_sub(&video, t).and_then(|f| convert_file_s2twp(&f).map(|o| o.unwrap_or(f))) {
                     Ok(out) => {
-                        let _ = tx.send(SubJobDone { video, src: PathBuf::from(&t.external_filename), out: Some(out), title: "繁體中文(自動轉換)".into(), msg: None, select_src: false });
+                        let _ = tx.send(SubJobDone { video, src: PathBuf::from(&t.external_filename), out: Some(out), title: "繁體中文(自動轉換)".into(), msg: None, ..Default::default() });
                         wake();
                         return;
                     }
                     Err(e) => dbg_t(&format!("youtube zh-Hans download failed: {e}")),
                 }
             }
-            // 2. 原文 → 翻譯
-            if let (Some(t), Some(engine)) = (&source, engine) {
+            // 2. 原文:下載並整理(一句一行、不重疊),先顯示整理過的原文;能翻譯就翻譯
+            if let Some(t) = &source {
                 match fetch_yt_sub(&video, t) {
                     Ok(file) => {
-                        let src = SubSource { file, track: PathBuf::from(&t.external_filename), asr: t.yt == YtSub::Asr };
-                        run_translation(&tx, &wake, video, src, &lang, engine);
-                        return;
+                        let track = PathBuf::from(&t.external_filename);
+                        let _ = tx.send(SubJobDone { video: video.clone(), src: track.clone(), src_file: Some(file.clone()), ..Default::default() });
+                        wake();
+                        if let Some(engine) = engine {
+                            run_translation(&tx, &wake, video, SubSource { file, track, asr: t.yt == YtSub::Asr }, &lang, engine);
+                            return;
+                        }
                     }
-                    Err(e) => fail(format!("無法取得 YouTube 原文字幕:{e}")),
+                    Err(e) if engine.is_some() => fail(format!("無法取得 YouTube 原文字幕:{e}")),
+                    Err(e) => dbg_t(&format!("youtube source download failed: {e}")),
                 }
             }
             // 3. YouTube 機器翻譯:先確認拿得到
@@ -709,24 +892,37 @@ impl App {
                 }
                 continue;
             }
+            let selected = |t: &features::Track, p: &Path| t.kind == "sub" && t.selected && Path::new(&t.external_filename) == p;
+            // 主字幕是來源字幕(或整理過的原文),或還沒選字幕:新加入的字幕軌要選起來
+            let src_selected = self.tracks.iter().any(|t| selected(t, &d.src) || d.src_file.as_deref().is_some_and(|f| selected(t, f)));
+            let none_selected = !self.tracks.iter().any(|t| t.kind == "sub" && t.selected);
+            // YouTube 原文:第一次拿到整理過的版本時加入(取代滾動式的語音辨識字幕顯示)
+            if let Some(f) = d.src_file.clone() {
+                if self.sub_seen.insert(f.clone()) {
+                    let lang = self.tracks.iter().find(|t| t.kind == "sub" && Path::new(&t.external_filename) == d.src).map(|t| t.lang.trim_end_matches("-orig").to_string()).unwrap_or_default();
+                    let title = format!("{}原文(整理)", localtr_lang(lang.split('-').next().unwrap_or("")));
+                    let flag = if (src_selected || none_selected) && d.out.is_none() { "select" } else { "auto" };
+                    self.sub_titles.insert(f.clone(), title.clone());
+                    self.mpv.command_async(&["sub-add", &f.to_string_lossy(), flag, &title, &lang]);
+                }
+            }
             let Some(out) = d.out else { continue };
             // 本機翻譯邊翻邊更新:同一條字幕軌重新載入(軌號、選取都不變,畫面不閃)。
             // sub-reload 會丟掉標題與語言:由 sub_sources 認出是我們產生的,標題在 apply_tracks 補回
-            if self.sub_generated.contains(&out) {
+            // 這部影片已經加入過(sub_seen 換片時清空;同一部重開要再加入一次)
+            let added = PathBuf::from(format!("added:{}", out.display()));
+            if self.sub_seen.contains(&added) {
                 if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == out) {
                     self.mpv.command_async(&["sub-reload", &t.id.to_string()]);
                     self.sub_reloading = true;
                 }
                 continue;
             }
+            self.sub_seen.insert(added);
             self.sub_titles.insert(out.clone(), d.title.clone());
             self.sub_generated.insert(out.clone());
-            self.sub_sources.insert(out.clone(), d.src.clone());
-            let src_selected = self
-                .tracks
-                .iter()
-                .any(|t| t.kind == "sub" && t.selected && PathBuf::from(&t.external_filename) == d.src);
-            let none_selected = !self.tracks.iter().any(|t| t.kind == "sub" && t.selected);
+            // 雙語的下排原文:有整理過的版本就用它(和譯文的時間完全一致,兩行同時更新)
+            self.sub_sources.insert(out.clone(), d.src_file.clone().unwrap_or_else(|| d.src.clone()));
             let flag = if src_selected || none_selected { "select" } else { "auto" };
             self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, "zh-Hant"]);
             self.osd(format!("已加入字幕:{}", d.title));
@@ -751,6 +947,46 @@ mod tests {
         assert_eq!(yt_sub_url("edl://;%30%https://evil.example/api/timedtext?x"), None);
         assert_eq!(yt_sub_url("edl://;%40%https://www.youtube.com/watch?v=abcdefghijk"), None);
         assert_eq!(yt_video_key(Path::new("https://www.youtube.com/watch?v=-moW9jvvMr4&t=5")), "-moW9jvvMr4");
+    }
+
+    #[test]
+    fn rolling_asr_captions_become_one_line_at_a_time() {
+        // YouTube 語音辨識字幕的實際格式:片段彼此重疊約 2 秒
+        let srt = "1\n00:00:00,000 --> 00:00:05,080\nGood morning, guys. It's Sid, and\n\n2\n00:00:02,120 --> 00:00:05,080\nwelcome back.\n\n3\n00:00:05,600 --> 00:00:10,535\nI like I got to extend the arms.\n\n4\n00:00:08,515 --> 00:00:10,535\n>> [music]\n\n5\n00:00:13,400 --> 00:00:17,400\n>> Happy Monday. I don't know if that's the\n\n6\n00:00:15,160 --> 00:00:19,360\nday you're watching this, but it is for\n\n7\n00:00:17,400 --> 00:00:21,360\nme. These week in the life vlogs feel a\n";
+        let cues = tidy_cues(parse_srt_cues(srt), true);
+        let texts: Vec<&str> = cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                // 合併後超過一行的寬度:不合併
+                "Good morning, guys. It's Sid, and",
+                "welcome back.",
+                "I like I got to extend the arms.",
+                "[music]",
+                "Happy Monday. I don't know if that's the",
+                // 下一段開頭的句尾「me.」移到這一句
+                "day you're watching this, but it is for me.",
+                "These week in the life vlogs feel a"
+            ]
+        );
+        // 同一時間只有一句
+        for w in cues.windows(2) {
+            assert!(w[0].end <= w[1].start, "{w:?}");
+        }
+        assert_eq!(cues[0].end, 2.12);
+        assert_eq!(cues[4].end, 15.16);
+        // 寫出再讀回一樣
+        assert_eq!(parse_srt_cues(&write_srt(&cues)), cues);
+    }
+
+    #[test]
+    fn human_subtitles_are_joined_into_one_line() {
+        let srt = "1\n00:00:01,000 --> 00:00:04,000\nThis is the first line\nand its second half\n\n2\n00:00:03,500 --> 00:00:06,000\n- Who?\n- Me.\n\n3\n00:00:07,000 --> 00:00:08,000\n日本語の\n字幕です\n";
+        let cues = tidy_cues(parse_srt_cues(srt), false);
+        assert_eq!(cues[0].text, "This is the first line and its second half");
+        assert_eq!(cues[0].end, 3.5);
+        assert_eq!(cues[1].text, "- Who?\n- Me.");
+        assert_eq!(cues[2].text, "日本語の字幕です");
     }
 
     #[test]

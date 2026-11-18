@@ -149,9 +149,10 @@ fn line_height(s: &SubStyle, scale: f32) -> f32 {
     s.size * scale * 1.05 + 2.0 * s.outline * scale
 }
 
-/// n 行原文的總高度
+/// n 行原文佔的高度(繁中要排在這上面)。
+/// 行高裡有字型上方的留白和繁中下方的留白(實測約 0.45 個字高):扣掉,兩行才會貼近;間距由 bilingual_gap 決定
 fn secondary_height(s: &SubStyle, lines: u32) -> f32 {
-    lines as f32 * line_height(s, s.secondary_scale)
+    lines as f32 * line_height(s, s.secondary_scale) - 0.45 * s.size * s.secondary_scale.min(1.0)
 }
 
 /// 長按拖曳字幕:拖的是哪一塊
@@ -181,7 +182,7 @@ fn primary_pos(s: &SubStyle, lines: u32) -> i64 {
     let need = secondary_height(s, lines) + s.shadow + s.bilingual_gap;
     // sub-pos 每 1% 約等於 (畫面高 − 底部邊距) 的 1%(實測)
     let pct = 100.0 * need / (SCRIPT_H - s.margin_y).max(100.0);
-    (100.0 - pct).floor().clamp(0.0, 100.0) as i64
+    (100.0 - pct).round().clamp(0.0, 100.0) as i64
 }
 
 /// 系統安裝的字型家族(從登錄檔讀取,只讀一次)
@@ -447,17 +448,30 @@ impl App {
         if !generated {
             subs::zh_rank(&main.lang, &main.title)?;
         }
-        // 我們產生的字幕(轉換 / 翻譯):原文就是它的來源檔
-        if let Some(src) = self.sub_sources.get(&PathBuf::from(&main.external_filename)) {
+        // 簡轉繁的來源是簡體中文,不能當原文
+        let converted = |p: &PathBuf| self.sub_titles.get(p).is_some_and(|t| t.contains("自動轉換"));
+        let simp_srcs: Vec<&PathBuf> = self.sub_sources.iter().filter(|(o, _)| converted(o)).map(|(_, s)| s).collect();
+        // 我們翻譯的字幕:原文就是它的來源檔(YouTube 是整理過的版本,和譯文同時更新)
+        let main_file = PathBuf::from(&main.external_filename);
+        if let Some(src) = self.sub_sources.get(&main_file).filter(|_| !converted(&main_file)) {
             if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == *src) {
                 return Some(t.id);
             }
+        }
+        // YouTube:整理過的原文(一句一行、不重疊)
+        let cleaned = |t: &&features::Track| self.sub_titles.get(&PathBuf::from(&t.external_filename)).is_some_and(|x| x.ends_with("原文(整理)"));
+        if let Some(t) = self.tracks.iter().filter(|t| t.kind == "sub" && t.id != main_id).find(cleaned) {
+            return Some(t.id);
         }
         // YouTube:原始語言的人工字幕 → 語音辨識(xx-orig)→ 其他人工的英 / 日 / 韓文(不用機器翻譯:常常載入失敗)
         if let Some(t) = self.yt_source_track() {
             return Some(t.id);
         }
-        let others: Vec<&features::Track> = self.tracks.iter().filter(|t| t.kind == "sub" && t.id != main_id && subs::zh_rank(&t.lang, &t.title).is_none()).collect();
+        let others: Vec<&features::Track> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == "sub" && t.id != main_id && subs::zh_rank(&t.lang, &t.title).is_none() && !simp_srcs.contains(&&PathBuf::from(&t.external_filename)))
+            .collect();
         others
             .iter()
             .find(|t| t.lang.ends_with("-orig"))
