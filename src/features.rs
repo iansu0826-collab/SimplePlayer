@@ -51,6 +51,17 @@ pub const SUB_LANG_PREF: &str = "zh-Hant,zh-TW,zh-HK,zht,cht,zh,chi,zho,zh-Hans,
 /// 不用 all:YouTube 的自動翻譯有一百多種語言,全部載入會多出上百條字幕軌
 pub const YT_SUB_LANGS: &str = "zh-Hant,zh-TW,zh-HK,zh-Hans,zh-CN,zh,en,en-orig,ja,ja-orig,ko,ko-orig";
 
+/// yt-dlp 的 YouTube 用戶端:預設的那組,但不用電視版(tv_samsung)。
+/// 實測(yt-dlp 2026.10.26)電視版給的串流網址常常整組被 YouTube 拒絕(HTTP 403):
+/// yt-dlp 把兩個用戶端的格式混在一起,選到電視版的聲音時,畫面照播但完全沒有聲音。
+/// 拿掉之後格式、配音語言、字幕都一樣(visionos 用戶端),解析還快約 1 秒
+pub const YT_EXTRACTOR_ARGS: &str = "youtube:player_client=default,-tv_samsung";
+
+/// 實際使用的用戶端設定(SP_DEBUG_YT_ARGS 可覆蓋,測試沒有聲音的偵測用)
+pub fn yt_extractor_args() -> String {
+    std::env::var("SP_DEBUG_YT_ARGS").unwrap_or_else(|_| YT_EXTRACTOR_ARGS.to_string())
+}
+
 /// 傳給 yt-dlp 的固定參數(mpv 的 ytdl-raw-options,key=value 清單)。
 pub fn ytdl_raw_base() -> String {
     let js = match tool_path("deno") {
@@ -61,7 +72,7 @@ pub fn ytdl_raw_base() -> String {
         None => "no-js-runtimes=".to_string(),
     };
     // 自動字幕(含 YouTube 的機器翻譯)也要;語言清單含逗號,用 mpv 的 %長度% 跳脫
-    format!("{js},write-auto-subs=,sub-langs={}", mpv_escape(YT_SUB_LANGS))
+    format!("{js},write-auto-subs=,sub-langs={},extractor-args={}", mpv_escape(YT_SUB_LANGS), mpv_escape(&yt_extractor_args()))
 }
 
 /// 與執行檔同資料夾的工具(deno.exe、yt-dlp)。
@@ -185,12 +196,15 @@ pub fn avoid_av1(settings: &Settings, gpu: &str) -> bool {
     }
 }
 
+/// 優先選一般 https 串流(不是 HLS 分段格式):預先解析的結果才能直接開啟、先排進 mpv 的清單
+/// (例如 YouTube Music 的「Premium」1080p 是 HLS);沒有時照原本的順序選。
 pub fn ytdl_format(q: &str, avoid_av1: bool) -> String {
     let nav = if avoid_av1 { "[vcodec!^=av01]" } else { "" };
+    const H: &str = "[protocol=https]";
     match q {
-        "audio" => "ba/b".to_string(),
-        "best" => format!("bv*{nav}+ba/bv*+ba/b"),
-        h => format!("bv*[height<={h}]{nav}+ba/b[height<={h}]/bv*[height<={h}]+ba/bv*+ba/b"),
+        "audio" => format!("ba{H}/ba/b"),
+        "best" => format!("bv*{nav}{H}+ba{H}/bv*{nav}+ba/bv*+ba/b"),
+        h => format!("bv*[height<={h}]{nav}{H}+ba{H}/bv*[height<={h}]{nav}+ba/b[height<={h}]/bv*[height<={h}]+ba/bv*+ba/b"),
     }
 }
 
@@ -1221,7 +1235,7 @@ impl App {
         if self.cur_path.as_deref().map(is_url_path).unwrap_or(false) && self.st.loaded {
             let pos = self.st.pos;
             if let Some(p) = self.cur_path.clone() {
-                self.mpv.set_str("start", &format!("{pos:.3}"));
+                self.load_start = format!("{pos:.3}");
                 let _ = self.loadfile(&p);
                 self.st.loaded = false;
                 self.osd("以新畫質重新載入串流…");

@@ -86,7 +86,12 @@ fn edl_stream(fmt: &Value, video: bool, default: bool, duration: Option<f64>) ->
     if default {
         meta += ",flags=default";
     }
-    let mut seg = mpv_escape(s(fmt, "url"));
+    let mut url = s(fmt, "url").to_string();
+    // 測試用:讓聲音的網址失效(YouTube 回 403),檢查「沒有聲音」的偵測與重新連線
+    if !video && std::env::var_os("SP_DEBUG_BREAK_AUDIO").is_some() {
+        url = url.replacen("expire=", "expire=1&old_expire=", 1);
+    }
+    let mut seg = mpv_escape(&url);
     if let Some(d) = duration {
         seg += &format!(",length={d}");
     }
@@ -150,7 +155,12 @@ pub fn build(json: &[u8]) -> Option<Direct> {
         if !plain_stream(&v) {
             return None;
         }
-        (s(&v, "url").to_string(), &v)
+        // 也包成 edl://:ytdl hook 不處理 edl 網址(不能用 per-file 的 ytdl=no,見下方)
+        let mut seg = mpv_escape(s(&v, "url"));
+        if let Some(d) = duration {
+            seg += &format!(",length={d}");
+        }
+        (format!("edl://{seg}"), &v)
     } else {
         if requested.len() > 2 || !requested.iter().all(|fmt| plain_stream(fmt)) {
             return None;
@@ -187,7 +197,10 @@ pub fn build(json: &[u8]) -> Option<Direct> {
         }
         (format!("edl://{}", parts.join(";")), video.or(audio)?)
     };
-    let mut opts = vec!["ytdl=no".to_string(), format!("curl-max-request-size={REQUEST_SIZE}"), format!("stream-lavf-o={}", mpv_escape(&format!("request_size={REQUEST_SIZE}")))];
+    // 不設 per-file 的 ytdl=no:mpv 會因此卸載 ytdl hook,這部播完才重新載入;
+    // 剛好接著用 yt-dlp 開下一部時 hook 還沒載入,網址會被當成一般檔案開而失敗(實測)。
+    // edl:// 網址 ytdl hook 本來就不處理
+    let mut opts = vec![format!("curl-max-request-size={REQUEST_SIZE}"), format!("stream-lavf-o={}", mpv_escape(&format!("request_size={REQUEST_SIZE}")))];
     let title = s(&v, "title");
     if !title.is_empty() {
         let t: String = title.chars().filter(|c| !c.is_control()).take(300).collect();
@@ -260,7 +273,7 @@ mod tests {
         assert!(!d.url.contains("videoplayback?d=4") && !d.url.contains("videoplayback?e=5") && !d.url.contains("videoplayback?f=6"));
         assert!(d.opts.contains(&"force-media-title=%11%Test, video".to_string()));
         assert!(d.opts.contains(&"user-agent=%16%Mozilla/5.0 Test".to_string()));
-        assert!(d.opts.contains(&"ytdl=no".to_string()));
+        assert!(!d.opts.iter().any(|o| o.starts_with("ytdl")));
         // 字幕:和 ytdl hook 相同的格式(字幕功能靠它辨認 YouTube 字幕)
         assert_eq!(d.subs.len(), 1);
         assert_eq!(crate::subs::yt_sub_url(&d.subs[0].url).as_deref(), Some("https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=srt"));
@@ -280,6 +293,6 @@ mod tests {
         assert_eq!(build(b"not json"), None);
         // 單一格式(只有聲音):直接用串流網址
         let single = serde_json::json!({"title": "a", "protocol": "https", "url": "https://rr1.googlevideo.com/x", "vcodec": "none", "acodec": "opus"});
-        assert_eq!(build(single.to_string().as_bytes()).unwrap().url, "https://rr1.googlevideo.com/x");
+        assert_eq!(build(single.to_string().as_bytes()).unwrap().url, "edl://%29%https://rr1.googlevideo.com/x");
     }
 }

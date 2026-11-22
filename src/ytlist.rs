@@ -556,6 +556,8 @@ fn prefetch_args(format: &str) -> Vec<String> {
         format,
         "--sub-langs",
         crate::features::YT_SUB_LANGS,
+        "--extractor-args",
+        &crate::features::yt_extractor_args(),
         "--write-auto-subs",
         "--write-srt",
         "--no-playlist",

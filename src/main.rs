@@ -489,6 +489,10 @@ struct App {
     mpv_next_requested: bool,
     /// mpv 自己接到的下一部:load_current 只同步狀態,不再開檔
     advancing: Option<PathBuf>,
+    /// 網址播放時沒有聲音輸出的開始時間與位置(聲音串流開不起來的偵測)
+    audio_dead: Option<(Instant, f64)>,
+    /// 下一次 loadfile 的開始位置(秒數或 "none"),以 per-file 選項帶給 mpv
+    load_start: String,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
     yt_prefetch_used: Option<PathBuf>,
     /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
@@ -841,6 +845,8 @@ impl App {
             mpv_next: None,
             mpv_next_requested: false,
             advancing: None,
+            audio_dead: None,
+            load_start: "none".into(),
             yt_prefetch_used: None,
             vcodec: String::new(),
             stream_retry: None,

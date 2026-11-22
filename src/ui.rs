@@ -303,13 +303,13 @@ impl App {
         let mut resumed = None;
         if let Some(sec) = self.resume.get(&ps) {
             if sec > 5.0 {
-                self.mpv.set_str("start", &format!("{sec:.3}"));
+                self.load_start = format!("{sec:.3}");
                 resumed = Some(sec);
             }
         }
         if resumed.is_none() {
             // 前一部的續播位置或串流重連的位置(開啟失敗時不會被清掉)不能帶到這一部
-            self.mpv.set_str("start", "none");
+            self.load_start = "none".into();
         }
         // 換了一部:這部的外部字幕要重新檢查(轉換結果有快取,不會重做)
         self.sub_seen.clear();
@@ -382,24 +382,27 @@ impl App {
         // replace 會清掉 mpv 清單裡排好的下一部
         self.mpv_next = None;
         self.mpv_next_requested = false;
+        // 開始位置用這個檔案自己的選項(per-file),不設全域的 start:
+        // 上一個檔案若帶有 per-file 選項(排好的下一部),它結束時 mpv 會把那些選項還原,蓋掉剛設的全域值(實測)
+        let start = format!("start={}", std::mem::replace(&mut self.load_start, "none".into()));
         if is_url_path(path) {
             match self.prefetch_plan(path) {
                 Some(features::LoadPlan::Direct { url, opts, subs }) => {
                     dbg_t("loadfile url (prefetched, direct)");
                     self.yt_pending_subs.insert(path.to_path_buf(), subs);
-                    self.mpv.command(&["loadfile", &url, "replace", "-1", &opts])
+                    self.mpv.command(&["loadfile", &url, "replace", "-1", &format!("{opts},{start}")])
                 }
                 Some(features::LoadPlan::Hook(opts)) => {
                     dbg_t("loadfile url (prefetched, via yt-dlp)");
-                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &format!("{opts},{start}")])
                 }
                 None => {
                     dbg_t("loadfile url (prefetched: false)");
-                    self.mpv.command(&["loadfile", &ps, "replace", "-1", "access-references=yes"])
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &format!("access-references=yes,{start}")])
                 }
             }
         } else {
-            self.mpv.command(&["loadfile", &ps])
+            self.mpv.command(&["loadfile", &ps, "replace", "-1", &start])
         }
     }
 
@@ -849,6 +852,32 @@ impl App {
         true
     }
 
+    /// 網址播放時,聲音串流可能開不起來(例如 YouTube 對聲音的網址回 HTTP 403):mpv 會只播畫面、完全沒有聲音,
+    /// 也不算錯誤。有音軌、正在播放、畫面往前走了 2 秒以上,但一直沒有聲音輸出 → 從目前位置重新連線(重新解析網址)。
+    /// 每秒呼叫一次
+    fn audio_watchdog(&mut self) {
+        let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
+        let has_audio = self.aid != "no" && self.tracks.iter().any(|t| t.kind == "audio");
+        if !url || !self.st.loaded || self.st.paused || !has_audio {
+            self.audio_dead = None;
+            return;
+        }
+        // 聲音的時間(audio-pts)有值 = 有在解碼聲音。不能看 current-ao:接續播放時上一部的音訊輸出會留著
+        if self.mpv.get_f64("audio-pts").is_some_and(|t| t.is_finite()) {
+            self.audio_dead = None;
+            return;
+        }
+        let (since, pos0) = *self.audio_dead.get_or_insert((Instant::now(), self.st.pos));
+        if since.elapsed() < Duration::from_secs(3) || self.st.pos - pos0 < 2.0 {
+            return;
+        }
+        self.audio_dead = None;
+        dbg_t(&format!("audio stream not playing at {:.1} s (aid={}): reconnecting", self.st.pos, self.aid));
+        if !self.retry_stream() {
+            self.osd("無法載入這部影片的聲音(串流被拒絕)。可按「下一部」或稍後再試");
+        }
+    }
+
     /// 網址播放、知道影片長度,而且停在離結尾 3 秒以上的地方 → 串流中斷,不是真的播完
     fn stream_interrupted(&self) -> bool {
         let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
@@ -873,7 +902,7 @@ impl App {
         self.stream_retry = Some((path.clone(), count + 1, Instant::now(), pos));
         self.osd(format!("串流中斷,正在重新連線…({}/2)", count + 1));
         if pos > 1.0 {
-            self.mpv.set_str("start", &format!("{pos:.3}"));
+            self.load_start = format!("{pos:.3}");
         }
         self.mpv.set_flag("pause", false);
         self.st.loaded = false;
@@ -1795,6 +1824,7 @@ impl eframe::App for App {
             if self.st.loaded {
                 self.start_prefetch_next();
                 self.queue_next_tick();
+                self.audio_watchdog();
             }
         }
         self.af_debug_tick();
