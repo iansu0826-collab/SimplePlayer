@@ -54,6 +54,15 @@ pub struct Settings {
     pub danmaku_show: bool,
     #[serde(default = "default_danmaku_opacity")]
     pub danmaku_opacity: f32,
+    /// 彈幕字體大小倍率、粗細(0 一般 / 1 粗 / 2 特粗)、捲動停留秒數(越短越快)、使用畫面上方的比例
+    #[serde(default = "default_one")]
+    pub danmaku_size: f32,
+    #[serde(default)]
+    pub danmaku_weight: u8,
+    #[serde(default = "default_danmaku_secs")]
+    pub danmaku_secs: f32,
+    #[serde(default = "default_danmaku_area")]
+    pub danmaku_area: f32,
     pub interpolation: bool,
     pub display_hz: f64,
     /// 相容渲染模式(mpv 的 gpu-dumb-mode):畫面異常時的備援
@@ -153,6 +162,10 @@ impl Default for Settings {
             ui_scale: 1.0,
             danmaku_show: true,
             danmaku_opacity: 0.85,
+            danmaku_size: 1.0,
+            danmaku_weight: 0,
+            danmaku_secs: 9.0,
+            danmaku_area: 0.75,
             default_prompt: "ask".into(),
             win_w: 1100.0,
             win_h: 680.0,
@@ -201,6 +214,18 @@ impl Settings {
         }
         if !s.danmaku_opacity.is_finite() || !(0.1..=1.0).contains(&s.danmaku_opacity) {
             s.danmaku_opacity = 0.85;
+        }
+        if !s.danmaku_size.is_finite() || !(0.5..=2.0).contains(&s.danmaku_size) {
+            s.danmaku_size = 1.0;
+        }
+        if s.danmaku_weight > 2 {
+            s.danmaku_weight = 0;
+        }
+        if !s.danmaku_secs.is_finite() || !(4.0..=14.0).contains(&s.danmaku_secs) {
+            s.danmaku_secs = 9.0;
+        }
+        if !s.danmaku_area.is_finite() || !(0.25..=1.0).contains(&s.danmaku_area) {
+            s.danmaku_area = 0.75;
         }
         if !s.ui_scale.is_finite() || !(0.75..=2.0).contains(&s.ui_scale) {
             s.ui_scale = 1.0;
@@ -341,4 +366,16 @@ fn default_true() -> bool {
 
 fn default_danmaku_opacity() -> f32 {
     0.85
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_danmaku_secs() -> f32 {
+    9.0
+}
+
+fn default_danmaku_area() -> f32 {
+    0.75
 }

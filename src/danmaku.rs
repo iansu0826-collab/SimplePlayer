@@ -128,11 +128,33 @@ pub struct Placed {
     pub text: String,
 }
 
-/// 安排每則彈幕的位置:捲動的分軌道(不互相追撞、放不下就略過),頂端 / 底端固定的各自分行
-pub fn layout(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> Vec<Placed> {
-    let lane_h = BASE * 1.18;
-    let scroll_lanes = ((H * AREA) / lane_h).floor().max(1.0) as usize;
-    let fixed_lanes = ((H * 0.5) / lane_h).floor().max(1.0) as usize;
+/// 版面參數(彈幕設定)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    /// 字體大小倍率
+    pub size: f32,
+    /// 捲動彈幕在畫面上停留幾秒(越短越快)
+    pub secs: f64,
+    /// 彈幕使用畫面上方的比例(其餘不會被遮擋)
+    pub area: f32,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self { size: 1.0, secs: SCROLL_SECS, area: AREA }
+    }
+}
+
+/// 安排每則彈幕的位置:捲動的分軌道(不互相追撞、放不下就略過),頂端 / 底端固定的各自分行。
+/// `comments` 的文字已經轉換好(例如簡轉繁)
+pub fn layout(comments: &[Comment], p: Params) -> Vec<Placed> {
+    let size = p.size.clamp(0.4, 3.0);
+    let area = p.area.clamp(0.1, 1.0);
+    let secs = p.secs.clamp(2.0, 30.0);
+    let lane_h = BASE * size * 1.18;
+    let scroll_lanes = ((H * area) / lane_h).floor().max(1.0) as usize;
+    // 頂端固定的用上方、底端固定的用顯示範圍的下緣往上,都不超過顯示範圍
+    let fixed_lanes = ((H * area * 0.6) / lane_h).floor().max(1.0) as usize;
     // 每條軌道:可以放下一則的最早時間;上一則的(開始時間, 速度, 寬度)
     let mut scroll_free = vec![f64::NEG_INFINITY; scroll_lanes];
     let mut scroll_prev: Vec<Option<(f64, f64, f32)>> = vec![None; scroll_lanes];
@@ -140,8 +162,8 @@ pub fn layout(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> Vec<Pla
     let mut bottom_free = vec![f64::NEG_INFINITY; fixed_lanes];
     let mut out = Vec::new();
     for c in comments.iter().take(MAX) {
-        let fs = (BASE * c.size / 25.0).clamp(30.0, 90.0);
-        let text: String = convert(&c.text).replace('\n', " ");
+        let fs = (BASE * c.size / 25.0).clamp(30.0, 90.0) * size;
+        let text: String = c.text.replace('\n', " ");
         let w = text_width(&text, fs);
         let color = [(c.color >> 16) as u8, (c.color >> 8) as u8, c.color as u8];
         match c.mode {
@@ -149,11 +171,11 @@ pub fn layout(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> Vec<Pla
                 let lanes = if c.mode == 5 { &mut top_free } else { &mut bottom_free };
                 let Some(lane) = lanes.iter().position(|t| *t <= c.time) else { continue };
                 lanes[lane] = c.time + FIXED_SECS;
-                let y = if c.mode == 5 { lane as f32 * lane_h } else { H * 0.82 - (lane as f32 + 1.0) * lane_h };
+                let y = if c.mode == 5 { lane as f32 * lane_h } else { H * area - (lane as f32 + 1.0) * lane_h };
                 out.push(Placed { start: c.time, end: c.time + FIXED_SECS, scroll: false, y, fs, w, color, text });
             }
             _ => {
-                let speed = (W + w) as f64 / SCROLL_SECS;
+                let speed = (W + w) as f64 / secs;
                 // 找一條空著、而且不會追上前一則的軌道;都滿了就略過這則
                 let lane = (0..scroll_lanes).find(|&l| {
                     if scroll_free[l] > c.time {
@@ -172,7 +194,7 @@ pub fn layout(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> Vec<Pla
                 // 整則進入畫面後,下一則才能接在同一條軌道
                 scroll_free[lane] = c.time + (w as f64 + fs as f64) / speed;
                 scroll_prev[lane] = Some((c.time, speed, w));
-                out.push(Placed { start: c.time, end: c.time + SCROLL_SECS, scroll: true, y: lane as f32 * lane_h, fs, w, color, text });
+                out.push(Placed { start: c.time, end: c.time + secs, scroll: true, y: lane as f32 * lane_h, fs, w, color, text });
             }
         }
     }
@@ -186,7 +208,8 @@ pub fn to_ass(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> String 
     s.push_str("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
     s.push_str("Style: Danmaku,Microsoft JhengHei,50,&H30FFFFFF,&H30FFFFFF,&H60000000,&H00000000,1,0,0,0,100,100,0,0,1,1.6,0,8,0,0,0,1\n\n");
     s.push_str("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
-    for p in layout(comments, convert) {
+    let converted: Vec<Comment> = comments.iter().map(|c| Comment { text: convert(&c.text), ..c.clone() }).collect();
+    for p in layout(&converted, Params::default()) {
         let text = ass_escape(&p.text);
         let size_tag = if (p.fs - BASE).abs() > 0.5 { format!("\\fs{}", p.fs.round()) } else { String::new() };
         let [r, g, b] = p.color;
@@ -206,8 +229,8 @@ pub fn to_ass(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> String 
     s
 }
 
-/// 用 yt-dlp 下載這部影片的彈幕(XML 留在快取資料夾,下次直接用),回傳排好位置的彈幕
-pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert: &dyn Fn(&str) -> String) -> Result<Vec<Placed>, String> {
+/// 用 yt-dlp 下載這部影片的彈幕(XML 留在快取資料夾,下次直接用),回傳文字轉換好的彈幕
+pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert: &dyn Fn(&str) -> String) -> Result<Vec<Comment>, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     url.hash(&mut h);
@@ -229,7 +252,15 @@ pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert
     if comments.is_empty() {
         return Err("這部影片沒有彈幕".into());
     }
-    Ok(layout(&comments, convert))
+    Ok(comments.into_iter().map(|c| Comment { text: convert(&c.text), ..c }).collect())
+}
+
+/// 播放中這部影片的彈幕:原始內容與依目前設定排好的版面(設定改了就重排)
+pub struct Loaded {
+    pub video: std::path::PathBuf,
+    pub comments: std::sync::Arc<Vec<Comment>>,
+    pub params: Params,
+    pub placed: Vec<Placed>,
 }
 
 impl crate::App {
@@ -246,8 +277,8 @@ impl crate::App {
 
     /// 「音軌 / 字幕」選單裡的彈幕控制(有彈幕時才顯示)
     pub(crate) fn danmaku_menu(&mut self, ui: &mut eframe::egui::Ui) {
-        let Some((_, list)) = &self.danmaku else { return };
-        let n = list.len();
+        let Some(d) = &self.danmaku else { return };
+        let n = d.comments.len();
         ui.separator();
         ui.label(eframe::egui::RichText::new(format!("Bilibili 彈幕({n} 則)")).strong());
         let mut show = self.settings.danmaku_show;
@@ -255,20 +286,100 @@ impl crate::App {
             self.settings.danmaku_show = show;
             self.settings.save();
         }
-        let mut op = self.settings.danmaku_opacity;
-        if ui.add(eframe::egui::Slider::new(&mut op, 0.1..=1.0).text("不透明度").show_value(false)).changed() {
-            self.settings.danmaku_opacity = op;
-            self.settings.save();
+        if ui.button("彈幕設定…").clicked() {
+            self.show_danmaku_settings = true;
+            ui.close();
+        }
+    }
+
+    /// 目前設定對應的版面參數
+    fn danmaku_params(&self) -> Params {
+        Params { size: self.settings.danmaku_size, secs: self.settings.danmaku_secs as f64, area: self.settings.danmaku_area }
+    }
+
+    /// 「彈幕設定」視窗(和設定視窗一樣出現在右上角)
+    pub(crate) fn danmaku_settings_window(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui::{self, RichText, Slider, Vec2};
+        if !self.show_danmaku_settings {
+            return;
+        }
+        let mut open = true;
+        let screen = ctx.content_rect();
+        let mut changed = false;
+        egui::Window::new("彈幕設定")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(320.0)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
+            .show(ctx, |ui| {
+                let s = &mut self.settings;
+                changed |= ui.checkbox(&mut s.danmaku_show, "顯示彈幕 (D)").changed();
+                ui.add_space(4.0);
+                egui::Grid::new("danmaku_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("字體大小");
+                    changed |= ui.add(Slider::new(&mut s.danmaku_size, 0.5..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
+                    ui.end_row();
+                    ui.label("字體粗細");
+                    ui.horizontal(|ui| {
+                        for (v, label) in [(0u8, "一般"), (1, "粗"), (2, "特粗")] {
+                            changed |= ui.selectable_value(&mut s.danmaku_weight, v, label).changed();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("彈幕速度");
+                    // 停留時間越短越快:滑桿往右 = 越快
+                    let mut speed = 18.0 - s.danmaku_secs;
+                    if ui.add(Slider::new(&mut speed, 4.0..=14.0).step_by(0.5).custom_formatter(|v, _| format!("{:.1} 秒走完", 18.0 - v))).changed() {
+                        s.danmaku_secs = 18.0 - speed;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    ui.label("顯示範圍");
+                    changed |= ui.add(Slider::new(&mut s.danmaku_area, 0.25..=1.0).step_by(0.05).custom_formatter(|v, _| format!("上方 {:.0}%", v * 100.0))).changed();
+                    ui.end_row();
+                    ui.label("不透明度");
+                    changed |= ui.add(Slider::new(&mut s.danmaku_opacity, 0.1..=1.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("下方 {:.0}% 的畫面不會被彈幕遮擋(字幕通常在這裡)。彈幕太多放不下時會略過,不會重疊。", (1.0 - s.danmaku_area) * 100.0)).small().weak());
+                ui.horizontal(|ui| {
+                    if ui.button("還原預設").clicked() {
+                        let d = crate::store::Settings::default();
+                        s.danmaku_size = d.danmaku_size;
+                        s.danmaku_weight = d.danmaku_weight;
+                        s.danmaku_secs = d.danmaku_secs;
+                        s.danmaku_area = d.danmaku_area;
+                        s.danmaku_opacity = d.danmaku_opacity;
+                        changed = true;
+                    }
+                });
+            });
+        if changed {
+            self.settings_dirty = Some(std::time::Instant::now());
+        }
+        if !open {
+            self.show_danmaku_settings = false;
         }
     }
 
     /// 彈幕畫在影片畫面上(和字幕各自獨立:可以同時顯示)。依播放位置計算每則的位置
     pub(crate) fn paint_danmaku(&mut self, ctx: &eframe::egui::Context) {
-        use eframe::egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Vec2};
-        let Some((video, list)) = &self.danmaku else { return };
-        if !self.settings.danmaku_show || !self.st.loaded || self.cur_path.as_ref() != Some(video) || list.is_empty() {
+        use eframe::egui::{Align2, Color32, FontId, LayerId, Pos2, Rect, Vec2};
+        let params = self.danmaku_params();
+        let Some(d) = self.danmaku.as_mut() else { return };
+        if !self.settings.danmaku_show || !self.st.loaded || self.cur_path.as_ref() != Some(&d.video) || d.comments.is_empty() {
             return;
         }
+        // 設定改了:依新的大小 / 速度 / 範圍重新排版(數千則也只要幾毫秒)
+        if d.params != params {
+            d.placed = layout(&d.comments, params);
+            d.params = params;
+        }
+        let list = &self.danmaku.as_ref().unwrap().placed;
+        let weight = self.settings.danmaku_weight;
         // 播放位置:兩次 time-pos 通知之間依經過的時間推算,捲動才會順
         let mut t = self.st.pos;
         if !self.st.paused {
@@ -289,9 +400,10 @@ impl crate::App {
         let s = pic.height() / H;
         let wu = pic.width() / s;
         let alpha = (self.settings.danmaku_opacity.clamp(0.1, 1.0) * 255.0) as u8;
-        let painter = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("danmaku"))).with_clip_rect(pic);
+        // 畫在影片所在的背景層(影片之後):在影片上面、但在所有視窗與選單下面
+        let painter = ctx.layer_painter(LayerId::background()).with_clip_rect(pic);
         // 依開始時間排序:從還可能在畫面上的那一則開始看
-        let first = list.partition_point(|p| p.start < t - SCROLL_SECS.max(FIXED_SECS) - 0.5);
+        let first = list.partition_point(|p| p.start < t - params.secs.max(FIXED_SECS) - 0.5);
         let mut any = false;
         for p in &list[first..] {
             if p.start > t {
@@ -315,7 +427,16 @@ impl crate::App {
             for d in [Vec2::new(-1.2, 0.0), Vec2::new(1.2, 0.0), Vec2::new(0.0, -1.2), Vec2::new(0.0, 1.2)] {
                 painter.text(pos + d, Align2::CENTER_TOP, &p.text, font.clone(), shadow);
             }
-            painter.text(pos, Align2::CENTER_TOP, &p.text, font, Color32::from_rgba_unmultiplied(cr, cg, cb, alpha));
+            let fill = Color32::from_rgba_unmultiplied(cr, cg, cb, alpha);
+            // 粗細:沒有粗體字型,用左右錯開疊印加粗
+            let offsets: &[f32] = match weight {
+                1 => &[-0.45, 0.45],
+                2 => &[-0.9, 0.0, 0.9],
+                _ => &[0.0],
+            };
+            for dx in offsets {
+                painter.text(pos + Vec2::new(*dx, 0.0), Align2::CENTER_TOP, &p.text, font.clone(), fill);
+            }
         }
         if any && !self.st.paused {
             ctx.request_repaint();

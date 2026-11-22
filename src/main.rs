@@ -448,7 +448,8 @@ struct App {
     /// 網路串流:播放開始後要設定縮圖來源
     stream_thumb_pending: bool,
     /// 這部影片的彈幕(影片, 排好位置的彈幕)
-    danmaku: Option<(PathBuf, Arc<Vec<danmaku::Placed>>)>,
+    danmaku: Option<danmaku::Loaded>,
+    show_danmaku_settings: bool,
     /// 最近一次收到 time-pos 的時間(彈幕捲動要推算兩次通知之間的位置)
     pos_at: Instant,
     /// 進度條預覽最後一次的內容(位置、時間、章節名、縮圖):滑鼠離開後淡出時用
@@ -853,6 +854,7 @@ impl App {
             hwnd: 0,
             stream_thumb_pending: false,
             danmaku: None,
+            show_danmaku_settings: false,
             pos_at: Instant::now(),
             preview_last: None,
             stream_open_url: None,

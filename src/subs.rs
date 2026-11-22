@@ -325,7 +325,7 @@ pub struct SubJobDone {
     /// 改選 src 這條字幕軌(YouTube 機器翻譯檢查後的結果)
     pub select_src: bool,
     /// Bilibili 彈幕(排好位置的;由播放器畫在影片上,不佔用字幕軌)
-    pub danmaku: Option<Arc<Vec<crate::danmaku::Placed>>>,
+    pub danmaku: Option<Arc<Vec<crate::danmaku::Comment>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,7 +1020,9 @@ impl App {
             }
             if let Some(list) = d.danmaku {
                 let n = list.len();
-                self.danmaku = Some((d.video.clone(), list));
+                let params = crate::danmaku::Params { size: self.settings.danmaku_size, secs: self.settings.danmaku_secs as f64, area: self.settings.danmaku_area };
+                let placed = crate::danmaku::layout(&list, params);
+                self.danmaku = Some(crate::danmaku::Loaded { video: d.video.clone(), comments: list, params, placed });
                 self.osd(format!("已載入 {n} 則彈幕{}(D 鍵開關)", if self.settings.danmaku_show { "" } else { ",目前隱藏" }));
                 continue;
             }

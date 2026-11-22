@@ -490,7 +490,15 @@ impl App {
         }
         let mut open = true;
         let mut s = self.settings.sub_style.clone();
-        egui::Window::new("字幕樣式").open(&mut open).resizable(false).default_width(330.0).show(ctx, |ui| {
+        let screen = ctx.content_rect();
+        egui::Window::new("字幕樣式")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(330.0)
+            // 和設定視窗一樣:第一次開啟時出現在右上角
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
+            .show(ctx, |ui| {
             ui.label(RichText::new("變更會立即套用到畫面上的字幕").small().weak());
             ui.add_space(4.0);
             egui::Grid::new("sub_style_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -679,7 +687,14 @@ impl App {
         let mut open = true;
         let has_key = translate::open_key(&self.settings.gct_key).is_some();
         let mut changed = false;
-        egui::Window::new("字幕翻譯設定").open(&mut open).resizable(false).default_width(420.0).show(ctx, |ui| {
+        let screen = ctx.content_rect();
+        egui::Window::new("字幕翻譯設定")
+            .open(&mut open)
+            .resizable(false)
+            .default_width(420.0)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
+            .show(ctx, |ui| {
             ui.label(RichText::new("簡體中文").strong());
             changed |= ui.checkbox(&mut self.settings.sub_s2twp, "簡體字幕檔自動轉成繁體(台灣用語,在本機轉換、免費)").changed();
             ui.separator();

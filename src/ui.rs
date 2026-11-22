@@ -1930,6 +1930,7 @@ impl eframe::App for App {
         self.playlist_window(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
+        self.danmaku_settings_window(&ctx);
         self.apply_on_top(&ctx);
         self.apply_ui_scale(&ctx);
         self.trans_settings_window(&ctx);
@@ -2137,6 +2138,10 @@ impl App {
                 self.thumbs.request(ts[i]);
             }
             ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        // SP_DEBUG_SETTINGS=dm:啟動時開啟彈幕設定視窗(截圖測試用)
+        if std::env::var("SP_DEBUG_SETTINGS").as_deref() == Ok("dm") {
+            self.show_danmaku_settings = true;
         }
         // SP_DEBUG_SETTINGS=0..4:啟動時開啟設定視窗的第幾個分頁(截圖測試用)
         if let Some(n) = std::env::var("SP_DEBUG_SETTINGS").ok().and_then(|v| v.parse::<usize>().ok()) {
