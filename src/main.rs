@@ -7,6 +7,7 @@ mod fontmap;
 mod fsanim;
 mod ipc;
 mod winstate;
+mod ytdirect;
 mod ytlist;
 mod tabs;
 mod sort;
@@ -475,7 +476,19 @@ struct App {
     /// 清單中連續無法播放的次數(避免整份清單都失敗時無限跳過)
     yt_fail_streak: u32,
     /// 預先解析的下一部
-    yt_prefetch: Option<features::Prefetch>,
+    /// 預先解析的結果(目前、上一部、下一部)
+    yt_prefetch: Vec<features::Prefetch>,
+    /// 預先解析資料夾已經清過(啟動後第一次)
+    prefetch_dir_cleaned: bool,
+    prefetch_tick: Instant,
+    /// 直接開的 YouTube 影片:開檔後要加入的字幕軌
+    yt_pending_subs: HashMap<PathBuf, Vec<ytdirect::SubTrack>>,
+    /// 已經排進 mpv 播放清單的下一部
+    mpv_next: Option<PathBuf>,
+    /// 「下一部」是使用者按的(程式自己已經切換狀態)
+    mpv_next_requested: bool,
+    /// mpv 自己接到的下一部:load_current 只同步狀態,不再開檔
+    advancing: Option<PathBuf>,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
     yt_prefetch_used: Option<PathBuf>,
     /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
@@ -583,6 +596,8 @@ impl App {
             ("vo", "libmpv"),
             ("hwdec", hw),
             ("keep-open", "yes"),
+            // 清單裡排好的下一部(YouTube 清單快播完時才排入)在這部播完前先開好
+            ("prefetch-playlist", "yes"),
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
             ("osc", "no"),
@@ -819,7 +834,13 @@ impl App {
             yt_cancel: None,
             yt_loading: false,
             yt_fail_streak: 0,
-            yt_prefetch: None,
+            yt_prefetch: Vec::new(),
+            prefetch_dir_cleaned: false,
+            prefetch_tick: Instant::now(),
+            yt_pending_subs: HashMap::new(),
+            mpv_next: None,
+            mpv_next_requested: false,
+            advancing: None,
             yt_prefetch_used: None,
             vcodec: String::new(),
             stream_retry: None,

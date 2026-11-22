@@ -479,19 +479,25 @@ pub fn prefetch_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{}-{id}.info.json", std::process::id()))
 }
 
+/// 章節檔(直接開啟時交給 mpv 的 chapters-file):`<PID>-<影片ID>.chapters.txt`
+pub fn chapters_file(info: &Path) -> PathBuf {
+    let name = info.file_name().and_then(|n| n.to_str()).unwrap_or("x.info.json");
+    info.with_file_name(format!("{}.chapters.txt", name.trim_end_matches(".info.json")))
+}
+
 fn is_prefetch_file(name: &str) -> bool {
-    name.ends_with(".info.json") || name.ends_with(".info.tmp")
+    name.ends_with(".info.json") || name.ends_with(".info.tmp") || name.ends_with(".chapters.txt")
 }
 
 /// 刪除本程式的結果檔(`keep` 除外)。結果檔含有綁定本機 IP 的串流網址,用完就清掉
-pub fn clear_prefetch_dir(keep: Option<&Path>) {
+pub fn clear_prefetch_dir(keep: &[PathBuf]) {
     let Some(dir) = prefetch_dir() else { return };
     let prefix = format!("{}-", std::process::id());
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let p = e.path();
             let ours = p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with(&prefix) && is_prefetch_file(n)).unwrap_or(false);
-            if ours && Some(p.as_path()) != keep {
+            if ours && !keep.contains(&p) {
                 let _ = std::fs::remove_file(&p);
             }
         }
@@ -589,9 +595,18 @@ pub fn spawn_prefetch(
     ytdlp: PathBuf,
     deno: Option<PathBuf>,
     ready: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 ) {
     let _ = std::thread::Builder::new().name("yt-prefetch".into()).spawn(move || {
+        // 不管怎麼結束都標記「已結束」(下一個預先解析才會開始)
+        struct Done(Arc<AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let _done = Done(done);
         let t0 = Instant::now();
         let res = run_tool(&ytdlp, prefetch_args(&format), deno.as_deref(), &watch_url(&id), &cancel)
             .and_then(|json| validate_info(&json, &id).map(|_| json));

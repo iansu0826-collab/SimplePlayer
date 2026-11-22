@@ -26,6 +26,7 @@ pub const EV_NONE: c_int = 0;
 pub const EV_SHUTDOWN: c_int = 1;
 pub const EV_LOG_MESSAGE: c_int = 2;
 pub const EV_GET_PROPERTY_REPLY: c_int = 3;
+pub const EV_START_FILE: c_int = 6;
 pub const EV_END_FILE: c_int = 7;
 pub const EV_FILE_LOADED: c_int = 8;
 pub const EV_PLAYBACK_RESTART: c_int = 21;

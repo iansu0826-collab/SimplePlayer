@@ -345,7 +345,13 @@ impl App {
         let net = !is_url_path(&path) && netfs::is_network(&path);
         self.apply_net_profile(net);
         self.subs_added_for = None;
-        if let Err(e) = self.loadfile(&path) {
+        if self.advancing.take().as_ref() == Some(&path) {
+            // mpv 已經自己接到這部(排好的下一部):不必再開
+        } else if self.mpv_next.as_ref() == Some(&path) {
+            // 下一部已經排進 mpv 的清單(串流可能已經開好):直接切過去
+            self.mpv_next_requested = true;
+            self.mpv.command_async(&["playlist-next", "force"]);
+        } else if let Err(e) = self.loadfile(&path) {
             self.error = Some(format!("{}\n\n{}", path.display(), e));
         }
         self.cur_path = Some(path.clone());
@@ -373,15 +379,25 @@ impl App {
     pub(crate) fn loadfile(&mut self, path: &Path) -> Result<(), String> {
         let ps = path.to_string_lossy().into_owned();
         self.yt_prefetch_used = None;
+        // replace 會清掉 mpv 清單裡排好的下一部
+        self.mpv_next = None;
+        self.mpv_next_requested = false;
         if is_url_path(path) {
-            let mut opts = "access-references=yes".to_string();
-            let pre = self.take_prefetch_opts(path);
-            dbg_t(&format!("loadfile url (prefetched: {})", pre.is_some()));
-            if let Some(extra) = pre {
-                opts.push(',');
-                opts.push_str(&extra);
+            match self.prefetch_plan(path) {
+                Some(features::LoadPlan::Direct { url, opts, subs }) => {
+                    dbg_t("loadfile url (prefetched, direct)");
+                    self.yt_pending_subs.insert(path.to_path_buf(), subs);
+                    self.mpv.command(&["loadfile", &url, "replace", "-1", &opts])
+                }
+                Some(features::LoadPlan::Hook(opts)) => {
+                    dbg_t("loadfile url (prefetched, via yt-dlp)");
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
+                }
+                None => {
+                    dbg_t("loadfile url (prefetched: false)");
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", "access-references=yes"])
+                }
             }
-            self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
         } else {
             self.mpv.command(&["loadfile", &ps])
         }
@@ -557,6 +573,14 @@ impl App {
             };
             match id {
                 mpv::EV_NONE | mpv::EV_SHUTDOWN => break,
+                mpv::EV_START_FILE => {
+                    // 排好的下一部被 mpv 接上了(播完自動接,或按了「下一部」)
+                    if self.mpv_next.is_some() {
+                        if let Some(pos) = self.mpv.get_i64("playlist-pos") {
+                            self.on_playlist_pos(pos);
+                        }
+                    }
+                }
                 mpv::EV_FILE_LOADED => {
                     dbg_t("FILE_LOADED");
                     // 非同步:這時 mpv 核心正在初始化解碼器,同步呼叫會卡住 UI 與第一個畫面。
@@ -565,6 +589,13 @@ impl App {
                     self.st.loaded = true;
                     self.yt_fail_streak = 0;
                     self.add_cached_subs();
+                    // 直接開的 YouTube 影片:字幕軌(ytdl hook 平常會做的事)
+                    if let Some(subs) = self.cur_path.as_ref().and_then(|c| self.yt_pending_subs.remove(c)) {
+                        for t in subs {
+                            self.mpv.command_async(&["sub-add", &t.url, "auto", &t.title, &t.lang]);
+                        }
+                    }
+                    self.yt_pending_subs.clear();
                     // 這部開始播了:背景預先解析清單的下一部(不和這部自己的解析搶網路)
                     self.start_prefetch_next();
                     dbg_t("FILE_LOADED handled");
@@ -631,7 +662,9 @@ impl App {
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path {
                             // 用預先解析的結果開失敗(例如串流網址已失效):改用一般方式重開一次
                             dbg_t("yt prefetch result failed, reloading normally");
-                            self.yt_prefetch_used = None;
+                            if let Some(p) = self.yt_prefetch_used.take() {
+                                self.prefetch_mark_bad(&p);
+                            }
                             self.load_current();
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_skip_failed() {
                             // YouTube 清單裡的影片無法播放(私人、地區限制等):已自動跳到下一部
@@ -845,6 +878,8 @@ impl App {
         self.mpv.set_flag("pause", false);
         self.st.loaded = false;
         self.last_errors.clear();
+        // 預先解析的串流網址可能就是失效的那組:重新解析
+        self.prefetch_mark_bad(&path);
         if let Err(e) = self.loadfile(&path) {
             self.error = Some(format!("{}\n\n{}", path.display(), e));
         }
@@ -1754,6 +1789,14 @@ impl eframe::App for App {
         }
         self.tabs_tick();
         self.agc_tick();
+        // 每秒:預先解析上一部 / 下一部、把下一部排進 mpv 的清單
+        if self.prefetch_tick.elapsed() >= Duration::from_secs(1) {
+            self.prefetch_tick = Instant::now();
+            if self.st.loaded {
+                self.start_prefetch_next();
+                self.queue_next_tick();
+            }
+        }
         self.af_debug_tick();
         self.check_refresh(frame);
         self.fs_update(&ctx);
@@ -1880,7 +1923,7 @@ impl eframe::App for App {
             c.store(true, Ordering::Release);
         }
         crate::ytlist::kill_all();
-        crate::ytlist::clear_prefetch_dir(None);
+        crate::ytlist::clear_prefetch_dir(&[]);
         self.video_gen.fetch_add(1, Ordering::Relaxed);
         crate::localtr::stop_server();
         if crate::dbg_on() {
@@ -2008,6 +2051,23 @@ impl App {
 
     /// 自動化測試用:由環境變數啟動,正常使用不會觸發。
     pub(crate) fn debug_hooks(&mut self, ctx: &egui::Context) {
+        // SP_DEBUG_NAV=next@25,prev@40:啟動後第幾秒按「下一部」/「上一部」(測試清單切換用)
+        if let Ok(spec) = std::env::var("SP_DEBUG_NAV") {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let t = START.get_or_init(Instant::now).elapsed().as_secs_f64();
+            let steps: Vec<(&str, f64)> = spec.split(',').filter_map(|x| x.split_once('@')).filter_map(|(a, s)| s.parse().ok().map(|s| (a, s))).collect();
+            let i = DONE.load(Ordering::Relaxed);
+            if let Some((act, at)) = steps.get(i) {
+                if t >= *at {
+                    DONE.store(i + 1, Ordering::Relaxed);
+                    dbg_t(&format!("debug nav: {act} (idx {})", self.idx));
+                    // 「上一部」在播放超過 3 秒時會先回到開頭:測試時直接切到上一部
+                    if *act == "next" { self.next_file() } else { self.play_index(self.idx.saturating_sub(1)) }
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         // SP_DEBUG_LOCAL_INSTALL=1:啟動後下載本機翻譯模型,進度與結果印到 stderr(測試用)
         if std::env::var_os("SP_DEBUG_LOCAL_INSTALL").is_some() {
             static JOB: std::sync::OnceLock<Arc<crate::localtr::InstallJob>> = std::sync::OnceLock::new();

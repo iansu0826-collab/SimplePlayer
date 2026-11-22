@@ -237,8 +237,22 @@ pub struct Prefetch {
     /// 解析時的畫質設定(ytdl-format),改了就不能沿用
     pub format: String,
     pub ready: Arc<AtomicBool>,
+    /// yt-dlp 已經結束(成功或失敗)
+    pub done: Arc<AtomicBool>,
     pub cancel: Arc<AtomicBool>,
     pub at: Instant,
+    /// 用這個結果開過但失敗了(串流網址失效等):不再使用
+    pub bad: bool,
+    /// 組好的直接開啟方式(第一次使用時組;Some(None) = 無法直接開)
+    pub direct: Option<Option<crate::ytdirect::Direct>>,
+}
+
+/// 用預先解析的結果開啟的方式
+pub enum LoadPlan {
+    /// 直接開串流(不執行 yt-dlp)
+    Direct { url: String, opts: String, subs: Vec<crate::ytdirect::SubTrack> },
+    /// 交給 ytdl hook,但讓 yt-dlp 讀預先解析的結果(--load-info-json)
+    Hook(String),
 }
 
 /// 讀取響度量測值的非同步請求代號
@@ -770,67 +784,190 @@ impl App {
         }
     }
 
-    /// 目前這部開始播之後呼叫:如果下一部是 YouTube 清單項目,就在背景預先解析。
+    /// 背景預先解析 YouTube 清單的下一部與上一部(一次只跑一個 yt-dlp,下一部優先)。
+    /// 結果保留給「目前、上一部、下一部」三部:往下播之後,剛播完的那部就是新的「上一部」,不必重新解析。
+    /// 播放中每秒呼叫一次;沒事做時很快就返回。
     pub(crate) fn start_prefetch_next(&mut self) {
         let Some(cur) = self.cur_path.clone() else { return };
         if !self.yt_titles.contains_key(&cur) {
             return; // 只對匯入的 YouTube 清單做
         }
-        let Some(next) = self.playlist.get(self.idx + 1).cloned() else { return };
-        if !self.yt_titles.contains_key(&next) {
-            return;
-        }
         let format = self.ytdl_fmt();
-        if let Some(p) = &self.yt_prefetch {
-            if p.url == next && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE {
-                return; // 已經在解析 / 已經解析好
+        let window: Vec<PathBuf> = [Some(self.idx), Some(self.idx + 1), self.idx.checked_sub(1)].into_iter().flatten().filter_map(|i| self.playlist.get(i).cloned()).collect();
+        // 不在範圍內、太舊、畫質設定改了、用過失敗的:停掉並刪檔
+        let before = self.yt_prefetch.len();
+        let mut kept = Vec::new();
+        for p in self.yt_prefetch.drain(..) {
+            if window.contains(&p.url) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad {
+                kept.push(p);
+            } else {
+                p.cancel.store(true, Ordering::Release);
             }
         }
-        // 只接受從清單匯入時驗證過的 watch 網址,影片 ID 再驗證一次
-        let Some(id) = next.to_str().and_then(|s| s.strip_prefix("https://www.youtube.com/watch?v=")).filter(|i| crate::ytlist::valid_video_id(i)) else {
+        self.yt_prefetch = kept;
+        if self.yt_prefetch.len() != before || !self.prefetch_dir_cleaned {
+            let keep: Vec<PathBuf> = self.yt_prefetch.iter().flat_map(|p| [p.file.clone(), crate::ytlist::chapters_file(&p.file)]).collect();
+            crate::ytlist::clear_prefetch_dir(&keep);
+            self.prefetch_dir_cleaned = true;
+        }
+        // 一次只跑一個(不和正在播的影片搶網路與 CPU)
+        if self.yt_prefetch.iter().any(|p| !p.done.load(Ordering::Acquire)) {
             return;
-        };
+        }
         let (Some(ytdlp), Some(dir)) = (self.ytdlp.clone(), crate::ytlist::prefetch_dir()) else { return };
-        self.cancel_prefetch();
-        // 正在播的這部如果是用預先解析的結果開的,它的檔案先留著
-        let keep = self.yt_prefetch_used.as_ref().and_then(|u| u.to_str()).and_then(|u| u.strip_prefix("https://www.youtube.com/watch?v="))
-            .map(|i| crate::ytlist::prefetch_file(&dir, i));
-        crate::ytlist::clear_prefetch_dir(keep.as_deref());
-        let file = crate::ytlist::prefetch_file(&dir, id);
-        let (ready, cancel) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        dbg_t(&format!("yt prefetch start: {id}"));
-        crate::ytlist::spawn_prefetch(id.to_string(), file.clone(), format.clone(), ytdlp, tool_path("deno"), ready.clone(), cancel.clone());
-        self.yt_prefetch = Some(Prefetch { url: next, file, format, ready, cancel, at: Instant::now() });
+        for i in [Some(self.idx + 1), self.idx.checked_sub(1)].into_iter().flatten() {
+            let Some(url) = self.playlist.get(i).cloned() else { continue };
+            // 已經有了(含解析失敗的:不重試,等它離開範圍)
+            if !self.yt_titles.contains_key(&url) || self.yt_prefetch.iter().any(|p| p.url == url) {
+                continue;
+            }
+            // 只接受從清單匯入時驗證過的 watch 網址,影片 ID 再驗證一次
+            let Some(id) = url.to_str().and_then(|s| s.strip_prefix("https://www.youtube.com/watch?v=")).filter(|i| crate::ytlist::valid_video_id(i)).map(str::to_string) else {
+                continue;
+            };
+            let file = crate::ytlist::prefetch_file(&dir, &id);
+            let (ready, done, cancel) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            dbg_t(&format!("yt prefetch start: {id} ({})", if i > self.idx { "next" } else { "previous" }));
+            crate::ytlist::spawn_prefetch(id, file.clone(), format.clone(), ytdlp, tool_path("deno"), ready.clone(), done.clone(), cancel.clone());
+            self.yt_prefetch.push(Prefetch { url, file, format, ready, done, cancel, at: Instant::now(), bad: false, direct: None });
+            return;
+        }
     }
 
     pub(crate) fn cancel_prefetch(&mut self) {
-        if let Some(p) = self.yt_prefetch.take() {
+        for p in self.yt_prefetch.drain(..) {
             p.cancel.store(true, Ordering::Release);
+        }
+        self.prefetch_dir_cleaned = false;
+    }
+
+    /// 用這個網址的預先解析結果開失敗了(或串流中斷要重新取得網址):之後不再用它
+    pub(crate) fn prefetch_mark_bad(&mut self, path: &Path) {
+        for p in self.yt_prefetch.iter_mut().filter(|p| p.url == path) {
+            p.bad = true;
         }
     }
 
-    /// 要開的網址有可用的預先解析結果時,回傳要加在 loadfile 的 per-file 選項(並標記已使用)。
-    /// 結果太舊、畫質設定已經改了、還沒解析完,就回傳 None,照一般方式讓 ytdl hook 自己解析。
-    pub(crate) fn take_prefetch_opts(&mut self, path: &Path) -> Option<String> {
-        let p = self.yt_prefetch.as_ref()?;
+    /// 這部影片可以直接開(預先解析好、組得出串流網址)時,回傳組好的結果
+    fn prefetch_direct(&mut self, path: &Path) -> Option<crate::ytdirect::Direct> {
         let format = self.ytdl_fmt();
-        let usable = p.url == path
-            && p.ready.load(Ordering::Acquire)
-            && p.format == format
-            && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE
-            && p.file.is_file();
-        if p.url == path && !usable {
-            dbg_t("yt prefetch not usable (not ready / stale / format changed)");
-        }
+        let p = self.yt_prefetch.iter_mut().find(|p| p.url == path)?;
+        let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
         if !usable {
             return None;
         }
-        let p = self.yt_prefetch.take()?;
-        // ytdl-raw-options 是整串取代:要連同原本的固定參數一起給
+        if p.direct.is_none() {
+            let t0 = Instant::now();
+            let d = std::fs::read(&p.file).ok().and_then(|j| crate::ytdirect::build(&j));
+            dbg_t(&format!("yt direct build: {} in {:.1} ms", d.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
+            p.direct = Some(d);
+        }
+        p.direct.clone().flatten()
+    }
+
+    /// 直接開啟用的 per-file 選項(含章節檔)
+    fn direct_opts(&self, path: &Path, d: &crate::ytdirect::Direct) -> String {
+        let mut opts = vec!["access-references=yes".to_string()];
+        opts.extend(d.opts.iter().cloned());
+        if let (Some(ch), Some(p)) = (&d.chapters, self.yt_prefetch.iter().find(|p| p.url == path)) {
+            let f = crate::ytlist::chapters_file(&p.file);
+            if std::fs::write(&f, ch).is_ok() {
+                opts.push(format!("chapters-file={}", mpv_escape(&f.to_string_lossy())));
+            }
+        }
+        opts.join(",")
+    }
+
+    /// 要開的網址有可用的預先解析結果時,回傳開啟方式(並記下用了預先解析的結果)。
+    /// 結果太舊、畫質設定已經改了、還沒解析完,就回傳 None,照一般方式讓 ytdl hook 自己解析。
+    pub(crate) fn prefetch_plan(&mut self, path: &Path) -> Option<LoadPlan> {
+        if let Some(d) = self.prefetch_direct(path) {
+            self.yt_prefetch_used = Some(path.to_path_buf());
+            dbg_t("yt prefetch used (direct)");
+            let opts = self.direct_opts(path, &d);
+            return Some(LoadPlan::Direct { url: d.url, opts, subs: d.subs });
+        }
+        let format = self.ytdl_fmt();
+        let p = self.yt_prefetch.iter().find(|p| p.url == path)?;
+        let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
+        if !usable {
+            dbg_t("yt prefetch not usable (not ready / stale / format changed / failed before)");
+            return None;
+        }
+        // 無法直接開(直播等):讓 yt-dlp 讀結果檔。ytdl-raw-options 是整串取代,要連同原本的固定參數一起給
         let raw = format!("{},load-info-json={}", ytdl_raw_base(), mpv_escape(&p.file.to_string_lossy()));
         self.yt_prefetch_used = Some(path.to_path_buf());
-        dbg_t("yt prefetch used");
-        Some(format!("ytdl-raw-options={}", mpv_escape(&raw)))
+        dbg_t("yt prefetch used (load-info-json)");
+        Some(LoadPlan::Hook(format!("access-references=yes,ytdl-raw-options={}", mpv_escape(&raw))))
+    }
+
+    // -----------------------------------------------------------------------
+    // 清單的下一部先交給 mpv(prefetch-playlist):快播完時 mpv 就先開好下一部的串流,
+    // 播完直接接上(或按「下一部」時直接切過去),不必重新開啟
+    // -----------------------------------------------------------------------
+
+    /// 剩下多少秒時把下一部排進 mpv 的播放清單。
+    /// 不早點排:排了之後串流中斷也會被 mpv 當成播完而跳下一部(就不會自動重連)
+    const QUEUE_NEXT_SECS: f64 = 60.0;
+
+    /// 每秒呼叫:符合條件就把下一部排進 mpv 的清單;條件不再成立就撤掉
+    pub(crate) fn queue_next_tick(&mut self) {
+        let next = self.playlist.get(self.idx + 1).cloned();
+        let want = self.settings.end_action == "next"
+            && self.st.loaded
+            && self.st.dur > 0.0
+            && self.cur_path.as_ref().is_some_and(|c| self.yt_titles.contains_key(c))
+            && next.as_ref().is_some_and(|n| self.yt_titles.contains_key(n));
+        if let Some(q) = self.mpv_next.clone() {
+            // 已排入的不再是下一部(清單改了、設定改了):撤掉
+            if !want || next.as_ref() != Some(&q) {
+                dbg_t("mpv next: removed");
+                self.mpv.command_async(&["playlist-clear"]);
+                self.mpv_next = None;
+            }
+            return;
+        }
+        if !want || self.st.dur - self.st.pos > Self::QUEUE_NEXT_SECS {
+            return;
+        }
+        let Some(next) = next else { return };
+        let Some(d) = self.prefetch_direct(&next) else { return };
+        let mut opts = self.direct_opts(&next, &d);
+        // 下一部自己的開始位置與自動選軌(這些選項在 mpv 自己接到下一部時就要生效)
+        let start = self.resume.get(&next.to_string_lossy()).filter(|s| *s > 5.0).map(|s| format!("{s:.3}")).unwrap_or_else(|| "none".into());
+        opts.push_str(&format!(",start={start},aid=auto,sid=auto"));
+        if self.mpv.command(&["loadfile", &d.url, "append", "-1", &opts]).is_ok() {
+            dbg_t(&format!("mpv next: queued {}", next.display()));
+            self.yt_pending_subs.insert(next.clone(), d.subs);
+            self.mpv_next = Some(next);
+        }
+    }
+
+    /// mpv 的 playlist-pos 變了:如果是接到了排好的下一部,同步程式自己的狀態
+    pub(crate) fn on_playlist_pos(&mut self, pos: i64) {
+        if pos != 1 {
+            return;
+        }
+        let Some(next) = self.mpv_next.take() else { return };
+        let requested = std::mem::take(&mut self.mpv_next_requested);
+        dbg_t(&format!("mpv next: started ({})", if requested { "user" } else { "auto" }));
+        if !requested {
+            // mpv 播完自己接下去:清單的位置跟著往下
+            match self.playlist.iter().position(|p| *p == next) {
+                Some(i) => self.idx = i,
+                None => {
+                    // 清單已經沒有這部(極少見):照目前清單重新開
+                    self.mpv.command_async(&["playlist-clear"]);
+                    self.load_current();
+                    return;
+                }
+            }
+            self.advancing = Some(next.clone());
+            self.load_current();
+        }
+        self.yt_prefetch_used = Some(next);
+        // 只留正在播的這一項
+        self.mpv.command_async(&["playlist-remove", "0"]);
     }
 
     /// 清單裡的 YouTube 影片無法播放時,自動跳到下一部。回傳 true 表示已處理(不顯示錯誤視窗)。
