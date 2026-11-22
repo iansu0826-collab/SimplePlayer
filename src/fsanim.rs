@@ -55,14 +55,32 @@ fn anim_ms(enter: bool) -> f32 {
     }
 }
 
+/// 遮罩在主視窗改好大小、畫好新畫面之後再留多久
+const OVERLAY_HOLD: Duration = Duration::from_millis(70);
+
 impl App {
+    /// 蓋上遮罩:黑底 + `video`(螢幕座標,egui 的點)這一塊目前的畫面
+    fn fs_cover(&mut self, ctx: &egui::Context, video: Rect) {
+        let ppp = ctx.pixels_per_point();
+        let r = (
+            (video.min.x * ppp).round() as i32,
+            (video.min.y * ppp).round() as i32,
+            (video.width() * ppp).round() as i32,
+            (video.height() * ppp).round() as i32,
+        );
+        let t0 = Instant::now();
+        self.fs_overlay = crate::fsoverlay::show(self.hwnd, r);
+        self.fs_overlay_drop_at = None;
+        dbg_t(&format!("fs overlay: {} in {:.1} ms", self.fs_overlay.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
+    }
+
     /// 版面是否以全螢幕方式配置(進入全螢幕、系統尚未完成切換前仍維持視窗版面)。
     pub(crate) fn fs_layout(&self) -> bool {
         self.fullscreen && self.fs_pending.is_none()
     }
 
     pub(crate) fn fs_animating(&self) -> bool {
-        self.fs_anim.is_some() || self.fs_pending.is_some()
+        self.fs_anim.is_some() || self.fs_pending.is_some() || self.fs_exiting.is_some()
     }
 
     pub(crate) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
@@ -75,9 +93,11 @@ impl App {
             self.fullscreen = true;
             if let (true, Some(inner)) = (self.settings.fs_animation, inner) {
                 // 記下影片區域在螢幕座標中的位置
-                self.fs_saved = Some(self.vrect.translate(inner.min.to_vec2()));
+                let saved = self.vrect.translate(inner.min.to_vec2());
+                self.fs_saved = Some(saved);
                 self.fs_inner_before = Some(inner);
                 self.fs_pending = Some(Instant::now());
+                self.fs_cover(ctx, saved);
             } else {
                 self.fs_saved = None;
             }
@@ -103,15 +123,34 @@ impl App {
     }
 
     /// 每一幀在版面配置前呼叫,推進動畫狀態。
+    ///
+    /// Windows 切換全螢幕、改視窗大小是非同步的;在系統真的改好之前,版面、視窗大小、繪圖緩衝區三者對不上。
+    /// 所以進入時先停在動畫起點(影片在原本視窗的位置)等視窗變大,離開時停在動畫終點等視窗縮回來,
+    /// 都確認之後才開始動畫 / 換回視窗版面,不會多出一格大小不對的畫面。
     pub(crate) fn fs_update(&mut self, ctx: &egui::Context) {
+        let (fs_now, inner) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().inner_rect));
+        if inner != self.fs_inner_now {
+            // 視窗大小 / 位置變了:接下來一小段時間每幀都重畫,讓畫面盡快以新尺寸畫好
+            if self.fs_inner_now.is_some() {
+                self.fs_settle_until = Some(Instant::now() + Duration::from_millis(300));
+            }
+            self.fs_inner_now = inner;
+        }
         if let Some(t0) = self.fs_pending {
-            let (fs, inner) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().inner_rect));
             let changed = inner.is_some() && inner != self.fs_inner_before;
-            if (fs == Some(true) && changed) || t0.elapsed() > Duration::from_millis(800) {
+            if (fs_now == Some(true) && changed) || t0.elapsed() > Duration::from_millis(800) {
                 self.fs_pending = None;
+                // 有遮罩:等它拿掉才開始放大(動畫起點和遮罩的畫面相同)
+                let start = if self.fs_overlay.is_some() {
+                    let at = Instant::now() + OVERLAY_HOLD;
+                    self.fs_overlay_drop_at = Some(at);
+                    at
+                } else {
+                    Instant::now()
+                };
                 if let (Some(saved), Some(inner)) = (self.fs_saved, inner) {
                     self.fs_anim = Some(FsAnim {
-                        start: Instant::now(),
+                        start,
                         dur: anim_ms(true),
                         from: Some(saved.translate(-inner.min.to_vec2())),
                         to: None,
@@ -123,24 +162,65 @@ impl App {
         }
         if let Some(a) = &self.fs_anim {
             if a.progress() >= 1.0 {
-                let exit = a.exit;
+                let (exit, to) = (a.exit, a.to);
                 self.fs_anim = None;
                 if exit {
-                    self.fullscreen = false;
+                    // 先蓋上遮罩(畫面和動畫終點相同),再請系統離開全螢幕;版面等視窗真的縮回來才換
+                    if let (Some(to), Some(inner)) = (to, inner) {
+                        self.fs_cover(ctx, to.translate(inner.min.to_vec2()));
+                    }
+                    self.fs_exiting = Some((Instant::now(), to.unwrap_or(Rect::NOTHING)));
+                    self.fs_inner_before = inner;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 }
                 self.last_activity = Instant::now();
             }
             ctx.request_repaint();
         }
+        if let Some((t0, _)) = self.fs_exiting {
+            let changed = inner.is_some() && inner != self.fs_inner_before;
+            if (fs_now == Some(false) && changed) || t0.elapsed() > Duration::from_millis(800) {
+                self.fs_exiting = None;
+                self.fullscreen = false;
+                if self.fs_overlay.is_some() {
+                    self.fs_overlay_drop_at = Some(Instant::now() + OVERLAY_HOLD);
+                }
+            }
+            ctx.request_repaint();
+        }
+        // 遮罩:主視窗改好、畫好之後拿掉;萬一一直沒等到,1.5 秒後也拿掉
+        if self.fs_overlay.is_some() {
+            let due = self.fs_overlay_drop_at.is_some_and(|t| Instant::now() >= t);
+            let stuck = !self.fs_animating() && self.fs_overlay_drop_at.is_none();
+            if due || stuck {
+                self.fs_overlay = None;
+                self.fs_overlay_drop_at = None;
+                dbg_t("fs overlay removed");
+            }
+            ctx.request_repaint();
+        }
+        if let Some(t) = self.fs_settle_until {
+            if Instant::now() < t {
+                ctx.request_repaint();
+            } else {
+                self.fs_settle_until = None;
+            }
+        }
     }
 
     /// 動畫中由這裡畫影片;回傳 false 表示沒有動畫,照常繪製。
     pub(crate) fn fs_draw(&self, painter: &egui::Painter, rect: Rect, tex: TextureId) -> bool {
-        let Some(a) = &self.fs_anim else { return false };
-        let t = ease_out_cubic(a.progress());
-        let from = a.from.unwrap_or(rect);
-        let to = a.to.unwrap_or(rect);
+        // 等待視窗切換的期間:進入時停在起點(原本視窗中的位置),離開時停在終點
+        let (from, to, t) = if let Some(a) = &self.fs_anim {
+            (a.from.unwrap_or(rect), a.to.unwrap_or(rect), ease_out_cubic(a.progress()))
+        } else if let (Some(_), Some(saved), Some(inner)) = (self.fs_pending, self.fs_saved, self.fs_inner_now) {
+            let r = saved.translate(-inner.min.to_vec2());
+            (r, r, 0.0)
+        } else if let Some((_, r)) = self.fs_exiting.filter(|(_, r)| r.is_positive()) {
+            (r, r, 0.0)
+        } else {
+            return false;
+        };
         let win = lerp_rect(from, to, t);
         // 只搬移「真正有影像的部分」,避免黑邊參與縮放造成變形
         let (src, dst) = if self.zoom <= 1.0001 && self.st.dw > 0 && self.st.dh > 0 {

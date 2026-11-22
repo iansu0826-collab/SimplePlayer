@@ -7,6 +7,7 @@ mod fontmap;
 mod fsanim;
 mod ipc;
 mod winstate;
+mod fsoverlay;
 mod ytdirect;
 mod ytlist;
 mod tabs;
@@ -425,6 +426,17 @@ struct App {
     fs_pending: Option<Instant>,
     fs_saved: Option<Rect>,
     fs_inner_before: Option<Rect>,
+    /// 離開全螢幕:縮小動畫播完、等系統把視窗縮回來(期間停在縮小後的畫面)
+    fs_exiting: Option<(Instant, Rect)>,
+    /// 目前視窗內部在螢幕上的位置(畫動畫用)
+    fs_inner_now: Option<Rect>,
+    /// 視窗大小剛變:這段時間內每一幀都重畫(讓繪圖緩衝區盡快跟上新尺寸)
+    fs_settle_until: Option<Instant>,
+    /// 全螢幕切換時蓋在最上層的遮罩(視窗改大小的那幾格不會露出舊畫面)與拿掉的時間
+    fs_overlay: Option<fsoverlay::Overlay>,
+    fs_overlay_drop_at: Option<Instant>,
+    /// 主視窗的 HWND(每幀更新)
+    hwnd: isize,
     // 預設播放器詢問
     show_default_prompt: bool,
     // 音量平衡(YouTube 標準)
@@ -799,6 +811,12 @@ impl App {
             fs_pending: None,
             fs_saved: None,
             fs_inner_before: None,
+            fs_exiting: None,
+            fs_inner_now: None,
+            fs_settle_until: None,
+            fs_overlay: None,
+            fs_overlay_drop_at: None,
+            hwnd: 0,
             show_default_prompt,
             agc_gain: 0.0,
             agc_valid: false,

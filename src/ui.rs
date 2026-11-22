@@ -1829,6 +1829,7 @@ impl eframe::App for App {
         }
         self.af_debug_tick();
         self.check_refresh(frame);
+        self.hwnd = display::hwnd_of(frame);
         self.fs_update(&ctx);
         self.handle_drops(&ctx);
         self.handle_paste(&ctx);
