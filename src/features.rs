@@ -163,6 +163,16 @@ pub fn af_for(mode: &str) -> &'static str {
     }
 }
 
+/// 實際套用的音訊濾鏡。偵錯(SP_DEBUG_AF)時在最後加一個響度計,量「輸出」有沒有聲音
+pub fn af_chain(mode: &str) -> String {
+    let base = af_for(mode);
+    if std::env::var_os("SP_DEBUG_AF").is_none() {
+        return base.to_string();
+    }
+    let meter = "@outmeter:lavfi=[ebur128=metadata=1]";
+    if base.is_empty() { meter.to_string() } else { format!("{base},{meter}") }
+}
+
 /// 串流畫質 → yt-dlp 格式選擇字串。
 /// 串流要不要避開 AV1。
 /// 自動模式:實際播放過 AV1、而且在「目前這張顯示卡」上沒有用到硬體解碼,才避開
@@ -259,7 +269,7 @@ impl App {
         // 其次其他中文;都沒有時照 mpv 預設(檔案標示的預設字幕)
         mpv.option("slang", SUB_LANG_PREF);
         mpv.option("sub-file-paths", "sub;subs;Subs;subtitles;Subtitles;字幕");
-        mpv.option("af", af_for(&settings.audio_norm));
+        mpv.option("af", &af_chain(&settings.audio_norm));
         mpv.option("network-timeout", "30");
     }
 
@@ -987,8 +997,8 @@ impl App {
     }
 
     pub(crate) fn apply_af(&mut self) {
-        let af = af_for(&self.settings.audio_norm);
-        if !self.mpv.set_str("af", af) {
+        let af = af_chain(&self.settings.audio_norm);
+        if !self.mpv.set_str("af", &af) {
             self.osd("音量平衡濾鏡無法套用");
         }
         self.agc_reset();
@@ -1008,6 +1018,23 @@ impl App {
         if self.settings.audio_norm == "youtube" {
             self.mpv.command_async(&["af-command", "spgain", "volume", "1.0"]);
         }
+    }
+
+    /// 偵錯:每秒印出濾鏡輸出的瞬間響度(-120 以下 = 沒有聲音)
+    pub(crate) fn af_debug_tick(&mut self) {
+        if std::env::var_os("SP_DEBUG_AF").is_none() || !self.st.loaded {
+            return;
+        }
+        if self.af_debug_last.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.af_debug_last = Instant::now();
+        let out = self.mpv.get_string("af-metadata/outmeter").unwrap_or_default();
+        let m = serde_json::from_str::<serde_json::Value>(&out).ok().and_then(|v| v.get("lavfi.r128.M").and_then(|x| x.as_str()).map(str::to_string));
+        let apts = self.mpv.get_f64("audio-pts").unwrap_or(f64::NAN);
+        let ao = self.mpv.get_string("current-ao").unwrap_or_default();
+        let params = self.mpv.get_string("audio-out-params/samplerate").unwrap_or_default();
+        eprintln!("af-out idx={} pos={:.1} apts={apts:.1} paused={} M={:?} aid={} ao={ao} rate={params} vol={} mute={}", self.idx, self.st.pos, self.st.paused, m, self.aid, self.st.volume, self.st.mute);
     }
 
     pub(crate) fn agc_tick(&mut self) {

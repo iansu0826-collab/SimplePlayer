@@ -431,6 +431,7 @@ struct App {
     agc_valid: bool,
     agc_pending: bool,
     agc_last: Instant,
+    af_debug_last: Instant,
     // 插幀:偵測到的螢幕更新率
     detected_hz: Option<f64>,
     hz_check: Option<Instant>,
@@ -784,6 +785,7 @@ impl App {
             agc_valid: false,
             agc_pending: false,
             agc_last: Instant::now(),
+            af_debug_last: Instant::now(),
             detected_hz: None,
             hz_check: None,
             scan_gen: 0,

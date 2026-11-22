@@ -336,6 +336,10 @@ impl App {
         self.agc_reset();
         self.mpv.set_f64("sub-delay", 0.0);
         self.mpv.set_f64("audio-delay", 0.0);
+        // 音軌 / 字幕回到自動選擇。執行中選過的音軌編號(例如 YouTube 多語音軌的第 5 條)mpv 會沿用到下一部,
+        // 下一部沒有那條音軌就完全沒有聲音(實測)。串流重連、換畫質不經過這裡,使用者的選擇會保留
+        self.mpv.set_str("aid", "auto");
+        self.mpv.set_str("sid", "auto");
         self.mpv.set_flag("pause", false);
         self.st.paused = false;
         let net = !is_url_path(&path) && netfs::is_network(&path);
@@ -1750,6 +1754,7 @@ impl eframe::App for App {
         }
         self.tabs_tick();
         self.agc_tick();
+        self.af_debug_tick();
         self.check_refresh(frame);
         self.fs_update(&ctx);
         self.handle_drops(&ctx);
