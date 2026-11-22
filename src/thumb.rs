@@ -2,7 +2,6 @@
 //! 用關鍵影格 seek 加 `screenshot-raw` 取得縮圖。只處理最新請求。
 
 use crate::mpv::{self, Api, Mpv};
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,8 +9,26 @@ use std::time::Duration;
 pub const THUMB_W: i32 = 200;
 const IDLE_RELEASE: Duration = Duration::from_secs(20);
 
+/// 要產生縮圖的來源:本機檔案,或網路串流已經解析好的串流網址(edl://… 等)加上 loadfile 的 per-file 選項
+/// (存取參照、user-agent、Referer 等;和主播放器用的一樣,串流伺服器才會接受)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub path: String,
+    pub opts: String,
+}
+
+impl Source {
+    pub fn file(p: &std::path::Path) -> Self {
+        Self { path: p.to_string_lossy().into_owned(), opts: String::new() }
+    }
+
+    fn is_stream(&self) -> bool {
+        !self.opts.is_empty()
+    }
+}
+
 pub enum Cmd {
-    SetSource(Option<PathBuf>),
+    SetSource(Option<Source>),
     Request(f64),
     Quit,
 }
@@ -41,7 +58,7 @@ impl ThumbWorker {
         Self { tx, rx, join }
     }
 
-    pub fn set_source(&self, p: Option<PathBuf>) {
+    pub fn set_source(&self, p: Option<Source>) {
         let _ = self.tx.send(Cmd::SetSource(p));
     }
 
@@ -92,6 +109,11 @@ fn make_mpv(api: &Arc<Api>) -> Option<Mpv> {
     ] {
         m.option(k, v);
     }
+    // 測試用:縮圖 mpv 的記錄
+    if let Ok(f) = std::env::var("SP_DEBUG_THUMB_LOG") {
+        m.option("log-file", &f);
+        m.option("msg-level", "all=v");
+    }
     m.initialize().ok()?;
     Some(m)
 }
@@ -122,7 +144,7 @@ fn wait_for(m: &Mpv, want: i32, total: Duration) -> bool {
 
 fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn() + Send + Sync>) {
     let mut mpv: Option<Mpv> = None;
-    let mut path: Option<PathBuf> = None;
+    let mut path: Option<Source> = None;
     let mut loaded = false;
     let mut dead = false; // 目前這個檔案無法產生縮圖
     let mut pending: Option<f64> = None;
@@ -170,8 +192,9 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
             continue;
         };
         if !loaded {
-            let ps = p.to_string_lossy().into_owned();
-            if m.command(&["loadfile", &ps]).is_err() || !wait_for(m, mpv::EV_FILE_LOADED, Duration::from_secs(8)) {
+            let res = if p.is_stream() { m.command(&["loadfile", &p.path, "replace", "-1", &p.opts]) } else { m.command(&["loadfile", &p.path]) };
+            let timeout = Duration::from_secs(if p.is_stream() { 15 } else { 8 });
+            if res.is_err() || !wait_for(m, mpv::EV_FILE_LOADED, timeout) {
                 dead = true;
                 continue;
             }
@@ -181,7 +204,7 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
         if m.command(&["seek", &ts, "absolute+keyframes"]).is_err() {
             continue;
         }
-        wait_for(m, mpv::EV_PLAYBACK_RESTART, Duration::from_secs(3));
+        wait_for(m, mpv::EV_PLAYBACK_RESTART, Duration::from_secs(if p.is_stream() { 6 } else { 3 }));
         match m.screenshot_raw() {
             Ok((w, h, rgba)) => {
                 if tx.send(Thumb { secs: t, w, h, rgba }).is_err() {

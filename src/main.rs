@@ -7,7 +7,10 @@ mod fontmap;
 mod fsanim;
 mod ipc;
 mod winstate;
+mod danmaku;
 mod fsoverlay;
+mod infoov;
+mod settingswin;
 mod ytdirect;
 mod ytlist;
 mod tabs;
@@ -435,8 +438,28 @@ struct App {
     /// 全螢幕切換時蓋在最上層的遮罩(視窗改大小的那幾格不會露出舊畫面)與拿掉的時間
     fs_overlay: Option<fsoverlay::Overlay>,
     fs_overlay_drop_at: Option<Instant>,
+    /// 進入全螢幕時的螢幕截圖:縮放動畫的背景(桌面淡出成黑色 / 離開時淡回)
+    fs_snap: Option<fsoverlay::Snapshot>,
+    fs_snap_tex: Option<egui::TextureHandle>,
+    /// 下一幀要截圖(進入全螢幕時,遮罩蓋上之後)
+    fs_snap_needed: bool,
     /// 主視窗的 HWND(每幀更新)
     hwnd: isize,
+    /// 網路串流:播放開始後要設定縮圖來源
+    stream_thumb_pending: bool,
+    /// 這部影片的彈幕(影片, 排好位置的彈幕)
+    danmaku: Option<(PathBuf, Arc<Vec<danmaku::Placed>>)>,
+    /// 最近一次收到 time-pos 的時間(彈幕捲動要推算兩次通知之間的位置)
+    pos_at: Instant,
+    /// 進度條預覽最後一次的內容(位置、時間、章節名、縮圖):滑鼠離開後淡出時用
+    preview_last: Option<(f32, f64, Option<String>, Option<TextureHandle>)>,
+    /// 這次開檔時 ytdl hook 設定的實際串流網址
+    stream_open_url: Option<String>,
+    /// 這次 loadfile 帶了 Bilibili 登入狀態;登入狀態讀取失敗過(這次執行期間改用未登入,改設定後重試)
+    bili_cookie_used: bool,
+    bili_cookie_failed: bool,
+    /// Tab 顯示的播放資訊
+    info: infoov::InfoOverlay,
     // 預設播放器詢問
     show_default_prompt: bool,
     // 音量平衡(YouTube 標準)
@@ -445,6 +468,7 @@ struct App {
     agc_pending: bool,
     agc_last: Instant,
     af_debug_last: Instant,
+    ip_debug_last: Instant,
     // 插幀:偵測到的螢幕更新率
     detected_hz: Option<f64>,
     hz_check: Option<Instant>,
@@ -560,6 +584,11 @@ struct App {
     key_test_msg: String,
     // 字幕樣式視窗
     show_sub_style: bool,
+    /// 設定視窗
+    show_settings: bool,
+    settings_tab: settingswin::SettingsTab,
+    /// 目前套用的最上層狀態(None = 還沒套用)
+    on_top_applied: Option<bool>,
     /// 目前設給 mpv 的 secondary-sid(雙語字幕的原文,在最下排)
     secondary_sid: String,
     /// 雙語字幕:目前這句原文估計的行數(決定繁中要往上移多少)
@@ -730,6 +759,8 @@ impl App {
             (18, "audio-delay", mpv::FMT_DOUBLE),
             (21, "secondary-sub-text", mpv::FMT_STRING),
             (22, "sub-text", mpv::FMT_STRING),
+            // ytdl hook 解析後設定的實際串流網址(只在開檔期間存在):網路串流的縮圖要用
+            (23, "stream-open-filename", mpv::FMT_STRING),
         ] {
             mpv.observe(id, name, fmt);
         }
@@ -816,13 +847,25 @@ impl App {
             fs_settle_until: None,
             fs_overlay: None,
             fs_overlay_drop_at: None,
+            fs_snap: None,
+            fs_snap_tex: None,
+            fs_snap_needed: false,
             hwnd: 0,
+            stream_thumb_pending: false,
+            danmaku: None,
+            pos_at: Instant::now(),
+            preview_last: None,
+            stream_open_url: None,
+            bili_cookie_used: false,
+            bili_cookie_failed: false,
+            info: Default::default(),
             show_default_prompt,
             agc_gain: 0.0,
             agc_valid: false,
             agc_pending: false,
             agc_last: Instant::now(),
             af_debug_last: Instant::now(),
+            ip_debug_last: Instant::now(),
             detected_hz: None,
             hz_check: None,
             scan_gen: 0,
@@ -896,6 +939,9 @@ impl App {
             key_test_rx: None,
             key_test_msg: String::new(),
             show_sub_style: false,
+            show_settings: false,
+            settings_tab: Default::default(),
+            on_top_applied: None,
             secondary_sid: "no".into(),
             bil_lines: 1,
             sub_pos_set: 100,

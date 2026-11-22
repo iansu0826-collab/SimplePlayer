@@ -49,13 +49,26 @@ pub const SUB_LANG_PREF: &str = "zh-Hant,zh-TW,zh-HK,zht,cht,zh,chi,zho,zh-Hans,
 /// - zh-Hans 等:其他中文
 /// - en / ja / ko 與 *-orig:原文(雙語字幕的上排用)
 /// 不用 all:YouTube 的自動翻譯有一百多種語言,全部載入會多出上百條字幕軌
-pub const YT_SUB_LANGS: &str = "zh-Hant,zh-TW,zh-HK,zh-Hans,zh-CN,zh,en,en-orig,ja,ja-orig,ko,ko-orig";
+/// 後面的 ai-zh、ai-en、en-US 是 Bilibili 的 CC / AI 字幕代號(登入後才拿得到)
+pub const YT_SUB_LANGS: &str = "zh-Hant,zh-TW,zh-HK,zh-Hans,zh-CN,zh,en,en-orig,ja,ja-orig,ko,ko-orig,ai-zh,ai-en,en-US";
 
 /// yt-dlp 的 YouTube 用戶端:預設的那組,但不用電視版(tv_samsung)。
 /// 實測(yt-dlp 2026.10.26)電視版給的串流網址常常整組被 YouTube 拒絕(HTTP 403):
 /// yt-dlp 把兩個用戶端的格式混在一起,選到電視版的聲音時,畫面照播但完全沒有聲音。
 /// 拿掉之後格式、配音語言、字幕都一樣(visionos 用戶端),解析還快約 1 秒
 pub const YT_EXTRACTOR_ARGS: &str = "youtube:player_client=default,-tv_samsung";
+
+/// Bilibili 網址要帶給 yt-dlp 的登入參數(ytdl-raw-options 的 key=value);沒設定、或設定的檔案不存在時是 None
+pub fn bili_cookie_opt(settings: &Settings) -> Option<String> {
+    match settings.bili_cookies.as_str() {
+        "firefox" | "chrome" | "edge" => Some(format!("cookies-from-browser={}", settings.bili_cookies)),
+        "file" => {
+            let p = Path::new(&settings.bili_cookies_file);
+            (p.is_absolute() && p.is_file()).then(|| format!("cookies={}", mpv_escape(&settings.bili_cookies_file)))
+        }
+        _ => None,
+    }
+}
 
 /// 實際使用的用戶端設定(SP_DEBUG_YT_ARGS 可覆蓋,測試沒有聲音的偵測用)
 pub fn yt_extractor_args() -> String {
@@ -352,7 +365,8 @@ impl App {
                 channels: t.get("demux-channel-count").and_then(|v| v.as_i64()).unwrap_or(0),
                 kind: clip_text(s("type"), 16),
                 // 路徑上限:超長的不處理(只用來找外部字幕檔)
-                external_filename: if ext_file.len() <= 4096 { ext_file.to_string() } else { String::new() },
+                // 內容直接放在網址裡的字幕(Bilibili 的 CC / AI 字幕:data://text/plain,<SRT>)整段保留,翻譯時要用
+                external_filename: if ext_file.len() <= 4096 || (ext_file.starts_with("data://") && ext_file.len() <= 8 * 1024 * 1024) { ext_file.to_string() } else { String::new() },
                 selected: b("selected"),
                 yt: YtSub::classify(ext_file),
             };
@@ -546,6 +560,8 @@ impl App {
                 Some((kind, id)) => self.select_track(kind, id),
                 None => {}
             }
+            // Bilibili 彈幕:和字幕分開控制
+            self.danmaku_menu(ui);
         });
     }
 
@@ -1172,6 +1188,30 @@ impl App {
     }
 
     /// 偵錯:每秒印出濾鏡輸出的瞬間響度(-120 以下 = 沒有聲音)
+    /// 偵錯(SP_DEBUG_IP):每秒印出 mpv 的畫面同步 / 插幀狀態
+    pub(crate) fn ip_debug_tick(&mut self) {
+        if std::env::var_os("SP_DEBUG_IP").is_none() || !self.st.loaded || self.ip_debug_last.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.ip_debug_last = Instant::now();
+        let g = |k: &str| self.mpv.get_string(k).unwrap_or_else(|| "-".into());
+        eprintln!(
+            "ip pos={:.1} interpolation={} video-sync={} display-sync-active={} vsync-ratio={} est-display-fps={} display-fps={} container-fps={} mistimed={} delayed={} drops={} speed-corr={}",
+            self.st.pos,
+            g("interpolation"),
+            g("video-sync"),
+            g("display-sync-active"),
+            g("vsync-ratio"),
+            g("estimated-display-fps"),
+            g("display-fps"),
+            g("container-fps"),
+            g("mistimed-frame-count"),
+            g("vo-delayed-frame-count"),
+            g("frame-drop-count"),
+            g("video-speed-correction"),
+        );
+    }
+
     pub(crate) fn af_debug_tick(&mut self) {
         if std::env::var_os("SP_DEBUG_AF").is_none() || !self.st.loaded {
             return;

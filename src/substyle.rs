@@ -470,7 +470,7 @@ impl App {
         let others: Vec<&features::Track> = self
             .tracks
             .iter()
-            .filter(|t| t.kind == "sub" && t.id != main_id && subs::zh_rank(&t.lang, &t.title).is_none() && !simp_srcs.contains(&&PathBuf::from(&t.external_filename)))
+            .filter(|t| t.kind == "sub" && t.id != main_id && subs::zh_rank(&t.lang, &t.title).is_none() && t.lang != "danmaku" && !simp_srcs.contains(&&PathBuf::from(&t.external_filename)))
             .collect();
         others
             .iter()

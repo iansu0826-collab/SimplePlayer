@@ -97,6 +97,31 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     resp.on_hover_text(tip)
 }
 
+/// 置頂按鈕(圖釘):不置頂是灰色;播放時置頂是強調色加一個小播放符號;永遠置頂是強調色
+fn pin_button(ui: &mut egui::Ui, mode: &str, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hov = resp.hovered();
+        if hov {
+            ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(30));
+        }
+        let on = mode != "off";
+        let col = if on { ACCENT } else if hov { Color32::WHITE } else { Color32::from_gray(150) };
+        let p = ui.painter();
+        let c = rect.center() + Vec2::new(-1.0, 0.0);
+        let pt = |x: f32, y: f32| c + Vec2::new(x, y);
+        // 圖釘:頭、托盤、針
+        p.rect_filled(Rect::from_min_max(pt(-3.5, -9.0), pt(3.5, -2.0)), 1.5, col);
+        p.rect_filled(Rect::from_min_max(pt(-6.5, -2.5), pt(6.5, 0.5)), 1.0, col);
+        p.line_segment([pt(0.0, 0.5), pt(0.0, 8.5)], Stroke::new(1.6, col));
+        if mode == "playing" {
+            let b = rect.center() + Vec2::new(8.0, 6.0);
+            p.add(Shape::convex_polygon(vec![b + Vec2::new(-3.0, -4.0), b + Vec2::new(4.0, 0.0), b + Vec2::new(-3.0, 4.0)], col, Stroke::NONE));
+        }
+    }
+    resp.on_hover_text(tip)
+}
+
 fn key(ctx: &egui::Context, m: Modifiers, k: Key) -> bool {
     ctx.input_mut(|i| i.consume_key(m, k))
 }
@@ -327,6 +352,8 @@ impl App {
         self.chap_osd = None;
         self.reset_zoom();
         self.thumb_cache.clear();
+        self.preview_last = None;
+        self.danmaku = None;
         self.thumb_order.clear();
         self.last_thumb = None;
         self.last_thumb_req = i64::MIN;
@@ -345,6 +372,7 @@ impl App {
         let net = !is_url_path(&path) && netfs::is_network(&path);
         self.apply_net_profile(net);
         self.subs_added_for = None;
+        self.stream_open_url = None;
         if self.advancing.take().as_ref() == Some(&path) {
             // mpv 已經自己接到這部(排好的下一部):不必再開
         } else if self.mpv_next.as_ref() == Some(&path) {
@@ -360,11 +388,35 @@ impl App {
             self.thumbs.set_source(None);
             self.osd("正在載入網址…");
         } else {
-            self.thumbs.set_source(Some(path));
+            self.thumbs.set_source(Some(thumb::Source::file(&path)));
         }
         if let Some(sec) = resumed {
             self.osd(format!("從 {} 繼續播放", fmt_time(sec)));
         }
+    }
+
+    /// 網路串流的縮圖來源:主播放器實際開啟的串流網址(ytdl hook 或直接開啟組出的 edl://…)
+    /// 加上同樣的 user-agent / Referer 等標頭。縮圖用的 mpv 不再執行 yt-dlp,直接向串流伺服器要畫面
+    fn set_stream_thumb_source(&mut self) {
+        let s = |k: &str| self.mpv.get_string(k).filter(|v| !v.is_empty() && v.len() < 64 * 1024);
+        // 直接開啟的(預先解析)path 就是 edl://;經過 ytdl hook 的,用開檔期間觀察到的實際串流網址
+        let Some(path) = s("path").filter(|p| p.starts_with("edl://")).or_else(|| self.stream_open_url.clone()).filter(|p| p.starts_with("edl://") || p.starts_with("https://") || p.starts_with("http://")) else {
+            dbg_t("stream thumbnails: no resolved stream url");
+            return;
+        };
+        let mut opts = vec!["access-references=yes".to_string()];
+        for (prop, key) in [("user-agent", "user-agent"), ("referrer", "referrer"), ("http-header-fields", "http-header-fields")] {
+            if let Some(v) = s(prop) {
+                opts.push(format!("{key}={}", features::mpv_escape(&v)));
+            }
+        }
+        dbg_t(&format!("stream thumbnails: {} ({} bytes)", if path.starts_with("edl://") { "edl" } else { "url" }, path.len()));
+        if crate::dbg_on() {
+            for k in ["user-agent", "referrer", "http-header-fields", "file-local-options/http-header-fields", "file-local-options/referrer", "cookies-file", "stream-lavf-o"] {
+                eprintln!("thumb src prop {k} = {:?}", s(k).map(|v| v.chars().take(120).collect::<String>()));
+            }
+        }
+        self.thumbs.set_source(Some(thumb::Source { path, opts: opts.join(",") }));
     }
 
     /// 交給 mpv 播放。
@@ -398,7 +450,18 @@ impl App {
                 }
                 None => {
                     dbg_t("loadfile url (prefetched: false)");
-                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &format!("access-references=yes,{start}")])
+                    // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
+                    let mut opts = format!("access-references=yes,{start}");
+                    self.bili_cookie_used = false;
+                    if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
+                        if let Some(c) = features::bili_cookie_opt(&self.settings) {
+                            let raw = format!("{},{c}", features::ytdl_raw_base());
+                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                            dbg_t("loadfile: bilibili with login cookies");
+                            self.bili_cookie_used = true;
+                        }
+                    }
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
                 }
             }
         } else {
@@ -591,6 +654,7 @@ impl App {
                     self.mpv.set_str_async("start", "none");
                     self.st.loaded = true;
                     self.yt_fail_streak = 0;
+                    self.stream_thumb_pending = self.cur_path.as_deref().is_some_and(is_url_path);
                     self.add_cached_subs();
                     // 直接開的 YouTube 影片:字幕軌(ytdl hook 平常會做的事)
                     if let Some(subs) = self.cur_path.as_ref().and_then(|c| self.yt_pending_subs.remove(c)) {
@@ -604,6 +668,11 @@ impl App {
                     dbg_t("FILE_LOADED handled");
                 }
                 mpv::EV_PLAYBACK_RESTART => {
+                    // 網路串流:播放開始後(解碼器已初始化,同步讀屬性不會卡住)把解析好的串流網址交給縮圖
+                    if self.stream_thumb_pending {
+                        self.stream_thumb_pending = false;
+                        self.set_stream_thumb_source();
+                    }
                     // 解碼器已經初始化:播 AV1 時非同步讀取這部實際用的解碼方式(每部只查一次)
                     if self.st.loaded && self.vcodec == "av1" && self.av1_checked_for != self.cur_path {
                         self.av1_checked_for = self.cur_path.clone();
@@ -669,6 +738,16 @@ impl App {
                                 self.prefetch_mark_bad(&p);
                             }
                             self.load_current();
+                        } else if ef.reason == mpv::END_REASON_ERROR && self.bili_cookie_used && !self.bili_cookie_failed {
+                            // 讀不到瀏覽器的登入狀態(新版 Chrome / Edge 加密)等:改用未登入重開
+                            let why = self.last_errors.iter().any(|e| e.contains("DPAPI") || e.contains("decrypt"));
+                            self.bili_cookie_failed = true;
+                            self.load_current();
+                            self.osd(if why {
+                                "讀不到瀏覽器的 Bilibili 登入狀態(Chrome / Edge 會加密),已改用未登入播放(最高 720p)。請在設定改用 Firefox 或 cookies.txt"
+                            } else {
+                                "使用 Bilibili 登入狀態開啟失敗,已改用未登入播放(最高 720p)"
+                            });
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_skip_failed() {
                             // YouTube 清單裡的影片無法播放(私人、地區限制等):已自動跳到下一部
                         } else if ef.reason == mpv::END_REASON_ERROR {
@@ -703,6 +782,7 @@ impl App {
                         match (name.as_str(), ev.format) {
                             ("time-pos", mpv::FMT_DOUBLE) => {
                                 self.st.pos = *(ev.data as *const f64);
+                                self.pos_at = Instant::now();
                                 self.play_pos.store(self.st.pos.to_bits(), Ordering::Relaxed);
                             }
                             ("duration", mpv::FMT_DOUBLE) => self.st.dur = *(ev.data as *const f64),
@@ -758,6 +838,15 @@ impl App {
                                         }
                                         "hwdec-current" => self.hwdec_cur = v,
                                         _ => self.vcodec = features::clip_text(&v, 32),
+                                    }
+                                }
+                            }
+                            ("stream-open-filename", mpv::FMT_STRING) => {
+                                let p = *(ev.data as *const *const std::ffi::c_char);
+                                if !p.is_null() {
+                                    let v = std::ffi::CStr::from_ptr(p).to_string_lossy();
+                                    if (v.starts_with("edl://") || v.starts_with("https://")) && v.len() < 256 * 1024 {
+                                        self.stream_open_url = Some(v.into_owned());
                                     }
                                 }
                             }
@@ -959,6 +1048,16 @@ impl App {
 
     pub(crate) fn poll_thumbs(&mut self, ctx: &egui::Context) {
         while let Ok(t) = self.thumbs.rx.try_recv() {
+            dbg_t(&format!("thumbnail ready: {:.1}s {}x{}", t.secs, t.w, t.h));
+            if let Some(dir) = std::env::var_os("SP_DEBUG_THUMB_DIR") {
+                // 測試用:把縮圖存成 PPM 檢查內容
+                let mut data = format!("P6
+{} {}
+255
+", t.w, t.h).into_bytes();
+                data.extend(t.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                let _ = std::fs::write(PathBuf::from(dir).join(format!("thumb-{:.0}.ppm", t.secs)), data);
+            }
             let img = egui::ColorImage::from_rgba_unmultiplied([t.w, t.h], &t.rgba);
             let key = (t.secs * 1000.0).round() as i64;
             let tex = ctx.load_texture(format!("thumb{key}"), img, TextureOptions::LINEAR);
@@ -979,10 +1078,19 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
-        // 正在輸入文字(例如網址欄)時不攔截按鍵
-        if ctx.egui_wants_keyboard_input() {
+        // 正在輸入文字(例如網址欄)時不攔截按鍵。
+        // 不能用 egui_wants_keyboard_input:點過控制列的按鈕 / 滑桿後它們會保有焦點,所有快捷鍵都會失效
+        if ctx.text_edit_focused() {
             return;
         }
+        // 播放器不用鍵盤在按鈕間移動焦點:Tab、方向鍵是快捷鍵。拿掉焦點與 egui 的焦點移動
+        // (否則按 Tab 會把焦點移到某個按鈕上,出現外框,方向鍵也會在按鈕間跳)
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+            m.move_focus(egui::FocusDirection::None);
+        });
         let (n, sh, ct) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND);
         // Ctrl+C(egui 會轉成 Copy 事件)= 複製畫面
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
@@ -990,6 +1098,9 @@ impl App {
         }
         if key(ctx, ct, Key::U) {
             self.show_url = true;
+        }
+        if key(ctx, ct, Key::Comma) {
+            self.show_settings = !self.show_settings;
         }
         if key(ctx, n, Key::A) {
             self.ab_cycle();
@@ -999,6 +1110,12 @@ impl App {
         }
         if key(ctx, n, Key::K) {
             self.cycle_track("audio");
+        }
+        if key(ctx, n, Key::Tab) {
+            self.toggle_info();
+        }
+        if key(ctx, n, Key::D) {
+            self.toggle_danmaku();
         }
         if key(ctx, n, Key::V) {
             self.toggle_sub_visibility();
@@ -1228,6 +1345,33 @@ impl App {
         ui.add_space(2.0);
         self.seekbar(ui);
         ui.add_space(2.0);
+        // 視窗寬度不夠時,依重要性依序收起:跳轉按鈕 → 音量滑桿 → 章節 → 速度 → A-B → 總長度 → 音軌 / 畫質 / 設定。
+        // 收起的項目(跳轉按鈕除外,有快捷鍵)放進「⋯」選單,不會變成無法操作
+        let w = ui.available_width();
+        let long = self.st.dur >= 3600.0;
+        let fixed = 3.0 * 34.0 + 14.0 + 4.0 * 34.0 + 24.0; // 上一個 / 暫停 / 下一個、全螢幕 / 清單 / 置頂 / 靜音、間距
+        let mut need = fixed + if long { 150.0 } else { 110.0 } + 94.0 + 84.0 + 36.0 + 176.0;
+        let has_ch = !self.chapters.is_empty();
+        if has_ch {
+            need += 46.0;
+        }
+        let show_seek = w > need + 160.0;
+        let mut drop = |cost: f32| -> bool {
+            if need > w {
+                need -= cost;
+                true
+            } else {
+                false
+            }
+        };
+        let hide_vol = drop(94.0);
+        let hide_ch = has_ch && drop(46.0);
+        let hide_speed = drop(84.0);
+        let hide_ab = drop(36.0);
+        let short_time = drop(if long { 70.0 } else { 50.0 });
+        // 三個選單收成一個「⋯」(約 34)
+        let fold_menus = drop(176.0 - 34.0);
+        let overflow = hide_vol || hide_ch || hide_speed || hide_ab || fold_menus;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if icon_button(ui, Icon::Prev, "上一個 (PageUp / P)").clicked() {
@@ -1241,8 +1385,7 @@ impl App {
                 self.next_file();
             }
             ui.add_space(6.0);
-            // 視窗太窄時省略跳轉按鈕,讓右側選單有空間
-            if ui.available_width() > 900.0 {
+            if show_seek {
                 for (label, d) in [("-10", -10.0), ("-5", -5.0), ("+5", 5.0), ("+10", 10.0)] {
                     if ui.add(Button::new(label).min_size(Vec2::new(34.0, 24.0)).frame(false)).clicked() {
                         self.seek_rel(d);
@@ -1251,8 +1394,9 @@ impl App {
             }
             ui.add_space(8.0);
             let pos = self.drag_t.unwrap_or(self.st.pos);
-            ui.label(RichText::new(format!("{} / {}", fmt_time(pos), fmt_time(self.st.dur))).monospace());
-            if self.st.buffering {
+            let time = if short_time { fmt_time(pos) } else { format!("{} / {}", fmt_time(pos), fmt_time(self.st.dur)) };
+            ui.label(RichText::new(time).monospace()).on_hover_text(format!("{} / {}", fmt_time(pos), fmt_time(self.st.dur)));
+            if self.st.buffering && !short_time {
                 ui.label(RichText::new("緩衝中…").color(ACCENT));
             }
 
@@ -1263,55 +1407,91 @@ impl App {
                 if icon_button(ui, fs_icon, "全螢幕 (F / F11 / 雙擊畫面)").clicked() {
                     self.toggle_fullscreen(&ctx);
                 }
-                self.settings_menu(ui);
-                self.quality_menu(ui);
-                self.tracks_menu(ui);
+                if overflow {
+                    ui.menu_button("更多", |ui| {
+                        ui.set_min_width(180.0);
+                        if fold_menus {
+                            self.tracks_menu(ui);
+                            self.quality_menu(ui);
+                            self.settings_menu(ui);
+                        }
+                        if hide_vol {
+                            let mut vol = self.st.volume as f32;
+                            if ui.add(Slider::new(&mut vol, 0.0..=100.0).text("音量")).changed() {
+                                self.set_volume(vol as f64);
+                            }
+                        }
+                        if hide_speed {
+                            ui.menu_button(format!("速度 {:.2}x", self.st.speed), |ui| {
+                                for &s in SPEEDS {
+                                    if ui.selectable_label((s - self.st.speed).abs() < 1e-6, format!("{s:.2}x")).clicked() {
+                                        self.set_speed(s);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        if hide_ch {
+                            self.chapters_menu(ui);
+                        }
+                        if hide_ab && ui.button("A-B 循環 (A)").clicked() {
+                            self.ab_cycle();
+                        }
+                    })
+                    .response
+                    .on_hover_text("更多");
+                } else {
+                    self.settings_menu(ui);
+                    self.quality_menu(ui);
+                    self.tracks_menu(ui);
+                }
+                if overflow && !fold_menus {
+                    self.settings_menu(ui);
+                    self.quality_menu(ui);
+                    self.tracks_menu(ui);
+                }
                 if icon_button(ui, Icon::List, "播放清單 (L)").clicked() {
                     self.toggle_playlist();
                 }
-                let ab_label = match self.ab {
-                    (Some(_), Some(_)) => RichText::new("A-B").color(ACCENT).strong(),
-                    (Some(_), None) => RichText::new("A-").color(ACCENT),
-                    _ => RichText::new("A-B"),
-                };
-                if ui.add(Button::new(ab_label).frame(false)).on_hover_text("A-B 循環 (A):按一次設 A 點、再按設 B 點、第三次取消").clicked() {
-                    self.ab_cycle();
+                let tip = format!("最上層顯示:{}(點一下切換:不置頂 → 播放時 → 永遠)", crate::settingswin::on_top_label(&self.settings.on_top));
+                if pin_button(ui, &self.settings.on_top, &tip).clicked() {
+                    self.cycle_on_top();
                 }
-                if !self.chapters.is_empty() {
-                    let mut jump = None;
-                    ui.menu_button("章節", |ui| {
-                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for (i, c) in self.chapters.iter().enumerate() {
-                                let label = format!("{:02}   {}   {}", i + 1, fmt_time(c.time), c.title);
-                                if ui.selectable_label(i as i64 == self.st.chapter, label).clicked() {
-                                    jump = Some(i);
-                                    ui.close();
+                if !hide_ab {
+                    let ab_label = match self.ab {
+                        (Some(_), Some(_)) => RichText::new("A-B").color(ACCENT).strong(),
+                        (Some(_), None) => RichText::new("A-").color(ACCENT),
+                        _ => RichText::new("A-B"),
+                    };
+                    if ui.add(Button::new(ab_label).frame(false)).on_hover_text("A-B 循環 (A):按一次設 A 點、再按設 B 點、第三次取消").clicked() {
+                        self.ab_cycle();
+                    }
+                }
+                if has_ch && !hide_ch {
+                    self.chapters_menu(ui);
+                }
+                if !hide_speed {
+                    let mut set = None;
+                    egui::ComboBox::from_id_salt("speed")
+                        .selected_text(format!("{:.2}x", self.st.speed))
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            for &s in SPEEDS {
+                                if ui.selectable_label((s - self.st.speed).abs() < 1e-6, format!("{s:.2}x")).clicked() {
+                                    set = Some(s);
                                 }
                             }
                         });
-                    });
-                    if let Some(i) = jump {
-                        self.chapter_jump(i);
+                    if let Some(s) = set {
+                        self.set_speed(s);
                     }
                 }
-                let mut set = None;
-                egui::ComboBox::from_id_salt("speed")
-                    .selected_text(format!("{:.2}x", self.st.speed))
-                    .width(64.0)
-                    .show_ui(ui, |ui| {
-                        for &s in SPEEDS {
-                            if ui.selectable_label((s - self.st.speed).abs() < 1e-6, format!("{s:.2}x")).clicked() {
-                                set = Some(s);
-                            }
-                        }
-                    });
-                if let Some(s) = set {
-                    self.set_speed(s);
-                }
-                let mut vol = self.st.volume as f32;
-                ui.spacing_mut().slider_width = 90.0;
-                if ui.add(Slider::new(&mut vol, 0.0..=100.0).show_value(false)).changed() {
-                    self.set_volume(vol as f64);
+                if !hide_vol {
+                    let mut vol = self.st.volume as f32;
+                    ui.spacing_mut().slider_width = 90.0;
+                    if ui.add(Slider::new(&mut vol, 0.0..=100.0).show_value(false)).changed() {
+                        self.set_volume(vol as f64);
+                    }
                 }
                 let vi = if self.st.mute || self.st.volume <= 0.0 { Icon::VolumeOff } else { Icon::VolumeOn };
                 if icon_button(ui, vi, "靜音 (M)").clicked() {
@@ -1322,246 +1502,77 @@ impl App {
         ui.add_space(2.0);
     }
 
+    /// 章節選單
+    fn chapters_menu(&mut self, ui: &mut egui::Ui) {
+        let mut jump = None;
+        ui.menu_button("章節", |ui| {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (i, c) in self.chapters.iter().enumerate() {
+                    let label = format!("{:02}   {}   {}", i + 1, fmt_time(c.time), c.title);
+                    if ui.selectable_label(i as i64 == self.st.chapter, label).clicked() {
+                        jump = Some(i);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if let Some(i) = jump {
+            self.chapter_jump(i);
+        }
+    }
+
+    /// 「設定」選單:開啟設定視窗,加上常用的動作(選項都在設定視窗裡,這裡保持很短)
     pub(crate) fn settings_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("設定", |ui| {
             ui.set_min_width(210.0);
-            ui.set_max_width(260.0);
-            ui.label(RichText::new("解碼方式").strong());
-            let mut hw = self.settings.hwdec.clone();
-            for (v, label) in [
-                ("auto", "自動"),
-                ("nvdec", "NVIDIA NVDEC"),
-                ("intel", "Intel Quick Sync (QSV)"),
-                ("d3d11va", "AMD / 通用 D3D11VA"),
-                ("no", "軟體解碼"),
-            ] {
-                ui.radio_value(&mut hw, v.to_string(), label);
-            }
-            if hw != self.settings.hwdec {
-                self.settings.hwdec = hw;
-                self.apply_hwdec();
-                self.settings.save();
-            }
-            let cur = self.hwdec_cur.clone();
-            ui.label(RichText::new(format!("目前使用: {}", hwdec_label(&cur))).small().weak());
-            if self.st.loaded && self.settings.hwdec != "no" && (cur.is_empty() || cur == "no") {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("這支影片沒有用到硬體解碼:可能是編碼格式或顯示卡不支援,或驅動程式過舊。")
-                            .small()
-                            .color(ACCENT),
-                    )
-                    .wrap(),
-                );
-            }
-            ui.separator();
-
-            ui.label(RichText::new("音量平衡").strong());
-            let mut an = self.settings.audio_norm.clone();
-            ui.radio_value(&mut an, "off".to_string(), "關閉");
-            ui.radio_value(&mut an, "youtube".to_string(), "YouTube 標準音量 (-14 LUFS)")
-                .on_hover_text("即時響度正規化,讓不同影片的音量接近 YouTube 的標準");
-            ui.radio_value(&mut an, "night".to_string(), "夜間模式 (縮小大小聲差距)");
-            if an != self.settings.audio_norm {
-                self.settings.audio_norm = an;
-                self.apply_af();
-                self.settings.save();
-                let label = match self.settings.audio_norm.as_str() {
-                    "youtube" => "YouTube 標準音量",
-                    "night" => "夜間模式",
-                    _ => "關閉",
-                };
-                self.osd(format!("音量平衡: {label}"));
-            }
-            ui.separator();
-
-            ui.label(RichText::new("播放完畢後").strong());
-            let mut ea = self.settings.end_action.clone();
-            for (v, label) in [("stop", "停止"), ("next", "播放下一個"), ("loop", "單檔循環")] {
-                ui.radio_value(&mut ea, v.to_string(), label);
-            }
-            if ea != self.settings.end_action {
-                self.settings.end_action = ea;
-                self.apply_loop();
-                self.settings.save();
-            }
-            ui.separator();
-
-            ui.label(RichText::new("播放中再開啟其他檔案時").strong())
-                .on_hover_text("從檔案總管點兩下影片、或「開啟檔案」時,如果已經有播放器開著。切換後立即生效。");
-            let mut om = self.settings.open_mode.clone();
-            ui.radio_value(&mut om, "replace".to_string(), "在目前視窗播放(取代)")
-                .on_hover_text("交給已經開著的播放器,停止原本的影片改播新的");
-            ui.radio_value(&mut om, "new_window".to_string(), "開新視窗播放")
-                .on_hover_text("每次另開一個視窗;一次選取多個檔案開啟時,合併在同一個新視窗。\n每個視窗約多用 100~300 MB 記憶體");
-            if om != self.settings.open_mode {
-                self.settings.single_instance = om == "replace";
-                self.settings.open_mode = om;
-                self.settings.save();
-            }
-            let mut fa = self.settings.fs_animation;
-            if ui.checkbox(&mut fa, "全螢幕轉場動畫").changed() {
-                self.settings.fs_animation = fa;
-                self.settings.save();
-            }
-            let mut co = self.settings.chapter_osd;
-            if ui.checkbox(&mut co, "播放跨過章節時顯示名稱").changed() {
-                self.settings.chapter_osd = co;
-                self.settings.save();
-            }
-            let mut ip = self.settings.interpolation;
-            if ui.checkbox(&mut ip, "畫面插幀 (實驗性)").on_hover_text("以 display-resample + 幀混合平滑 24/30fps 影片,效果取決於螢幕更新率設定").changed() {
-                self.settings.interpolation = ip;
-                self.apply_interpolation();
-                self.settings.save();
-            }
-            if self.settings.interpolation {
-                let mut hz = self.settings.display_hz;
-                let auto_label = match self.detected_hz {
-                    Some(d) => format!("自動 ({d:.2} Hz)"),
-                    None => "自動 (偵測不到,用 60 Hz)".to_string(),
-                };
-                let shown = if hz == 0.0 { auto_label.clone() } else { format!("{hz} Hz") };
-                // 用子選單而不是下拉框:egui 的選單裡放下拉框,一點就會把整個選單關掉
-                ui.menu_button(format!("螢幕更新率:{shown}"), |ui| {
-                    ui.set_min_width(170.0);
-                    ui.selectable_value(&mut hz, 0.0, auto_label);
-                    ui.separator();
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        for v in [
-                            48.0, 50.0, 59.94, 60.0, 72.0, 75.0, 85.0, 90.0, 100.0, 119.88, 120.0, 144.0, 155.0, 165.0,
-                            170.0, 175.0, 180.0, 200.0, 240.0, 280.0, 300.0, 360.0, 480.0,
-                        ] {
-                            ui.selectable_value(&mut hz, v, format!("{v} Hz"));
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("自訂");
-                        let mut custom = if hz > 0.0 { hz } else { self.effective_hz() };
-                        if ui
-                            .add(egui::DragValue::new(&mut custom).range(24.0..=500.0).speed(0.5).max_decimals(3).suffix(" Hz"))
-                            .on_hover_text("拖曳或點兩下輸入數值")
-                            .changed()
-                        {
-                            hz = custom;
-                        }
-                    });
-                });
-                if (hz - self.settings.display_hz).abs() > 1e-6 {
-                    self.settings.display_hz = hz;
-                    self.apply_interpolation();
-                    self.settings.save();
+            // 視窗很矮時也能捲動到每一項
+            let max_h = (ui.ctx().content_rect().height() - 120.0).max(120.0);
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                if ui.button(RichText::new("偏好設定… (Ctrl+,)").strong()).clicked() {
+                    ui.close();
+                    self.show_settings = true;
                 }
-                ui.label(
-                    RichText::new(format!("目前使用 {:.2} Hz;請設成與螢幕實際更新率相同", self.effective_hz()))
-                        .small()
-                        .weak(),
-                );
-            }
-            ui.label(RichText::new("繪圖後端(重新啟動後生效)").strong());
-            let mut rb = self.settings.render_backend.clone();
-            ui.radio_value(&mut rb, "d3d11".to_string(), "Direct3D 11(ANGLE,建議)")
-                .on_hover_text("AMD / Intel 顯示卡可以直通硬體解碼,效率最好");
-            ui.radio_value(&mut rb, "opengl".to_string(), "OpenGL")
-                .on_hover_text("Direct3D 11 有問題時使用;NVIDIA 在此模式也能直通硬體解碼");
-            if rb != self.settings.render_backend {
-                self.settings.render_backend = rb;
-                self.settings.save();
-            }
-            let now = if self.is_angle {
-                "Direct3D 11(ANGLE)"
-            } else if self.gl_version.starts_with("OpenGL ES") {
-                "OpenGL ES"
-            } else {
-                "OpenGL"
-            };
-            ui.add(
-                egui::Label::new(RichText::new(format!("目前: {now}\n{}", self.gl_renderer)).small().weak()).wrap(),
-            );
-            let want_angle = self.settings.render_backend == "d3d11";
-            if want_angle && !self.is_angle && cfg!(windows) && !angle_available() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("找不到 libEGL.dll / libGLESv2.dll(ANGLE),請重新執行 build.bat 下載。")
-                            .small()
-                            .color(ACCENT),
-                    )
-                    .wrap(),
-                );
-            } else if want_angle != self.is_angle && ui.button("立即重新啟動以套用").clicked() {
-                ui.close();
-                let ctx = ui.ctx().clone();
-                self.restart_app(&ctx);
-            }
-            ui.separator();
-            let mut cr = self.settings.compat_render;
-            if ui
-                .checkbox(&mut cr, "相容渲染模式")
-                .on_hover_text("畫面出現破圖、黑畫面或花紋時開啟(關閉進階縮放演算法)")
-                .changed()
-            {
-                self.settings.compat_render = cr;
-                if self.mpv.set_str("gpu-dumb-mode", if cr { "yes" } else { "no" }) {
-                    self.redraw.store(true, Ordering::Release);
-                    self.osd(if cr { "相容渲染模式: 開" } else { "相容渲染模式: 關" });
-                } else {
-                    self.osd("此設定重新啟動後生效");
+                ui.separator();
+                if ui.button("開啟檔案… (Ctrl+O)").clicked() {
+                    ui.close();
+                    self.open_dialog();
                 }
-                self.settings.save();
-            }
-            ui.separator();
-            if ui.button("開啟檔案… (Ctrl+O)").clicked() {
-                ui.close();
-                self.open_dialog();
-            }
-            if ui.button("開啟網址… (Ctrl+U)").clicked() {
-                ui.close();
-                self.show_url = true;
-            }
-            if ui
-                .button("匯入 YouTube 播放清單…")
-                .on_hover_text("貼上播放清單網址(含 list=)。從清單中某部影片開的網址,會從那部開始播放")
-                .clicked()
-            {
-                ui.close();
-                self.show_url = true;
-            }
-            if ui.button("載入字幕檔…").clicked() {
-                ui.close();
-                self.open_sub_dialog();
-            }
-            if ui.button("截圖 (S)").clicked() {
-                ui.close();
-                self.screenshot();
-            }
-            if ui.button("複製畫面到剪貼簿 (Ctrl+C)").clicked() {
-                ui.close();
-                let ctx = ui.ctx().clone();
-                self.copy_frame(&ctx);
-            }
-            if ui.button("A-B 循環 (A)").clicked() {
-                ui.close();
-                self.ab_cycle();
-            }
-            if self.ytdlp.is_some() && ui.button("更新 yt-dlp").on_hover_text("YouTube 改版導致無法播放時使用").clicked() {
-                ui.close();
-                let ctx = ui.ctx().clone();
-                self.update_ytdlp(&ctx);
-            }
-            if cfg!(windows) && ui.button("設為預設播放器…").clicked() {
-                ui.close();
-                self.make_default();
-            }
-            if ui.button("清除續播記錄").clicked() {
-                self.resume.clear();
-                self.osd("已清除續播記錄");
-                ui.close();
-            }
-            if ui.button("快捷鍵說明 (F1)").clicked() {
-                self.show_help = true;
-                ui.close();
-            }
+                if ui.button("開啟網址… (Ctrl+U)").clicked() {
+                    ui.close();
+                    self.show_url = true;
+                }
+                if ui.button("匯入 YouTube 播放清單…").on_hover_text("貼上播放清單網址(含 list=)。從清單中某部影片開的網址,會從那部開始播放").clicked() {
+                    ui.close();
+                    self.show_url = true;
+                }
+                if ui.button("載入字幕檔…").clicked() {
+                    ui.close();
+                    self.open_sub_dialog();
+                }
+                ui.separator();
+                if ui.button("截圖 (S)").clicked() {
+                    ui.close();
+                    self.screenshot();
+                }
+                if ui.button("複製畫面到剪貼簿 (Ctrl+C)").clicked() {
+                    ui.close();
+                    let ctx = ui.ctx().clone();
+                    self.copy_frame(&ctx);
+                }
+                if ui.button("A-B 循環 (A)").clicked() {
+                    ui.close();
+                    self.ab_cycle();
+                }
+                if ui.button("播放資訊 (Tab)").clicked() {
+                    ui.close();
+                    self.toggle_info();
+                }
+                ui.separator();
+                if ui.button("快捷鍵說明 (F1)").clicked() {
+                    self.show_help = true;
+                    ui.close();
+                }
+            });
         });
     }
 
@@ -1651,7 +1662,9 @@ impl App {
             }
         }
 
-        // 預覽
+        // 預覽(出現 / 消失有淡入淡出;滑鼠離開後用最後一次的內容畫完淡出)
+        let showing = ptr.is_some() && hovered;
+        let alpha = ui.ctx().animate_bool_with_time(Id::new("seek_preview_vis"), showing, 0.14);
         if let Some(pp) = ptr {
             if hovered {
                 let snapped = if self.drag_t.is_some() { None } else { snap(pp.x, &self.chapters) };
@@ -1662,7 +1675,9 @@ impl App {
                 let title = snapped
                     .map(|i| self.chapters[i].title.clone())
                     .or_else(|| self.chapters.iter().rposition(|c| c.time <= t + 0.05).map(|i| self.chapters[i].title.clone()));
-                let step = (dur / 600.0).max(0.5);
+                // 網路串流:每個縮圖都要向伺服器要一段資料,間隔放寬一點
+                let stream = self.cur_path.as_deref().is_some_and(is_url_path);
+                let step = if stream { (dur / 150.0).max(2.0) } else { (dur / 600.0).max(0.5) };
                 let bucket = ((t / step).round() * step).clamp(0.0, (dur - 0.3).max(0.0));
                 let key = (bucket * 1000.0).round() as i64;
                 if key != self.last_thumb_req && !self.thumb_cache.contains_key(&key) {
@@ -1670,12 +1685,20 @@ impl App {
                 }
                 self.last_thumb_req = key;
                 let tex = self.thumb_cache.get(&key).cloned().or_else(|| self.last_thumb.clone());
-                self.paint_preview(ui.ctx(), rect, x_of(t), t, title, tex);
+                self.preview_last = Some((x_of(t), t, title, tex));
             }
+        }
+        if alpha > 0.01 {
+            if let Some((x, t, title, tex)) = self.preview_last.clone() {
+                self.paint_preview(ui.ctx(), rect, x, t, title, tex, alpha);
+            }
+        } else if !showing {
+            self.preview_last = None;
         }
     }
 
-    pub(crate) fn paint_preview(&self, ctx: &egui::Context, bar: Rect, x: f32, t: f64, title: Option<String>, tex: Option<TextureHandle>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_preview(&self, ctx: &egui::Context, bar: Rect, x: f32, t: f64, title: Option<String>, tex: Option<TextureHandle>, alpha: f32) {
         let screen = ctx.content_rect();
         let half = 108.0;
         let cx = x.clamp(screen.left() + half, screen.right() - half);
@@ -1683,8 +1706,10 @@ impl App {
             .order(Order::Tooltip)
             .interactable(false)
             .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(Pos2::new(cx, bar.top() - 4.0))
+            // 出現時由下往上浮起一點,消失時反過來
+            .fixed_pos(Pos2::new(cx, bar.top() - 4.0 + (1.0 - alpha) * 8.0))
             .show(ctx, |ui| {
+                ui.set_opacity(alpha);
                 Frame::popup(ui.style()).inner_margin(Margin::same(6)).show(ui, |ui| {
                     ui.set_max_width(thumb::THUMB_W as f32);
                     ui.spacing_mut().item_spacing.y = 3.0;
@@ -1828,6 +1853,7 @@ impl eframe::App for App {
             }
         }
         self.af_debug_tick();
+        self.ip_debug_tick();
         self.check_refresh(frame);
         self.hwnd = display::hwnd_of(frame);
         self.fs_update(&ctx);
@@ -1866,6 +1892,8 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
             .show_inside(ui, |ui| self.video_ui(ui));
+        self.paint_danmaku(&ctx);
+        self.info_ui(&ctx);
 
         if fs {
             let a = ctx.animate_bool_with_time(Id::new("fs_ctrl_vis"), ctrl_visible, 0.25);
@@ -1901,6 +1929,9 @@ impl eframe::App for App {
         self.windows_ui(&ctx);
         self.playlist_window(&ctx);
         self.sub_style_window(&ctx);
+        self.settings_window(&ctx);
+        self.apply_on_top(&ctx);
+        self.apply_ui_scale(&ctx);
         self.trans_settings_window(&ctx);
         self.url_window(&ctx);
         self.default_prompt_ui(&ctx);
@@ -2082,6 +2113,39 @@ impl App {
 
     /// 自動化測試用:由環境變數啟動,正常使用不會觸發。
     pub(crate) fn debug_hooks(&mut self, ctx: &egui::Context) {
+        // SP_DEBUG_SUBADD=<srt 檔>:播放開始後用 data:// 加入這個字幕(模擬 Bilibili 的 CC 字幕)
+        if let (Ok(f), true) = (std::env::var("SP_DEBUG_SUBADD"), self.st.loaded && self.st.pos > 1.0) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !DONE.swap(true, Ordering::Relaxed) {
+                if let Ok(text) = std::fs::read_to_string(&f) {
+                    self.mpv.command_async(&["sub-add", &format!("data://text/plain,{text}"), "auto", "English", "en-US"]);
+                    dbg_t("debug: added data:// subtitle");
+                }
+            }
+        }
+        // SP_DEBUG_PREVIEW=10,30,50:播放開始幾秒後依序要這些時間點的縮圖(測試串流預覽用)
+        if let (Ok(spec), true) = (std::env::var("SP_DEBUG_PREVIEW"), self.st.loaded && self.st.pos > 3.0) {
+            static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let ts: Vec<f64> = spec.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let i = DONE.load(Ordering::Relaxed);
+            let mut last = LAST.lock().unwrap();
+            if i < ts.len() && last.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                *last = Some(Instant::now());
+                DONE.store(i + 1, Ordering::Relaxed);
+                dbg_t(&format!("debug preview request {:.1}s", ts[i]));
+                self.thumbs.request(ts[i]);
+            }
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        // SP_DEBUG_SETTINGS=0..4:啟動時開啟設定視窗的第幾個分頁(截圖測試用)
+        if let Some(n) = std::env::var("SP_DEBUG_SETTINGS").ok().and_then(|v| v.parse::<usize>().ok()) {
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !DONE.swap(true, Ordering::Relaxed) {
+                self.show_settings = true;
+                self.settings_tab = crate::settingswin::SettingsTab::nth(n);
+            }
+        }
         // SP_DEBUG_NAV=next@25,prev@40:啟動後第幾秒按「下一部」/「上一部」(測試清單切換用)
         if let Ok(spec) = std::env::var("SP_DEBUG_NAV") {
             static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();

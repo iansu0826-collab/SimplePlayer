@@ -56,7 +56,7 @@ fn anim_ms(enter: bool) -> f32 {
 }
 
 /// 遮罩在主視窗改好大小、畫好新畫面之後再留多久
-const OVERLAY_HOLD: Duration = Duration::from_millis(70);
+const OVERLAY_HOLD: Duration = Duration::from_millis(35);
 
 impl App {
     /// 蓋上遮罩:黑底 + `video`(螢幕座標,egui 的點)這一塊目前的畫面
@@ -69,7 +69,7 @@ impl App {
             (video.height() * ppp).round() as i32,
         );
         let t0 = Instant::now();
-        self.fs_overlay = crate::fsoverlay::show(self.hwnd, r);
+        self.fs_overlay = crate::fsoverlay::show(self.hwnd, r, self.fs_snap.as_ref());
         self.fs_overlay_drop_at = None;
         dbg_t(&format!("fs overlay: {} in {:.1} ms", self.fs_overlay.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
     }
@@ -95,9 +95,18 @@ impl App {
                 // 記下影片區域在螢幕座標中的位置
                 let saved = self.vrect.translate(inner.min.to_vec2());
                 self.fs_saved = Some(saved);
+                // 遮罩直接複製整個螢幕(和按下前一模一樣;螢幕對螢幕的複製很快),馬上請系統切換全螢幕。
+                // 動畫背景要用的截圖(轉換、上傳成貼圖比較慢)下一幀才做:那時遮罩蓋著,截到的是同一張畫面,
+                // 而且是在系統切換全螢幕的同時進行,不會拖慢進入
+                self.fs_snap = None;
+                self.fs_snap_tex = None;
+                self.fs_snap_needed = true;
                 self.fs_inner_before = Some(inner);
                 self.fs_pending = Some(Instant::now());
-                self.fs_cover(ctx, saved);
+                let t0 = Instant::now();
+                self.fs_overlay = crate::fsoverlay::show(self.hwnd, (-1_000_000_000, -1_000_000_000, 2_000_000_000, 2_000_000_000), None);
+                self.fs_overlay_drop_at = None;
+                dbg_t(&format!("fs overlay (screen copy): {} in {:.1} ms", self.fs_overlay.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
             } else {
                 self.fs_saved = None;
             }
@@ -135,6 +144,16 @@ impl App {
                 self.fs_settle_until = Some(Instant::now() + Duration::from_millis(300));
             }
             self.fs_inner_now = inner;
+        }
+        if self.fs_snap_needed {
+            self.fs_snap_needed = false;
+            let t0 = Instant::now();
+            self.fs_snap = crate::fsoverlay::capture(self.hwnd);
+            self.fs_snap_tex = self.fs_snap.as_ref().map(|s| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([s.w as usize, s.h as usize], &s.rgba);
+                ctx.load_texture("fs_snapshot", img, egui::TextureOptions::LINEAR)
+            });
+            dbg_t(&format!("fs snapshot: {} in {:.1} ms", self.fs_snap.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
         }
         if let Some(t0) = self.fs_pending {
             let changed = inner.is_some() && inner != self.fs_inner_before;
@@ -199,6 +218,11 @@ impl App {
             }
             ctx.request_repaint();
         }
+        // 回到視窗模式:截圖用完了
+        if !self.fullscreen && self.fs_overlay.is_none() && self.fs_snap.is_some() {
+            self.fs_snap = None;
+            self.fs_snap_tex = None;
+        }
         if let Some(t) = self.fs_settle_until {
             if Instant::now() < t {
                 ctx.request_repaint();
@@ -211,13 +235,15 @@ impl App {
     /// 動畫中由這裡畫影片;回傳 false 表示沒有動畫,照常繪製。
     pub(crate) fn fs_draw(&self, painter: &egui::Painter, rect: Rect, tex: TextureId) -> bool {
         // 等待視窗切換的期間:進入時停在起點(原本視窗中的位置),離開時停在終點
-        let (from, to, t) = if let Some(a) = &self.fs_anim {
-            (a.from.unwrap_or(rect), a.to.unwrap_or(rect), ease_out_cubic(a.progress()))
+        // dark:背景蓋上多少黑色(0 = 完全是桌面截圖,1 = 全黑)
+        let (from, to, t, dark) = if let Some(a) = &self.fs_anim {
+            let t = ease_out_cubic(a.progress());
+            (a.from.unwrap_or(rect), a.to.unwrap_or(rect), t, if a.exit { 1.0 - t } else { t })
         } else if let (Some(_), Some(saved), Some(inner)) = (self.fs_pending, self.fs_saved, self.fs_inner_now) {
             let r = saved.translate(-inner.min.to_vec2());
-            (r, r, 0.0)
+            (r, r, 0.0, 0.0)
         } else if let Some((_, r)) = self.fs_exiting.filter(|(_, r)| r.is_positive()) {
-            (r, r, 0.0)
+            (r, r, 0.0, 0.0)
         } else {
             return false;
         };
@@ -233,7 +259,17 @@ impl App {
             ((src.min - rect.min) / rect.size()).to_pos2(),
             ((src.max - rect.min) / rect.size()).to_pos2(),
         );
-        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        // 背景:桌面截圖(只有視窗剛好蓋滿截圖的螢幕時,也就是全螢幕版面)再疊上漸深的黑色
+        let ppp = painter.ctx().pixels_per_point();
+        let snap = self.fs_snap.as_ref().zip(self.fs_snap_tex.as_ref()).filter(|(s, _)| {
+            (rect.width() * ppp - s.w as f32).abs() < 2.0 && (rect.height() * ppp - s.h as f32).abs() < 2.0
+        });
+        if let Some((_, t)) = snap {
+            painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha((dark.clamp(0.0, 1.0) * 255.0).round() as u8));
+        } else {
+            painter.rect_filled(rect, 0.0, Color32::BLACK);
+        }
         painter.image(tex, dst, uv, Color32::WHITE);
         true
     }

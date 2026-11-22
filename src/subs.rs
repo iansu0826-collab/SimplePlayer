@@ -324,6 +324,8 @@ pub struct SubJobDone {
     pub msg: Option<String>,
     /// 改選 src 這條字幕軌(YouTube 機器翻譯檢查後的結果)
     pub select_src: bool,
+    /// Bilibili 彈幕(排好位置的;由播放器畫在影片上,不佔用字幕軌)
+    pub danmaku: Option<Arc<Vec<crate::danmaku::Placed>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -562,6 +564,31 @@ pub fn write_srt(cues: &[Cue]) -> String {
     s
 }
 
+/// 字幕內容直接放在網址裡的字幕軌(Bilibili:yt-dlp 把 CC / AI 字幕轉成 SRT 文字交給 mpv,
+/// ytdl hook 以 `data://text/plain,<SRT>` 加入)。回傳其中的字幕文字
+pub fn inline_sub_text(external: &str) -> Option<&str> {
+    let body = external.strip_prefix("data://text/plain,").or_else(|| external.strip_prefix("data:text/plain,"))?;
+    (body.contains("-->") && body.len() <= MAX_SUB_FILE as usize).then_some(body)
+}
+
+/// 把內嵌在網址裡的字幕存成快取裡的 .srt 檔(同一部影片、同一種語言只寫一次;內容不變就沿用,翻譯快取才能沿用)
+fn materialize_inline_sub(video: &Path, t: &features::Track) -> Option<PathBuf> {
+    let text = inline_sub_text(&t.external_filename)?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    video.hash(&mut h);
+    t.lang.hash(&mut h);
+    text.len().hash(&mut h);
+    let dest = cache_dir()?.join(format!("inline-{:016x}.srt", h.finish()));
+    if !dest.is_file() {
+        let cues = parse_srt_cues(text);
+        let data = if cues.is_empty() { text.to_string() } else { write_srt(&cues) };
+        let tmp = dest.with_extension("tmp");
+        std::fs::write(&tmp, data).ok()?;
+        std::fs::rename(&tmp, &dest).ok()?;
+    }
+    Some(dest)
+}
+
 /// 中文字幕的優先順序(數字越小越好);YouTube 機器翻譯不列入(常常載入失敗,另外檢查)
 fn sub_rank(t: &features::Track, generated: bool) -> Option<u8> {
     if generated {
@@ -694,6 +721,8 @@ impl App {
         let auto_translate = engine.is_some();
         let Some(video) = self.cur_path.clone() else { return };
         self.queue_youtube_sub(&video, engine.clone());
+        self.queue_danmaku(&video);
+        self.queue_inline_subs(&video, engine.clone());
         // 已經有中文字幕(含我們產生的)就不花錢翻譯
         let has_chinese = self.tracks.iter().any(|t| t.kind == "sub" && zh_rank(&t.lang, &t.title).is_some());
         let langs = self.settings.translate_langs.clone();
@@ -750,6 +779,79 @@ impl App {
                 run_translation(&tx, &wake, video, SubSource::file(src), lang, engine);
             });
         }
+    }
+
+    /// 內嵌在網址裡的字幕(Bilibili 的 CC / AI 字幕,登入後才有):
+    /// 簡體 → 轉成繁體(台灣用語);英 / 日 / 韓 → 用設定的翻譯方式(本機語言模型或 Google)翻成繁中。每條字幕軌處理一次
+    fn queue_inline_subs(&mut self, video: &Path, engine: Option<Engine>) {
+        let tracks: Vec<features::Track> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == "sub" && t.lang != "danmaku" && inline_sub_text(&t.external_filename).is_some())
+            .cloned()
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        // 已經有繁中(人工的或我們產生的)就不再翻譯
+        let has_trad = self.tracks.iter().any(|t| t.kind == "sub" && (zh_rank(&t.lang, &t.title) == Some(0) || self.sub_generated.contains(&PathBuf::from(&t.external_filename))));
+        let langs = self.settings.translate_langs.clone();
+        let s2twp_on = self.settings.sub_s2twp;
+        for t in tracks {
+            // 每條字幕軌只處理一次(標記用語言 + 長度,不把整段字幕當成 key)
+            let marker = PathBuf::from(format!("inline:{}:{}:{}", video.display(), t.lang, t.external_filename.len()));
+            if !self.sub_seen.insert(marker) {
+                continue;
+            }
+            let (tx, wake, video) = (self.sub_tx.clone(), self.wake.clone(), video.to_path_buf());
+            let (engine, langs) = (engine.clone(), langs.clone());
+            let _ = std::thread::Builder::new().name("inline-sub".into()).spawn(move || {
+                let Some(file) = materialize_inline_sub(&video, &t) else { return };
+                let track = PathBuf::from(&t.external_filename);
+                let Some(text) = read_sub_text(&file) else { return };
+                let lang = detect_lang(&text);
+                dbg_t(&format!("inline subtitle {} ({} bytes): detected {lang}", t.lang, text.len()));
+                if lang == "zh-Hans" {
+                    if s2twp_on {
+                        if let Ok(Some(out)) = convert_file_s2twp(&file) {
+                            let _ = tx.send(SubJobDone { video, src: track, src_file: Some(file), out: Some(out), title: "繁體中文(自動轉換)".into(), ..Default::default() });
+                            wake();
+                        }
+                    }
+                    return;
+                }
+                if has_trad || !langs.iter().any(|l| l == lang) {
+                    return;
+                }
+                let Some(engine) = engine else { return };
+                run_translation(&tx, &wake, video, SubSource { file, track, asr: t.lang.starts_with("ai-") }, lang, engine);
+            });
+        }
+    }
+
+    /// Bilibili:下載彈幕並轉成 ASS,加成「彈幕」字幕軌(每部影片一次)
+    fn queue_danmaku(&mut self, video: &Path) {
+        let url = video.to_string_lossy().into_owned();
+        if !crate::danmaku::is_bilibili(&url) {
+            return;
+        }
+        if !self.sub_seen.insert(PathBuf::from(format!("danmaku:{url}"))) {
+            return;
+        }
+        let (Some(ytdlp), Some(cache)) = (self.ytdlp.clone(), cache_dir()) else { return };
+        let deno = features::tool_path("deno");
+        let to_trad = self.settings.sub_s2twp;
+        let (tx, wake, video) = (self.sub_tx.clone(), self.wake.clone(), video.to_path_buf());
+        let _ = std::thread::Builder::new().name("danmaku".into()).spawn(move || {
+            let t0 = Instant::now();
+            let conv = |s: &str| if to_trad { to_taiwan(s) } else { s.to_string() };
+            let res = crate::danmaku::fetch(&ytdlp, deno.as_deref(), &url, &cache, &conv);
+            dbg_t(&format!("danmaku: {:?} in {:.1}s", res.as_ref().map(|l| l.len()), t0.elapsed().as_secs_f64()));
+            if let Ok(list) = res {
+                let _ = tx.send(SubJobDone { video, danmaku: Some(Arc::new(list)), ..Default::default() });
+                wake();
+            }
+        });
     }
 
     /// YouTube 影片沒有人工繁中字幕時(每部影片判斷一次):
@@ -847,11 +949,12 @@ impl App {
         let t = t.clone();
         let src = PathBuf::from(&t.external_filename);
         let youtube = matches!(t.yt, features::YtSub::Human | features::YtSub::Asr);
-        if !youtube && (t.external_filename.is_empty() || features::is_url_path(&src) || !is_text_sub(&src)) {
+        let inline = inline_sub_text(&t.external_filename).is_some();
+        if !youtube && !inline && (t.external_filename.is_empty() || features::is_url_path(&src) || !is_text_sub(&src)) {
             self.osd(if t.yt == features::YtSub::Mt {
                 "這是 YouTube 的機器翻譯字幕;請改選原文字幕(人工或語音辨識)再翻譯"
             } else {
-                "只能翻譯外部的文字字幕檔(SRT / ASS / VTT)與 YouTube 字幕;影片內嵌的字幕不支援"
+                "只能翻譯外部的文字字幕檔(SRT / ASS / VTT)與 YouTube / Bilibili 字幕;影片內嵌的字幕不支援"
             });
             return;
         }
@@ -863,6 +966,15 @@ impl App {
                     Ok(file) => SubSource { file, track: src.clone(), asr: t.yt == features::YtSub::Asr },
                     Err(e) => {
                         let _ = tx.send(SubJobDone { video, msg: Some(format!("無法取得 YouTube 字幕:{e}")), ..Default::default() });
+                        wake();
+                        return;
+                    }
+                }
+            } else if inline {
+                match materialize_inline_sub(&video, &t) {
+                    Some(file) => SubSource { file, track: src.clone(), asr: t.lang.starts_with("ai-") },
+                    None => {
+                        let _ = tx.send(SubJobDone { video, msg: Some("無法讀取這條字幕".into()), ..Default::default() });
                         wake();
                         return;
                     }
@@ -905,6 +1017,12 @@ impl App {
                     self.sub_titles.insert(f.clone(), title.clone());
                     self.mpv.command_async(&["sub-add", &f.to_string_lossy(), flag, &title, &lang]);
                 }
+            }
+            if let Some(list) = d.danmaku {
+                let n = list.len();
+                self.danmaku = Some((d.video.clone(), list));
+                self.osd(format!("已載入 {n} 則彈幕{}(D 鍵開關)", if self.settings.danmaku_show { "" } else { ",目前隱藏" }));
+                continue;
             }
             let Some(out) = d.out else { continue };
             // 本機翻譯邊翻邊更新:同一條字幕軌重新載入(軌號、選取都不變,畫面不閃)。
@@ -987,6 +1105,18 @@ mod tests {
         assert_eq!(cues[0].end, 3.5);
         assert_eq!(cues[1].text, "- Who?\n- Me.");
         assert_eq!(cues[2].text, "日本語の字幕です");
+    }
+
+    #[test]
+    fn inline_bilibili_subtitles() {
+        let srt = "1
+00:00:01,000 --> 00:00:02,000
+Hello
+";
+        let ext = format!("data://text/plain,{srt}");
+        assert_eq!(inline_sub_text(&ext), Some(srt));
+        assert_eq!(inline_sub_text("data://text/plain,not a subtitle"), None);
+        assert_eq!(inline_sub_text("https://example.com/a.srt"), None);
     }
 
     #[test]

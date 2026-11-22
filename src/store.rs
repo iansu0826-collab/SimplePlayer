@@ -46,6 +46,14 @@ pub struct Settings {
     /// "stop" | "next" | "loop"
     pub end_action: String,
     pub chapter_osd: bool,
+    /// 介面文字 / 按鈕大小(1.0 = 100%)
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// Bilibili 彈幕:顯示與否、不透明度(和字幕分開控制)
+    #[serde(default = "default_true")]
+    pub danmaku_show: bool,
+    #[serde(default = "default_danmaku_opacity")]
+    pub danmaku_opacity: f32,
     pub interpolation: bool,
     pub display_hz: f64,
     /// 相容渲染模式(mpv 的 gpu-dumb-mode):畫面異常時的備援
@@ -89,6 +97,15 @@ pub struct Settings {
     /// 已經有影片在播放時,再開啟另一個檔案:
     /// "replace" = 在目前視窗播放(取代)| "new_window" = 開新視窗播放
     pub open_mode: String,
+    /// 最上層顯示:"off" | "playing"(播放時)| "always"
+    #[serde(default = "default_on_top")]
+    pub on_top: String,
+    /// Bilibili 登入狀態給 yt-dlp:"off" | "firefox" | "chrome" | "edge" | "file"(cookies.txt)
+    #[serde(default = "default_off")]
+    pub bili_cookies: String,
+    /// bili_cookies = "file" 時的 cookies.txt 路徑
+    #[serde(default)]
+    pub bili_cookies_file: String,
     /// 啟動時詢問設為預設播放器:"ask" | "never"
     pub default_prompt: String,
     pub win_w: f32,
@@ -130,6 +147,12 @@ impl Default for Settings {
             fs_animation: true,
             single_instance: true,
             open_mode: "replace".into(),
+            on_top: "off".into(),
+            bili_cookies: "off".into(),
+            bili_cookies_file: String::new(),
+            ui_scale: 1.0,
+            danmaku_show: true,
+            danmaku_opacity: 0.85,
             default_prompt: "ask".into(),
             win_w: 1100.0,
             win_h: 680.0,
@@ -175,6 +198,21 @@ impl Settings {
             s.av1_hw = None;
             s.av1_hw_gpu.clear();
             s.av1_hw_via.clear();
+        }
+        if !s.danmaku_opacity.is_finite() || !(0.1..=1.0).contains(&s.danmaku_opacity) {
+            s.danmaku_opacity = 0.85;
+        }
+        if !s.ui_scale.is_finite() || !(0.75..=2.0).contains(&s.ui_scale) {
+            s.ui_scale = 1.0;
+        }
+        if !["off", "firefox", "chrome", "edge", "file"].contains(&s.bili_cookies.as_str()) {
+            s.bili_cookies = "off".into();
+        }
+        if s.bili_cookies_file.len() > 1024 || s.bili_cookies_file.contains(char::is_control) {
+            s.bili_cookies_file.clear();
+        }
+        if !["off", "playing", "always"].contains(&s.on_top.as_str()) {
+            s.on_top = "off".into();
         }
         if !["replace", "new_window"].contains(&s.open_mode.as_str()) {
             s.open_mode = "replace".into();
@@ -283,4 +321,24 @@ impl ResumeDb {
             write_atomic(&Self::path(), &t);
         }
     }
+}
+
+fn default_on_top() -> String {
+    "off".into()
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_off() -> String {
+    "off".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_danmaku_opacity() -> f32 {
+    0.85
 }

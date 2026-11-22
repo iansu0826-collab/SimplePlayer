@@ -13,3 +13,6 @@
 .idea/
 Thumbs.db
 desktop.ini
+
+# Login cookies must never be committed
+*cookies*.txt

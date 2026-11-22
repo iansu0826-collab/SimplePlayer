@@ -20,6 +20,62 @@ mod imp {
         hwnd: HWND,
     }
 
+    /// 整個螢幕的截圖(實體像素;rgba 由上而下)
+    pub struct Snapshot {
+        pub x: i32,
+        pub y: i32,
+        pub w: i32,
+        pub h: i32,
+        pub rgba: Vec<u8>,
+    }
+
+    fn monitor_rect(main: isize) -> Option<RECT> {
+        unsafe {
+            let mon = MonitorFromWindow(main as HWND, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            (GetMonitorInfoW(mon, &mut mi) != 0 && mi.rcMonitor.right > mi.rcMonitor.left && mi.rcMonitor.bottom > mi.rcMonitor.top).then_some(mi.rcMonitor)
+        }
+    }
+
+    /// 截下 `main` 所在螢幕目前的畫面(桌面、其他視窗、播放器本身)
+    pub fn capture(main: isize) -> Option<Snapshot> {
+        if main == 0 {
+            return None;
+        }
+        let m = monitor_rect(main)?;
+        let (w, h) = (m.right - m.left, m.bottom - m.top);
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bmp as HGDIOBJ);
+            BitBlt(mem, 0, 0, w, h, screen, m.left, m.top, SRCCOPY);
+            SelectObject(mem, old);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h; // 由上而下
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let lines = GetDIBits(mem, bmp, 0, h as u32, buf.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
+            DeleteObject(bmp as HGDIOBJ);
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if lines != h {
+                return None;
+            }
+            // BGRA → RGBA,不透明
+            for px in buf.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            Some(Snapshot { x: m.left, y: m.top, w, h, rgba: buf })
+        }
+    }
+
     impl Drop for Overlay {
         fn drop(&mut self) {
             unsafe {
@@ -52,9 +108,9 @@ mod imp {
         })
     }
 
-    /// 蓋住 `main` 所在的整個螢幕:黑底,`video`(螢幕的實體像素座標 x, y, w, h)這一塊複製目前螢幕上的畫面。
-    /// 回傳時遮罩已經合成到螢幕上了。
-    pub fn show(main: isize, video: (i32, i32, i32, i32)) -> Option<Overlay> {
+    /// 蓋住 `main` 所在的整個螢幕:底圖是 `bg`(截圖;沒有就是黑色),
+    /// `video`(螢幕的實體像素座標 x, y, w, h)這一塊複製目前螢幕上的畫面。回傳時遮罩已經合成到螢幕上了。
+    pub fn show(main: isize, video: (i32, i32, i32, i32), bg: Option<&Snapshot>) -> Option<Overlay> {
         if main == 0 || !register_class() {
             return None;
         }
@@ -75,6 +131,20 @@ mod imp {
             let bmp = CreateCompatibleBitmap(screen, mw, mh);
             let old = SelectObject(mem, bmp as HGDIOBJ);
             PatBlt(mem, 0, 0, mw, mh, BLACKNESS);
+            if let Some(b) = bg.filter(|b| b.w == mw && b.h == mh && b.rgba.len() == (mw * mh * 4) as usize) {
+                let mut bgra = b.rgba.clone();
+                for px in bgra.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                let mut bi: BITMAPINFO = std::mem::zeroed();
+                bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bi.bmiHeader.biWidth = mw;
+                bi.bmiHeader.biHeight = -mh;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                SetDIBitsToDevice(mem, 0, 0, mw as u32, mh as u32, 0, 0, 0, mh as u32, bgra.as_ptr() as *const _, &bi, DIB_RGB_COLORS);
+            }
             // 影片區域:只取落在這個螢幕內的部分
             let (vx, vy, vw, vh) = video;
             let x0 = vx.max(m.left);
@@ -127,7 +197,17 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub struct Overlay;
-    pub fn show(_main: isize, _video: (i32, i32, i32, i32)) -> Option<Overlay> {
+    pub struct Snapshot {
+        pub x: i32,
+        pub y: i32,
+        pub w: i32,
+        pub h: i32,
+        pub rgba: Vec<u8>,
+    }
+    pub fn capture(_main: isize) -> Option<Snapshot> {
+        None
+    }
+    pub fn show(_main: isize, _video: (i32, i32, i32, i32), _bg: Option<&Snapshot>) -> Option<Overlay> {
         None
     }
 }

@@ -447,13 +447,18 @@ impl App {
         let mut open = true;
         let mut goto = None;
         let mut tab_act = None;
+        let screen = ctx.content_rect();
         egui::Window::new("播放清單")
             .open(&mut open)
+            // 第一次開啟時出現在右上角(之後記得使用者拖到的位置)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .default_width(440.0)
             .default_height(440.0)
             .show(ctx, |ui| {
                 tab_act = self.tab_bar(ui);
                 ui.separator();
+                crate::settingswin::page_transition(ui, egui::Id::new("playlist_page"), self.view_tab as u64);
                 ui.horizontal(|ui| {
                     let (items, _, cur) = self.view_list();
                     let n = items.len();

@@ -357,7 +357,7 @@ pub fn kill_all() {
 
 /// 執行 yt-dlp:`args` 之後接 JavaScript 執行環境設定,最後是 `-- <url>`。
 /// 絕對路徑、參數陣列(不經過 shell)、工作目錄是 yt-dlp 所在資料夾、有逾時與取消、輸出有大小上限。
-fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url: &str, cancel: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+pub(crate) fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url: &str, cancel: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(ytdlp);
     cmd.args(&args);
     // 錯誤訊息用 UTF-8(否則中文 Windows 上會是 cp950,解碼成亂碼)

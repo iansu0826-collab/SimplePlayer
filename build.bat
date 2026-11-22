@@ -124,6 +124,7 @@ if not %errorlevel%==0 goto fail_build
 if exist dist\SimplePlayer rmdir /s /q dist\SimplePlayer
 mkdir dist\SimplePlayer
 copy /y target\release\simpleplayer.exe dist\SimplePlayer\SimplePlayer.exe >nul
+if not %errorlevel%==0 goto fail_copy
 if exist libs\libmpv-2.dll copy /y libs\libmpv-2.dll dist\SimplePlayer\ >nul
 if exist libs\yt-dlp\yt-dlp.exe (
     xcopy /e /i /q /y libs\yt-dlp dist\SimplePlayer\yt-dlp >nul
@@ -149,6 +150,12 @@ goto end_ok
 echo.
 echo Could not install Rust automatically. Install it from https://rustup.rs
 echo and run this script again.
+goto end_fail
+
+:fail_copy
+echo.
+echo Could not update dist\SimplePlayer: a SimplePlayer started from that folder
+echo is still running. Close it and run this script again.
 goto end_fail
 
 :fail_build
