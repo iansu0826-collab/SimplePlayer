@@ -38,6 +38,7 @@ const RP_OPENGL_INIT_PARAMS: c_int = 2;
 const RP_OPENGL_FBO: c_int = 3;
 const RP_FLIP_Y: c_int = 4;
 const RP_BLOCK_FOR_TARGET_TIME: c_int = 12;
+const RP_SKIP_RENDERING: c_int = 13;
 
 pub const RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -656,13 +657,25 @@ impl RenderContext {
 
     /// 繪製到指定的 FBO。`flip_y` 讓輸出上下顛倒,配合 egui 取樣紋理的方向。
     pub fn render(&self, fbo: i32, w: i32, h: i32) -> Result<(), String> {
+        self.render_impl(fbo, w, h, false)
+    }
+
+    /// 取走 mpv 準備好的畫面但不繪製(視窗最小化時)。
+    /// 沒人取走畫面時,mpv 會一直等最後一格畫面「顯示」,檔案就播不完、不會接下一個
+    pub fn skip_frame(&self, fbo: i32, w: i32, h: i32) -> Result<(), String> {
+        self.render_impl(fbo, w, h, true)
+    }
+
+    fn render_impl(&self, fbo: i32, w: i32, h: i32, skip: bool) -> Result<(), String> {
         let mut fbo_p = OpenGlFbo { fbo, w, h, internal_format: 0 };
         let mut flip: c_int = 0;
         let mut block: c_int = 0;
+        let mut skip: c_int = skip as c_int;
         let mut params = [
             RenderParam { kind: RP_OPENGL_FBO, data: &mut fbo_p as *mut _ as *mut c_void },
             RenderParam { kind: RP_FLIP_Y, data: &mut flip as *mut _ as *mut c_void },
             RenderParam { kind: RP_BLOCK_FOR_TARGET_TIME, data: &mut block as *mut _ as *mut c_void },
+            RenderParam { kind: RP_SKIP_RENDERING, data: &mut skip as *mut _ as *mut c_void },
             RenderParam { kind: 0, data: std::ptr::null_mut() },
         ];
         let r = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };

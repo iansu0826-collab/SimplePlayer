@@ -890,6 +890,21 @@ impl App {
         }
     }
 
+    /// 視窗看不到(最小化 / 被遮住)時 `ui` 不會執行,mpv 的畫面沒人取走:
+    /// 播放中 mpv 會自己丟格,但檔案結尾會一直等最後一格「顯示」,停在結尾前不動(不會接下一個,
+    /// 視窗叫回來時又被當成串流中斷而重連)。這裡把畫面取走但不繪製;重新顯示時再畫一次目前的畫面
+    fn skip_hidden_frames(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            return;
+        }
+        let st = self.gl.lock().unwrap();
+        let Some(render) = st.render.as_ref() else { return };
+        if render.update_flags() & mpv::RENDER_UPDATE_FRAME != 0 {
+            let _ = render.skip_frame(st.fbo.0.get() as i32, st.size.0, st.size.1);
+            self.redraw.store(true, Ordering::Release);
+        }
+    }
+
     pub(crate) fn on_eof(&mut self) {
         // 網址播放在還沒播完的地方就「結束」:串流中斷(例如 YouTube 回 HTTP 403、網路斷線、網址過期)。
         // mpv 會把它當成播完,keep-open 又讓畫面停在那裡,使用者看不到任何錯誤;改成自動重連
@@ -1818,17 +1833,11 @@ const HELP: &[(&str, &str)] = &[
 ];
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let frame_t0 = Instant::now();
-        let frame_no = crate::DBG_FRAME_NO.fetch_add(1, Ordering::Relaxed) + 1;
-        if frame_no <= 3 {
-            dbg_t(&format!("egui frame #{frame_no} begin"));
-        }
-        let ctx = ui.ctx().clone();
-        if self.tex_id.is_none() {
-            self.tex_id = Some(frame.register_native_glow_texture(self.tex_raw));
-        }
-
+    /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
+    /// eframe 在視窗最小化 / 被遮住時不會呼叫 `ui`,只呼叫 `logic`;放在這裡最小化時才會繼續換下一個檔案。
+    /// 視窗看得到時,每一格都會在 `ui` 之前先呼叫這裡。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let ctx = ctx.clone();
         self.poll_events(&ctx);
         self.poll_thumbs(&ctx);
         self.poll_bg_messages();
@@ -1860,6 +1869,20 @@ impl eframe::App for App {
             eprintln!("subtext pos={:.1} sid={} sec={} main={:?} second={:?}", self.st.pos, self.sid, self.secondary_sid, g("sub-text"), g("secondary-sub-text"));
         }
         self.ip_debug_tick();
+        self.skip_hidden_frames(&ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let frame_t0 = Instant::now();
+        let frame_no = crate::DBG_FRAME_NO.fetch_add(1, Ordering::Relaxed) + 1;
+        if frame_no <= 3 {
+            dbg_t(&format!("egui frame #{frame_no} begin"));
+        }
+        let ctx = ui.ctx().clone();
+        if self.tex_id.is_none() {
+            self.tex_id = Some(frame.register_native_glow_texture(self.tex_raw));
+        }
+
         self.check_refresh(frame);
         self.hwnd = display::hwnd_of(frame);
         self.fs_update(&ctx);
