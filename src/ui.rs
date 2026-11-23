@@ -383,6 +383,7 @@ impl App {
             self.error = Some(format!("{}\n\n{}", path.display(), e));
         }
         self.cur_path = Some(path.clone());
+        self.sponsor_load(&path);
         // 網路串流不做縮圖預覽(每次預覽都要重新連線解析,太慢)
         if is_url_path(&path) {
             self.thumbs.set_source(None);
@@ -784,6 +785,7 @@ impl App {
                                 self.st.pos = *(ev.data as *const f64);
                                 self.pos_at = Instant::now();
                                 self.play_pos.store(self.st.pos.to_bits(), Ordering::Relaxed);
+                                self.sponsor_on_pos();
                             }
                             ("duration", mpv::FMT_DOUBLE) => self.st.dur = *(ev.data as *const f64),
                             ("pause", mpv::FMT_FLAG) => self.st.paused = *(ev.data as *const i32) != 0,
@@ -1131,6 +1133,12 @@ impl App {
         }
         if key(ctx, n, Key::D) {
             self.toggle_danmaku();
+        }
+        if key(ctx, n, Key::G) {
+            self.sponsor_key();
+        }
+        if key(ctx, sh, Key::G) {
+            self.sponsor_highlight();
         }
         if key(ctx, n, Key::V) {
             self.toggle_sub_visibility();
@@ -1613,6 +1621,18 @@ impl App {
         let p = ui.painter();
         p.rect_filled(track, th / 2.0, Color32::from_gray(70));
         p.rect_filled(Rect::from_min_max(track.min, Pos2::new(px, track.max.y)), th / 2.0, ACCENT);
+        // 略過片段(SponsorBlock):片段畫成色塊,精華時間點畫成較高的刻度
+        if dur > 0.0 {
+            for (a, b, color, poi) in self.sponsor_marks() {
+                let xa = x_of(a);
+                let r = if poi {
+                    Rect::from_min_max(Pos2::new(xa - 1.5, track.min.y - 3.0), Pos2::new(xa + 1.5, track.max.y + 3.0))
+                } else {
+                    Rect::from_min_max(Pos2::new(xa, track.min.y), Pos2::new(x_of(b).max(xa + 2.0), track.max.y))
+                };
+                p.rect_filled(r, 1.0, color.gamma_multiply(0.85));
+            }
+        }
         // A-B 循環區段
         if let Some(a) = self.ab.0 {
             let xa = x_of(a);
@@ -1690,6 +1710,11 @@ impl App {
                 let title = snapped
                     .map(|i| self.chapters[i].title.clone())
                     .or_else(|| self.chapters.iter().rposition(|c| c.time <= t + 0.05).map(|i| self.chapters[i].title.clone()));
+                let title = match (title, self.sponsor_label_at(t)) {
+                    (Some(c), Some(s)) => Some(format!("{c} · {s}")),
+                    (None, Some(s)) => Some(s.to_string()),
+                    (c, None) => c,
+                };
                 // 網路串流:每個縮圖都要向伺服器要一段資料,間隔放寬一點
                 let stream = self.cur_path.as_deref().is_some_and(is_url_path);
                 let step = if stream { (dur / 150.0).max(2.0) } else { (dur / 600.0).max(0.5) };
@@ -1829,6 +1854,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl + C", "複製畫面到剪貼簿"),
     ("A", "A-B 循環(設 A → 設 B → 取消)"),
     ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
+    ("G / Shift + G", "略過片段或復原略過 / 跳到精華(YouTube)"),
     ("拖放", "開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕"),
 ];
 
@@ -1846,6 +1872,7 @@ impl eframe::App for App {
         self.poll_yt();
         self.poll_sort();
         self.poll_sub_jobs();
+        self.sb.poll();
         if self.settings_dirty.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(false) {
             self.settings.save();
             self.settings_dirty = None;
@@ -1857,6 +1884,7 @@ impl eframe::App for App {
             self.prefetch_tick = Instant::now();
             if self.st.loaded {
                 self.start_prefetch_next();
+                self.sponsor_prefetch_next();
                 self.queue_next_tick();
                 self.audio_watchdog();
             }
@@ -1955,6 +1983,7 @@ impl eframe::App for App {
 
         let vr = self.vrect;
         self.paint_osd(&ctx, vr);
+        self.sponsor_skip_ui(&ctx);
         self.windows_ui(&ctx);
         self.playlist_window(&ctx);
         self.sub_style_window(&ctx);

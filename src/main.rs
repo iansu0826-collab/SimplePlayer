@@ -8,6 +8,7 @@ mod fsanim;
 mod ipc;
 mod winstate;
 mod danmaku;
+mod sponsor;
 mod fsoverlay;
 mod infoov;
 mod settingswin;
@@ -449,6 +450,8 @@ struct App {
     stream_thumb_pending: bool,
     /// 這部影片的彈幕(影片, 排好位置的彈幕)
     danmaku: Option<danmaku::Loaded>,
+    /// 略過片段(SponsorBlock)
+    sb: sponsor::State,
     show_danmaku_settings: bool,
     /// 最近一次收到 time-pos 的時間(彈幕捲動要推算兩次通知之間的位置)
     pos_at: Instant,
@@ -854,6 +857,7 @@ impl App {
             hwnd: 0,
             stream_thumb_pending: false,
             danmaku: None,
+            sb: sponsor::State::new(),
             show_danmaku_settings: false,
             pos_at: Instant::now(),
             preview_last: None,

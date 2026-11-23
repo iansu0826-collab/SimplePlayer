@@ -174,6 +174,48 @@ impl App {
             self.settings.chapter_osd = co;
             self.settings.save();
         }
+
+        section(ui, "略過片段(YouTube,SponsorBlock)");
+        let mut en = self.settings.sponsor_enabled;
+        if ui.checkbox(&mut en, "略過贊助、開頭、結尾等片段").changed() {
+            self.settings.sponsor_enabled = en;
+            self.settings.save();
+            // 立即套用到正在播放的影片
+            if let Some(p) = self.cur_path.clone() {
+                self.sponsor_load(&p);
+            }
+        }
+        if en {
+            egui::Grid::new("sponsor_modes").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for c in crate::sponsor::CATS {
+                    let (r, g, b) = c.color;
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
+                        ui.label(c.label);
+                    });
+                    let modes = if c.key == "poi_highlight" { crate::sponsor::POI_MODES } else { crate::sponsor::MODES };
+                    let cur = self.sponsor_mode(c.key).to_string();
+                    let mut sel = cur.clone();
+                    let text = modes.iter().find(|(m, _)| *m == cur).map(|(_, l)| *l).unwrap_or("");
+                    egui::ComboBox::from_id_salt(("sponsor_mode", c.key)).selected_text(text).width(170.0).show_ui(ui, |ui| {
+                        for (m, l) in modes {
+                            ui.selectable_value(&mut sel, m.to_string(), *l);
+                        }
+                    });
+                    if sel != cur {
+                        if sel == c.default_mode {
+                            self.settings.sponsor_modes.remove(c.key);
+                        } else {
+                            self.settings.sponsor_modes.insert(c.key.to_string(), sel);
+                        }
+                        self.settings.save();
+                    }
+                    ui.end_row();
+                }
+            });
+            note(ui, "G:略過目前片段 / 復原剛才的自動略過;Shift+G:跳到精華。片段由 SponsorBlock 社群提交,查詢時只送出影片 ID 雜湊的前 4 碼。也支援 yt-dlp 下載、檔名含 [影片ID] 的本機檔案(長度相符才略過)。");
+        }
     }
 
     fn settings_video(&mut self, ui: &mut egui::Ui) {

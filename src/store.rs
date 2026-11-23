@@ -115,6 +115,11 @@ pub struct Settings {
     /// bili_cookies = "file" 時的 cookies.txt 路徑
     #[serde(default)]
     pub bili_cookies_file: String,
+    /// 略過片段(SponsorBlock,YouTube):開關、每個類別的處理方式("auto" | "button" | "mark" | "off";沒寫 = 預設)
+    #[serde(default = "default_true")]
+    pub sponsor_enabled: bool,
+    #[serde(default)]
+    pub sponsor_modes: std::collections::BTreeMap<String, String>,
     /// 啟動時詢問設為預設播放器:"ask" | "never"
     pub default_prompt: String,
     pub win_w: f32,
@@ -166,6 +171,8 @@ impl Default for Settings {
             danmaku_weight: 0,
             danmaku_secs: 9.0,
             danmaku_area: 0.75,
+            sponsor_enabled: true,
+            sponsor_modes: Default::default(),
             default_prompt: "ask".into(),
             win_w: 1100.0,
             win_h: 680.0,
@@ -236,6 +243,10 @@ impl Settings {
         if s.bili_cookies_file.len() > 1024 || s.bili_cookies_file.contains(char::is_control) {
             s.bili_cookies_file.clear();
         }
+        s.sponsor_modes.retain(|k, v| {
+            let modes = if k == "poi_highlight" { crate::sponsor::POI_MODES } else { crate::sponsor::MODES };
+            crate::sponsor::cat(k).is_some() && modes.iter().any(|(m, _)| m == v)
+        });
         if !["off", "playing", "always"].contains(&s.on_top.as_str()) {
             s.on_top = "off".into();
         }
