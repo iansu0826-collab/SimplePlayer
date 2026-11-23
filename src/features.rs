@@ -181,8 +181,9 @@ pub fn af_for(mode: &str) -> &'static str {
         // YouTube 標準音量:量測原始響度(ebur128)→ 程式計算增益 → volume → 限幅器。
         // 不用 loudnorm:它在影片開頭有靜音時會卡住,幾乎不調整音量。
         "youtube" => "@spmeter:lavfi=[ebur128=metadata=1],@spgain:lavfi=[volume=volume=1.0],@splim:lavfi=[alimiter=limit=0.95:level=false]",
-        // 夜間模式:動態正規化,讓對白和爆炸聲的音量差距變小
-        "night" => "lavfi=[dynaudnorm=f=200:g=11:p=0.45:m=15]",
+        // 夜間模式:動態正規化,讓對白和爆炸聲的音量差距變小。
+        // m=8(最多約 +18 dB):m=15 會把安靜段落的壓縮雜訊放大成顆粒感
+        "night" => "lavfi=[dynaudnorm=f=200:g=11:p=0.45:m=8]",
         _ => "",
     }
 }
@@ -287,8 +288,12 @@ pub const AGC_UD: u64 = 7001;
 /// 讀取 AV1 影片實際解碼方式的非同步請求代號
 pub const AV1_UD: u64 = 7002;
 const TARGET_LUFS: f64 = -14.0;
-const MAX_BOOST_DB: f64 = 15.0;
+/// 最多放大多少。太大會把壓縮雜訊一起放大,大聲段落也得靠限幅器硬壓
+const MAX_BOOST_DB: f64 = 8.0;
 const MAX_CUT_DB: f64 = -20.0;
+/// 每次量測(約 200ms)最多降低 / 放大多少 dB
+const AGC_CUT_STEP_DB: f64 = 2.0;
+const AGC_BOOST_STEP_DB: f64 = 0.3;
 
 impl App {
     // -----------------------------------------------------------------------
@@ -1253,10 +1258,12 @@ impl App {
         let Some(l) = loud else { return };
         let target = (TARGET_LUFS - l).clamp(MAX_CUT_DB, MAX_BOOST_DB);
         let new_gain = if self.agc_valid {
-            // 平滑:每次最多 1 dB(約每秒 5 dB)
-            self.agc_gain + (target - self.agc_gain).clamp(-1.0, 1.0)
+            // 不對稱平滑:降低要快(每次 2 dB,約每秒 10 dB),放大要慢(每次 0.3 dB,約每秒 1.5 dB)。
+            // 安靜的前奏量到很低的響度時不會一下子放大太多,等副歌進來再靠限幅器硬壓而破音。
+            self.agc_gain + (target - self.agc_gain).clamp(-AGC_CUT_STEP_DB, AGC_BOOST_STEP_DB)
         } else {
-            target
+            // 第一次量到:需要降低就直接降,需要放大則從 0 dB 慢慢加上去
+            target.min(0.0)
         };
         self.agc_valid = true;
         if (new_gain - self.agc_gain).abs() > 0.05 || std::env::var_os("SP_DEBUG_LOG").is_some() {
