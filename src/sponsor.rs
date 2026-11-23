@@ -1,8 +1,9 @@
-//! 略過片段(SponsorBlock):YouTube 影片的贊助、開頭、結尾、非音樂片段等,資料來自社群維護的
-//! SponsorBlock(sponsor.ajay.app)。
+//! 略過片段:YouTube 與 Bilibili 影片的贊助、開頭、結尾、非音樂片段等,資料來自社群維護的
+//! SponsorBlock(sponsor.ajay.app)與 BilibiliSponsorBlock(bsbsb.top,介面相同)。
 //!
-//! 查詢時只送出影片 ID 的 SHA-256 前 4 碼,伺服器回傳所有前綴相同的影片,
+//! 查詢時只送出影片 ID(YouTube 影片 ID / Bilibili BV 號)的 SHA-256 前 4 碼,伺服器回傳所有前綴相同的影片,
 //! 再在本機挑出這一部:伺服器不知道正在看哪一部影片。
+//! Bilibili 的分 P 影片每一 P 的片段不同(以 cid 區分):有片段時才向 Bilibili 查這一 P 的 cid。
 //! 本機檔案的檔名如果是 yt-dlp 預設的「標題 [影片ID].副檔名」,也會查詢(長度要和資料相符才會略過)。
 
 use serde_json::Value;
@@ -12,39 +13,60 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const API: &str = "https://sponsor.ajay.app/api/skipSegments/";
+const YT_API: &str = "https://sponsor.ajay.app/api/skipSegments/";
+/// BilibiliSponsorBlock 的主伺服器與官方備援(另一個純 HTTP 的 IP 備援不使用)
+const BILI_APIS: &[&str] = &["https://bsbsb.top/api/skipSegments/", "https://bsbsb.cc/api/skipSegments/"];
+const BILI_PAGELIST: &str = "https://api.bilibili.com/x/player/pagelist?bvid=";
 
-/// 片段類別:鍵值(API 用)、名稱、進度條顏色(SponsorBlock 的配色)、預設處理方式
+/// 片段類別:鍵值(API 用)、名稱、進度條顏色(SponsorBlock 的配色)、預設處理方式、YouTube 是否有這個類別
 pub struct Cat {
     pub key: &'static str,
     pub label: &'static str,
     pub color: (u8, u8, u8),
     pub default_mode: &'static str,
+    pub yt: bool,
 }
 
 pub const CATS: &[Cat] = &[
-    Cat { key: "sponsor", label: "贊助", color: (0, 212, 0), default_mode: "auto" },
-    Cat { key: "music_offtopic", label: "非音樂片段", color: (255, 153, 0), default_mode: "auto" },
-    Cat { key: "intro", label: "開頭", color: (0, 255, 255), default_mode: "auto" },
-    Cat { key: "outro", label: "結尾", color: (2, 2, 237), default_mode: "auto" },
-    Cat { key: "selfpromo", label: "自我宣傳", color: (255, 255, 0), default_mode: "button" },
-    Cat { key: "interaction", label: "要求訂閱 / 按讚", color: (204, 0, 255), default_mode: "button" },
-    Cat { key: "preview", label: "預告 / 回顧", color: (0, 143, 214), default_mode: "mark" },
-    Cat { key: "filler", label: "離題閒聊", color: (115, 0, 255), default_mode: "off" },
-    Cat { key: "poi_highlight", label: "精華時間點", color: (255, 22, 132), default_mode: "mark" },
+    Cat { key: "sponsor", label: "贊助", color: (0, 212, 0), default_mode: "auto", yt: true },
+    Cat { key: "music_offtopic", label: "非音樂片段", color: (255, 153, 0), default_mode: "auto", yt: true },
+    Cat { key: "intro", label: "開頭", color: (0, 255, 255), default_mode: "auto", yt: true },
+    Cat { key: "outro", label: "結尾", color: (2, 2, 237), default_mode: "auto", yt: true },
+    Cat { key: "padding", label: "片尾空白(Bilibili)", color: (110, 110, 110), default_mode: "auto", yt: false },
+    Cat { key: "selfpromo", label: "自我宣傳", color: (255, 255, 0), default_mode: "button", yt: true },
+    Cat { key: "interaction", label: "要求訂閱 / 按讚", color: (204, 0, 255), default_mode: "button", yt: true },
+    Cat { key: "preview", label: "預告 / 回顧", color: (0, 143, 214), default_mode: "mark", yt: true },
+    Cat { key: "filler", label: "離題閒聊", color: (115, 0, 255), default_mode: "off", yt: true },
+    Cat { key: "jumpscare", label: "驚嚇畫面(Bilibili)", color: (220, 40, 40), default_mode: "mark", yt: false },
+    Cat { key: "exclusive_access", label: "品牌合作", color: (0, 138, 92), default_mode: "mark", yt: true },
+    Cat { key: "poi_highlight", label: "精華時間點", color: (255, 22, 132), default_mode: "mark", yt: true },
 ];
 
 /// 處理方式:鍵值、名稱
 pub const MODES: &[(&str, &str)] = &[("auto", "自動略過"), ("button", "顯示略過按鈕"), ("mark", "只在進度條標示"), ("off", "關閉")];
 /// 精華時間點只是一個位置,不能略過
-pub const POI_MODES: &[(&str, &str)] = &[("mark", "標示(Shift+G 跳到精華)"), ("off", "關閉")];
+const POI_MODES: &[(&str, &str)] = &[("mark", "標示(Shift+G 跳到精華)"), ("off", "關閉")];
+/// 只標示整部影片的類別
+const FULL_MODES: &[(&str, &str)] = &[("mark", "整部影片是這類時提示"), ("off", "關閉")];
+/// 只能靜音的類別
+const MUTE_MODES: &[(&str, &str)] = &[("auto", "自動靜音"), ("mark", "只在進度條標示"), ("off", "關閉")];
+
+/// 這個類別可以選的處理方式
+pub fn modes(key: &str) -> &'static [(&'static str, &'static str)] {
+    match key {
+        "poi_highlight" => POI_MODES,
+        "exclusive_access" => FULL_MODES,
+        "jumpscare" => MUTE_MODES,
+        _ => MODES,
+    }
+}
 
 pub fn cat(key: &str) -> Option<&'static Cat> {
     CATS.iter().find(|c| c.key == key)
 }
 
 pub fn label(key: &str) -> &'static str {
-    cat(key).map(|c| c.label).unwrap_or("片段")
+    cat(key).map(|c| c.label.split('(').next().unwrap_or(c.label)).unwrap_or("片段")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,38 +102,106 @@ impl Segment {
     }
 }
 
-/// 播放的路徑 → YouTube 影片 ID(網址,或 yt-dlp 下載的「標題 [ID].mkv」)
-pub fn video_id(path: &Path) -> Option<String> {
+/// 要查詢片段的影片
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// YouTube 影片 ID
+    Yt(String),
+    /// Bilibili:BV 號、第幾 P(從 1 開始)
+    Bili { bvid: String, page: u32 },
+    /// Bilibili 短網址(b23.tv/代碼):查詢時才解析出 BV 號
+    BiliShort { code: String, page: u32 },
+}
+
+impl Target {
+    /// 快取的鍵值
+    pub fn key(&self) -> String {
+        match self {
+            Target::Yt(id) => format!("yt:{id}"),
+            Target::Bili { bvid, page } => format!("bili:{bvid}:{page}"),
+            Target::BiliShort { code, page } => format!("b23:{code}:{page}"),
+        }
+    }
+}
+
+/// Bilibili BV 號:BV + 10 個英數字
+pub fn valid_bvid(s: &str) -> bool {
+    s.len() == 12 && s.starts_with("BV") && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// av 號 → BV 號(Bilibili 公開的對應演算法,不必連網;av 號網址的片段資料以 BV 號存放)
+pub fn av_to_bv(aid: u64) -> Option<String> {
+    const XOR: u64 = 23_442_827_791_579;
+    const MAX_AID: u64 = 1 << 51;
+    const TABLE: &[u8] = b"FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+    const POS: [usize; 9] = [8, 7, 0, 5, 1, 3, 2, 4, 6];
+    if aid == 0 || aid >= MAX_AID {
+        return None;
+    }
+    let mut out = [0u8; 9];
+    let mut t = (MAX_AID | aid) ^ XOR;
+    for p in POS {
+        out[p] = TABLE[(t % 58) as usize];
+        t /= 58;
+    }
+    Some(format!("BV1{}", std::str::from_utf8(&out).ok()?))
+}
+
+/// 網址查詢字串裡的 p=N(分 P;沒有或不合法 = 1)
+fn page_of(query: &str) -> u32 {
+    query.split('&').find_map(|kv| kv.strip_prefix("p=")).and_then(|v| v.parse::<u32>().ok()).filter(|p| (1..=10_000).contains(p)).unwrap_or(1)
+}
+
+/// 播放的路徑 → 要查詢的影片(YouTube / Bilibili 網址,或 yt-dlp 下載的「標題 [ID].mkv」)
+pub fn target(path: &Path) -> Option<Target> {
     let s = path.to_str()?;
-    let ok = |id: &str| crate::ytlist::valid_video_id(id).then(|| id.to_string());
+    let yt = |id: &str| crate::ytlist::valid_video_id(id).then(|| Target::Yt(id.to_string()));
     if let Some(rest) = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")) {
         let (host, rest) = rest.split_once('/').unwrap_or((rest, ""));
         let host = host.to_ascii_lowercase();
+        let rest = rest.split('#').next().unwrap_or("");
         let (p, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let p = p.split('#').next().unwrap_or("");
-        if host == "youtu.be" {
-            return ok(p.trim_end_matches('/'));
-        }
-        let yt = ["www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"];
-        if !yt.contains(&host.as_str()) {
-            return None;
-        }
-        if p == "watch" {
-            let query = query.split('#').next().unwrap_or("");
-            return query.split('&').find_map(|kv| kv.strip_prefix("v=")).and_then(ok);
-        }
-        for pre in ["shorts/", "live/", "embed/", "v/"] {
-            if let Some(id) = p.strip_prefix(pre) {
-                return ok(id.trim_end_matches('/'));
+        let p = p.trim_end_matches('/');
+        match host.as_str() {
+            "youtu.be" => return yt(p),
+            "www.youtube.com" | "youtube.com" | "m.youtube.com" | "music.youtube.com" | "www.youtube-nocookie.com" | "youtube-nocookie.com" => {
+                if p == "watch" {
+                    return query.split('&').find_map(|kv| kv.strip_prefix("v=")).and_then(yt);
+                }
+                return ["shorts/", "live/", "embed/", "v/"].iter().find_map(|pre| p.strip_prefix(pre)).and_then(yt);
             }
+            "www.bilibili.com" | "bilibili.com" | "m.bilibili.com" => {
+                let id = p.strip_prefix("video/")?;
+                let page = page_of(query);
+                if valid_bvid(id) {
+                    return Some(Target::Bili { bvid: id.to_string(), page });
+                }
+                let aid = id.strip_prefix("av").or_else(|| id.strip_prefix("AV"))?.parse::<u64>().ok()?;
+                return Some(Target::Bili { bvid: av_to_bv(aid)?, page });
+            }
+            "b23.tv" => {
+                let page = page_of(query);
+                if valid_bvid(p) {
+                    return Some(Target::Bili { bvid: p.to_string(), page });
+                }
+                let ok = (1..=16).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric());
+                return ok.then(|| Target::BiliShort { code: p.to_string(), page });
+            }
+            _ => return None,
         }
-        return None;
     }
-    // 本機檔案:yt-dlp 預設檔名「標題 [影片ID].副檔名」
+    // 本機檔案:yt-dlp 預設檔名「標題 [影片ID].副檔名」;Bilibili 分 P 是 [BV號_p2]
     let stem = path.file_stem()?.to_str()?;
     let inner = stem.strip_suffix(']')?;
-    let open = inner.rfind('[')?;
-    ok(&inner[open + 1..])
+    let id = &inner[inner.rfind('[')? + 1..];
+    let (bv, page) = match id.split_once("_p") {
+        Some((bv, n)) => (bv, n.parse::<u32>().ok().filter(|p| (1..=10_000).contains(p))?),
+        None => (id, 1),
+    };
+    if valid_bvid(bv) {
+        return Some(Target::Bili { bvid: bv.to_string(), page });
+    }
+    yt(id)
 }
 
 /// SponsorBlock 的雜湊前綴查詢:影片 ID 的 SHA-256 前 4 碼(16 進位)
@@ -131,24 +221,24 @@ fn url_encode(s: &str) -> String {
 }
 
 fn query_url(id: &str) -> String {
-    let cats = format!("[{}]", CATS.iter().map(|c| format!("\"{}\"", c.key)).collect::<Vec<_>>().join(","));
+    let cats = format!("[{}]", CATS.iter().filter(|c| c.yt).map(|c| format!("\"{}\"", c.key)).collect::<Vec<_>>().join(","));
     let actions = r#"["skip","mute","full","poi"]"#;
-    format!("{API}{}?categories={}&actionTypes={}", hash_prefix(id), url_encode(&cats), url_encode(actions))
+    format!("{YT_API}{}?categories={}&actionTypes={}", hash_prefix(id), url_encode(&cats), url_encode(actions))
 }
 
-/// API 回應(前綴相同的所有影片)→ 這部影片的片段,依開始時間排序
-pub fn parse(json: &str, id: &str) -> Vec<Segment> {
+/// API 回應(前綴相同的所有影片)→ 這部影片的片段與所屬的 cid(Bilibili 分 P;YouTube 沒有),依開始時間排序
+fn parse_with_cid(json: &str, id: &str) -> Vec<(Option<String>, Segment)> {
     let Ok(v) = serde_json::from_str::<Value>(json) else { return Vec::new() };
     let Some(video) = v.as_array().and_then(|a| a.iter().find(|e| e.get("videoID").and_then(Value::as_str) == Some(id))) else {
         return Vec::new();
     };
-    let mut out: Vec<Segment> = video
+    let mut out: Vec<(Option<String>, Segment)> = video
         .get("segments")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
         .unwrap_or_default()
         .iter()
-        .take(200)
+        .take(500)
         .filter_map(|s| {
             let seg = s.get("segment")?.as_array()?;
             let (start, end) = (seg.first()?.as_f64()?, seg.get(1)?.as_f64()?);
@@ -167,25 +257,103 @@ pub fn parse(json: &str, id: &str) -> Vec<Segment> {
                 Action::Poi => end >= start,
                 Action::Full => true,
             };
-            (valid && len_ok).then_some(Segment { start, end, cat, action, video_dur })
+            let cid = match s.get("cid") {
+                Some(Value::String(c)) if !c.is_empty() => Some(c.clone()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+            (valid && len_ok).then_some((cid, Segment { start, end, cat, action, video_dur }))
         })
         .collect();
-    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
     out
 }
 
-/// 向 SponsorBlock 查詢(背景執行緒用;會等網路)
-pub fn fetch(id: &str) -> Result<Vec<Segment>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
-    let mut r = agent.get(&query_url(id)).call().map_err(|e| e.to_string())?;
-    match r.status().as_u16() {
-        200 => {}
-        // 前綴相同的影片都沒有片段
-        404 => return Ok(Vec::new()),
-        s => return Err(format!("HTTP {s}")),
+/// API 回應 → 這部影片的片段(不分 cid)
+pub fn parse(json: &str, id: &str) -> Vec<Segment> {
+    parse_with_cid(json, id).into_iter().map(|(_, s)| s).collect()
+}
+
+/// 只留這一 P 的片段。沒有 cid 的片段只在影片只有一 P 時採用
+fn pick_page(segs: Vec<(Option<String>, Segment)>, cid: &str, single_page: bool) -> Vec<Segment> {
+    segs.into_iter().filter(|(c, _)| c.as_deref().map(|c| c == cid).unwrap_or(single_page)).map(|(_, s)| s).collect()
+}
+
+fn agent(redirects: bool) -> ureq::Agent {
+    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false);
+    if !redirects {
+        cfg = cfg.max_redirects(0);
     }
-    let body = r.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
-    Ok(parse(&body, id))
+    cfg.build().into()
+}
+
+/// GET:200 → 內容;404 → None(沒有資料);其他 → 錯誤
+fn get_text(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Option<String>, String> {
+    let mut r = agent.get(url).call().map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        200 => r.body_mut().with_config().limit(limit).read_to_string().map(Some).map_err(|e| e.to_string()),
+        404 => Ok(None),
+        s => Err(format!("HTTP {s}")),
+    }
+}
+
+fn fetch_yt(id: &str) -> Result<Vec<Segment>, String> {
+    // 404:前綴相同的影片都沒有片段
+    Ok(get_text(&agent(true), &query_url(id), 4 << 20)?.map(|b| parse(&b, id)).unwrap_or_default())
+}
+
+/// b23.tv 短網址 → BV 號與分 P(只看轉址目標,不下載頁面)
+fn resolve_short(code: &str) -> Result<(String, u32), String> {
+    let r = agent(false).get(&format!("https://b23.tv/{code}")).call().map_err(|e| e.to_string())?;
+    let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("b23.tv 沒有轉址(HTTP {})", r.status().as_u16()))?;
+    match target(Path::new(loc)) {
+        Some(Target::Bili { bvid, page }) => Ok((bvid, page)),
+        _ => Err("b23.tv 轉到的不是 Bilibili 影片".into()),
+    }
+}
+
+/// 這部影片各 P 的 cid(Bilibili 公開 API,不需登入)→ (第 page P 的 cid, 總共幾 P)
+fn page_cid(bvid: &str, page: u32) -> Result<(String, usize), String> {
+    let body = get_text(&agent(true), &format!("{BILI_PAGELIST}{bvid}"), 1 << 20)?.ok_or("Bilibili 找不到這部影片")?;
+    let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let pages = v.get("data").and_then(Value::as_array).ok_or_else(|| format!("Bilibili 回應錯誤({})", v.get("code").and_then(Value::as_i64).unwrap_or(0)))?;
+    let cid = pages
+        .iter()
+        .find(|p| p.get("page").and_then(Value::as_u64) == Some(page as u64))
+        .and_then(|p| p.get("cid").and_then(Value::as_u64))
+        .ok_or_else(|| format!("這部影片沒有第 {page} P"))?;
+    Ok((cid.to_string(), pages.len()))
+}
+
+fn fetch_bili(bvid: &str, page: u32) -> Result<Vec<Segment>, String> {
+    // 主伺服器連不上或出錯時改用備援
+    let mut body = Err(String::new());
+    for api in BILI_APIS {
+        body = get_text(&agent(true), &format!("{api}{}", hash_prefix(bvid)), 4 << 20);
+        if body.is_ok() {
+            break;
+        }
+    }
+    let Some(body) = body? else { return Ok(Vec::new()) };
+    let segs = parse_with_cid(&body, bvid);
+    // 大部分影片沒有片段:有片段時才向 Bilibili 查這一 P 的 cid
+    if segs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (cid, pages) = page_cid(bvid, page)?;
+    Ok(pick_page(segs, &cid, pages == 1))
+}
+
+/// 查詢片段(背景執行緒用;會等網路)
+pub fn fetch(t: &Target) -> Result<Vec<Segment>, String> {
+    match t {
+        Target::Yt(id) => fetch_yt(id),
+        Target::Bili { bvid, page } => fetch_bili(bvid, *page),
+        Target::BiliShort { code, page } => {
+            let (bvid, p) = resolve_short(code)?;
+            fetch_bili(&bvid, if *page > 1 { *page } else { p })
+        }
+    }
 }
 
 /// 播放器裡的略過片段狀態
@@ -194,7 +362,7 @@ pub struct State {
     rx: Receiver<(String, Result<Vec<Segment>, String>)>,
     cache: HashMap<String, Arc<Vec<Segment>>>,
     pending: HashSet<String>,
-    /// 目前這部的影片 ID
+    /// 目前這部的快取鍵值(Target::key)
     pub cur: Option<String>,
     /// 目前這部每個片段是否已處理過(自動略過過一次、或使用者復原過):不再自動略過
     pub done: Vec<bool>,
@@ -212,9 +380,9 @@ impl State {
         Self { tx, rx, cache: HashMap::new(), pending: HashSet::new(), cur: None, done: Vec::new(), undo: None, muted: false, full_shown: false }
     }
 
-    /// 換一部影片(路徑不是 YouTube 影片 = 沒有片段)
-    pub fn set_current(&mut self, id: Option<String>) {
-        self.cur = id;
+    /// 換一部影片(不是 YouTube / Bilibili 影片 = 沒有片段)
+    pub fn set_current(&mut self, t: Option<&Target>) {
+        self.cur = t.map(Target::key);
         self.done.clear();
         self.undo = None;
         self.full_shown = false;
@@ -226,31 +394,32 @@ impl State {
     }
 
     /// 背景查詢(已有結果或正在查就不重複)
-    pub fn request(&mut self, id: &str, wake: Arc<dyn Fn() + Send + Sync>) {
-        if self.cache.contains_key(id) || !self.pending.insert(id.to_string()) {
+    pub fn request(&mut self, t: &Target, wake: Arc<dyn Fn() + Send + Sync>) {
+        let key = t.key();
+        if self.cache.contains_key(&key) || !self.pending.insert(key.clone()) {
             return;
         }
         let tx = self.tx.clone();
-        let id = id.to_string();
+        let t = t.clone();
         let _ = std::thread::Builder::new().name("sponsorblock".into()).spawn(move || {
-            let res = fetch(&id);
-            crate::dbg_t(&format!("sponsorblock {id}: {:?}", res.as_ref().map(Vec::len)));
-            let _ = tx.send((id, res));
+            let res = fetch(&t);
+            crate::dbg_t(&format!("sponsorblock {key}: {:?}", res.as_ref().map(Vec::len)));
+            let _ = tx.send((key, res));
             wake();
         });
     }
 
     /// 取回背景查詢的結果
     pub fn poll(&mut self) {
-        while let Ok((id, res)) = self.rx.try_recv() {
-            self.pending.remove(&id);
+        while let Ok((key, res)) = self.rx.try_recv() {
+            self.pending.remove(&key);
             // 查詢失敗不記住:下次開這部再查
             if let Ok(list) = res {
                 if self.cache.len() >= 200 {
                     let cur = self.cur.clone();
                     self.cache.retain(|k, _| Some(k) == cur.as_ref());
                 }
-                self.cache.insert(id, Arc::new(list));
+                self.cache.insert(key, Arc::new(list));
             }
         }
     }
@@ -275,11 +444,11 @@ impl crate::App {
             self.mpv.set_flag("mute", false);
             self.st.mute = false;
         }
-        let id = if self.settings.sponsor_enabled { video_id(path) } else { None };
-        if let Some(id) = &id {
-            self.sb.request(id, self.wake.clone());
+        let t = if self.settings.sponsor_enabled { target(path) } else { None };
+        if let Some(t) = &t {
+            self.sb.request(t, self.wake.clone());
         }
-        self.sb.set_current(id);
+        self.sb.set_current(t.as_ref());
     }
 
     /// 每秒:預先查詢清單的下一部
@@ -287,8 +456,8 @@ impl crate::App {
         if !self.settings.sponsor_enabled {
             return;
         }
-        if let Some(id) = self.playlist.get(self.idx + 1).and_then(|p| video_id(p)) {
-            self.sb.request(&id, self.wake.clone());
+        if let Some(t) = self.playlist.get(self.idx + 1).and_then(|p| target(p)) {
+            self.sb.request(&t, self.wake.clone());
         }
     }
 
@@ -472,7 +641,72 @@ mod tests {
     use std::path::PathBuf;
 
     fn id(s: &str) -> Option<String> {
-        video_id(&PathBuf::from(s))
+        match target(&PathBuf::from(s)) {
+            Some(Target::Yt(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn bili(s: &str) -> Option<Target> {
+        target(&PathBuf::from(s)).filter(|t| !matches!(t, Target::Yt(_)))
+    }
+
+    fn bv(id: &str, page: u32) -> Option<Target> {
+        Some(Target::Bili { bvid: id.into(), page })
+    }
+
+    #[test]
+    fn extracts_bilibili_targets() {
+        assert_eq!(bili("https://www.bilibili.com/video/BV1GJ411x7h7"), bv("BV1GJ411x7h7", 1));
+        assert_eq!(bili("https://www.bilibili.com/video/BV1kc8gztE2W/?p=3&spm_id_from=x"), bv("BV1kc8gztE2W", 3));
+        assert_eq!(bili("https://m.bilibili.com/video/BV1GJ411x7h7?p=0"), bv("BV1GJ411x7h7", 1));
+        assert_eq!(bili("https://www.bilibili.com/video/av80433022"), bv("BV1GJ411x7h7", 1));
+        assert_eq!(bili("https://b23.tv/BV1GJ411x7h7"), bv("BV1GJ411x7h7", 1));
+        assert_eq!(bili("https://b23.tv/AbC123x"), Some(Target::BiliShort { code: "AbC123x".into(), page: 1 }));
+        assert_eq!(bili(r"D:\Videos\標題 [BV1kc8gztE2W_p2].mp4"), bv("BV1kc8gztE2W", 2));
+        assert_eq!(bili(r"D:\Videos\標題 [BV1GJ411x7h7].mp4"), bv("BV1GJ411x7h7", 1));
+        assert_eq!(bili("https://www.bilibili.com/bangumi/play/ep123"), None);
+        assert_eq!(bili("https://www.bilibili.com/video/BV1GJ4"), None);
+        assert_eq!(bili("https://b23.tv/a/b"), None);
+        assert_eq!(bili("https://evil.example/video/BV1GJ411x7h7"), None);
+    }
+
+    #[test]
+    fn av_to_bv_matches_bilibili() {
+        assert_eq!(av_to_bv(80433022).as_deref(), Some("BV1GJ411x7h7"));
+        assert_eq!(av_to_bv(170001).as_deref(), Some("BV17x411w7KC"));
+        assert_eq!(av_to_bv(0), None);
+    }
+
+    #[test]
+    fn picks_segments_of_this_page() {
+        // 實際資料(BV1kc8gztE2W):每一 P 長度相近,片尾位置不同,只能靠 cid 區分
+        let json = r#"[{"videoID":"BV1kc8gztE2W","segments":[
+            {"cid":"31318804260","category":"outro","actionType":"skip","segment":[1319.542,1409.292],"videoDuration":1796.705},
+            {"cid":"31318870495","category":"outro","actionType":"skip","segment":[1322.083,1411.542],"videoDuration":1798.678},
+            {"cid":31318870495,"category":"padding","actionType":"skip","segment":[1421.542,1798.678],"videoDuration":1798.678},
+            {"category":"jumpscare","actionType":"mute","segment":[10,12],"videoDuration":1798.678}
+        ]}]"#;
+        let all = parse_with_cid(json, "BV1kc8gztE2W");
+        assert_eq!(all.len(), 4);
+        let p2 = pick_page(all.clone(), "31318870495", false);
+        assert_eq!(p2.iter().map(|s| (s.cat, s.start)).collect::<Vec<_>>(), vec![("outro", 1322.083), ("padding", 1421.542)]);
+        let p1 = pick_page(all.clone(), "31318804260", false);
+        assert_eq!(p1.len(), 1);
+        // 沒有 cid 的片段只在只有一 P 時採用
+        assert_eq!(pick_page(all, "31318804260", true).len(), 2);
+    }
+
+    #[test]
+    fn category_modes() {
+        assert!(modes("sponsor").iter().any(|(m, _)| *m == "button"));
+        assert!(!modes("jumpscare").iter().any(|(m, _)| *m == "button"));
+        assert_eq!(modes("exclusive_access")[0].0, "mark");
+        for c in CATS {
+            assert!(modes(c.key).iter().any(|(m, _)| *m == c.default_mode), "{}", c.key);
+        }
+        assert_eq!(label("padding"), "片尾空白");
+        assert!(!query_url("dQw4w9WgXcQ").contains("padding"));
     }
 
     #[test]

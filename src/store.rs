@@ -244,7 +244,7 @@ impl Settings {
             s.bili_cookies_file.clear();
         }
         s.sponsor_modes.retain(|k, v| {
-            let modes = if k == "poi_highlight" { crate::sponsor::POI_MODES } else { crate::sponsor::MODES };
+            let modes = crate::sponsor::modes(k);
             crate::sponsor::cat(k).is_some() && modes.iter().any(|(m, _)| m == v)
         });
         if !["off", "playing", "always"].contains(&s.on_top.as_str()) {

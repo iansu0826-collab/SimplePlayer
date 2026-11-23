@@ -40,7 +40,7 @@ SimplePlayer.exe [影片或資料夾...]
 - **播完後**:停止 / 播放下一個 / 單檔循環。
 - **介面大小**(設定視窗的「視窗」分頁):90%~200%,放大控制列、選單、設定視窗的文字與按鈕(字幕大小另外在「字幕樣式」調整)。
 - **Bilibili**:可直接播放影片網址(yt-dlp)。未登入時 Bilibili 最高只提供 720p,也拿不到 CC / AI 字幕;可在設定視窗的「進階 → Bilibili 登入」選擇讀取 Firefox / Edge / Chrome 的登入狀態或指定 cookies.txt(預設關閉,只用在 Bilibili 網址),登入後可播放 1080p 以上與 CC / AI 字幕;Bilibili 字幕和 YouTube 一樣自動處理:簡體轉成繁體(台灣用語),英 / 日 / 韓文用設定的翻譯方式(本機語言模型或 Google)翻成繁中,雙語模式下排顯示原文,也可以用「翻譯目前字幕」手動翻譯;彈幕會自動下載,由播放器直接畫在影片上(和字幕分開,可以同時顯示字幕 / 雙語字幕與彈幕;簡體自動轉繁體),按 D 或在「音軌 / 字幕」選單開關;「彈幕設定…」視窗可調字體大小(50%~200%)、粗細(一般 / 粗 / 特粗)、速度(捲動 4~14 秒走完)、顯示範圍(只用畫面上方 25%~100%,其餘不被遮擋)與不透明度,調整後立即重新排版。
-- **略過片段(YouTube,SponsorBlock)**:播放 YouTube 影片時,自動略過社群標記的贊助、非音樂片段、開頭、結尾(畫面右上角提示,10 秒內按 G 復原);自我宣傳、要求訂閱 / 按讚播到時在右下角顯示「略過」按鈕(或按 G);片段以顏色標在進度條上,精華時間點按 Shift+G 直接跳過去。每個類別可在設定視窗的「播放 → 略過片段」改成自動略過 / 顯示略過按鈕 / 只標示 / 關閉,或整個關閉。yt-dlp 下載、檔名含 `[影片ID]` 的本機檔案也適用(長度要和資料相符)。
+- **略過片段(YouTube / Bilibili,SponsorBlock)**:播放 YouTube 或 Bilibili 影片時,自動略過社群標記的贊助、非音樂片段、開頭、結尾(畫面右上角提示,10 秒內按 G 復原);自我宣傳、要求訂閱 / 按讚播到時在右下角顯示「略過」按鈕(或按 G);片段以顏色標在進度條上,精華時間點按 Shift+G 直接跳過去。每個類別可在設定視窗的「播放 → 略過片段」改成自動略過 / 顯示略過按鈕 / 只標示 / 關閉,或整個關閉。Bilibili 的資料來自 BilibiliSponsorBlock(另有「片尾空白」「驚嚇畫面(靜音)」「品牌合作」類別),支援 BV / av 號網址、b23.tv 短網址與分 P(`?p=N`,每一 P 的片段分開),資料量比 YouTube 少很多。yt-dlp 下載、檔名含 `[影片ID]` / `[BV號]` 的本機檔案也適用(長度要和資料相符)。
 - **設定視窗**(「設定 → 偏好設定…」或 Ctrl+,):分成「播放」「畫面」「聲音」「視窗」「進階」分頁,內容可以捲動,視窗再小也選得到每一項;「設定」選單只留開啟檔案、截圖等常用動作。
 - **最上層顯示**(設定視窗的「視窗」分頁,或控制列的圖釘按鈕切換):不置頂 / 播放時最上層(暫停或停止後恢復一般)/ 永遠最上層。
 - **控制列自動縮減**:視窗變窄時依序收起跳轉按鈕、音量滑桿、章節、速度、A-B、總長度,最後把「音軌 / 字幕」「畫質」「設定」收進「更多」選單;收起的功能都能從「更多」或快捷鍵使用,不會重疊。
@@ -123,7 +123,7 @@ SimplePlayer.exe [影片或資料夾...]
 | 播放資訊(媒體、編解碼、CPU / 記憶體等,畫在影片上) | Tab |
 | 設定視窗 | Ctrl+, |
 | Bilibili 彈幕顯示 / 隱藏 | D |
-| 略過片段 / 復原自動略過;跳到精華(YouTube) | G;Shift+G |
+| 略過片段 / 復原自動略過;跳到精華(YouTube / Bilibili) | G;Shift+G |
 | 逐格 | `,` `.` |
 | 上一個 / 下一個檔案 | PageUp / PageDown(或 P / N) |
 | 上一章 / 下一章 | Ctrl+PageUp / Ctrl+PageDown |
@@ -170,7 +170,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - **工作目錄**:啟動時切換到執行檔所在資料夾(命令列的相對路徑會先轉成絕對路徑)。沒有附 `deno.exe` 時會讓 yt-dlp 停用 JavaScript 執行環境,不讓它自行搜尋;否則 yt-dlp 會執行目前資料夾裡的 `deno.exe`(實測過)。
 - **影片檔內的外部參照**不跟隨(`access-references=no`),避免播放檔案時被導向其他檔案或網址。只有開啟網址時才對「那一個網址」允許參照(YouTube 的影像 / 聲音分開串流要組成 EDL,HLS / DASH 要開啟片段);mpv 另外禁止來自網路的內容開啟本機檔案。
 - **Bilibili 登入狀態**:預設關閉;開啟後只在 Bilibili 網址把瀏覽器登入狀態或 cookies.txt 交給 yt-dlp,不會用在其他網站、也不另外儲存。讀取失敗(例如新版 Chrome / Edge 的加密)時自動改用未登入播放。
-- **略過片段(SponsorBlock)**:查詢時只送出影片 ID 的 SHA-256 前 4 碼(不送出完整 ID 或任何個人資料),在本機挑出這部影片的片段;回應限制 4MB、10 秒逾時,類別與時間都檢查範圍。片段記錄的影片長度和實際長度相差超過 2 秒就不採用。
+- **略過片段(SponsorBlock / BilibiliSponsorBlock)**:查詢時只送出影片 ID(BV 號)的 SHA-256 前 4 碼(不送出完整 ID 或任何個人資料),Bilibili 主伺服器失敗時改用官方備援(只用 HTTPS);Bilibili 影片有片段時,才向 Bilibili 的公開 API 查這一 P 的 cid(不帶登入狀態),在本機挑出這部影片的片段;回應限制 4MB、10 秒逾時,類別與時間都檢查範圍。片段記錄的影片長度和實際長度相差超過 2 秒就不採用。
 - **YouTube 播放清單匯入**:只接受 YouTube 網域;清單 ID / 影片 ID 必須符合 YouTube 的格式,播放網址由影片 ID 自己組回,不採用 yt-dlp 回傳的網址;限制筆數、標題長度、資料大小(32MB)與時間(90 秒);yt-dlp 以絕對路徑、參數陣列執行,網址前加 `--`,工作目錄是播放器資料夾。
 - **預先解析的結果檔**:存在 `%LOCALAPPDATA%\SimplePlayer\yt-prefetch\`(檔名含播放器的 PID 與驗證過的影片 ID),內容必須是同一部影片才採用。檔案含有綁定本機 IP 的串流網址,用完、切換、正常結束時就刪除;異常結束留下的,下次啟動時清掉。每次啟動的 yt-dlp 放在自己的 Windows Job Object 裡,取消、結束或播放器當掉時連同子行程一起結束,不會留在背景執行。
 - **來自影片檔的文字**(章節、音軌標題)截斷長度;截圖與複製畫面有尺寸上限(約 7000 萬像素)。
@@ -197,4 +197,4 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。
-- 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(介面與輸入)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)。
+- 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(介面與輸入)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock / BilibiliSponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)。

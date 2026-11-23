@@ -175,7 +175,7 @@ impl App {
             self.settings.save();
         }
 
-        section(ui, "略過片段(YouTube,SponsorBlock)");
+        section(ui, "略過片段(YouTube / Bilibili,SponsorBlock)");
         let mut en = self.settings.sponsor_enabled;
         if ui.checkbox(&mut en, "略過贊助、開頭、結尾等片段").changed() {
             self.settings.sponsor_enabled = en;
@@ -194,7 +194,7 @@ impl App {
                         ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
                         ui.label(c.label);
                     });
-                    let modes = if c.key == "poi_highlight" { crate::sponsor::POI_MODES } else { crate::sponsor::MODES };
+                    let modes = crate::sponsor::modes(c.key);
                     let cur = self.sponsor_mode(c.key).to_string();
                     let mut sel = cur.clone();
                     let text = modes.iter().find(|(m, _)| *m == cur).map(|(_, l)| *l).unwrap_or("");
@@ -214,7 +214,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            note(ui, "G:略過目前片段 / 復原剛才的自動略過;Shift+G:跳到精華。片段由 SponsorBlock 社群提交,查詢時只送出影片 ID 雜湊的前 4 碼。也支援 yt-dlp 下載、檔名含 [影片ID] 的本機檔案(長度相符才略過)。");
+            note(ui, "G:略過目前片段 / 復原剛才的自動略過;Shift+G:跳到精華。片段由 SponsorBlock(YouTube)與 BilibiliSponsorBlock 社群提交,查詢時只送出影片 ID 雜湊的前 4 碼;Bilibili 有片段時另外向 Bilibili 查詢分 P 資訊。也支援 yt-dlp 下載、檔名含 [影片ID] 的本機檔案(長度相符才略過)。Bilibili 的資料量比 YouTube 少很多。");
         }
     }
 
