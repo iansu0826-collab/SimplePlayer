@@ -84,6 +84,51 @@ static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// 單一視窗:在視窗建立前收到的訊息,要等 egui 啟動後才能喚醒畫面
 static IPC_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
+/// 這個程式是同時執行的第幾個播放器(0 = 第一個)。
+/// 只有 0 號負責保存播放清單分頁與視窗位置,其他的視窗位置往右下錯開。
+static INSTANCE_SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+pub(crate) fn instance_slot() -> usize {
+    INSTANCE_SLOT.get().copied().unwrap_or(0)
+}
+pub(crate) fn is_primary() -> bool {
+    instance_slot() == 0
+}
+
+/// 取得最小的空號碼。用具名 Mutex(本工作階段內)佔號,程式結束時系統自動釋放。
+/// `want`:重新啟動時沿用舊程式的號碼,等它結束後接手。
+#[cfg(windows)]
+fn acquire_slot(want: Option<usize>) -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let try_slot = |n: usize| -> bool {
+        let name: Vec<u16> = format!("Local\\SimplePlayer-slot-{n}").encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return false;
+            }
+            true // handle 刻意不關閉,整個程式執行期間都佔著這個號碼
+        }
+    };
+    if let Some(n) = want {
+        for _ in 0..50 {
+            if try_slot(n) {
+                return n;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    (0..64).find(|&n| try_slot(n)).unwrap_or(64)
+}
+#[cfg(not(windows))]
+fn acquire_slot(want: Option<usize>) -> usize {
+    want.unwrap_or(0)
+}
+
 /// 除錯計時(SP_DEBUG_LOG 開啟時輸出「距程式啟動幾毫秒」)。
 pub(crate) fn dbg_t(label: &str) {
     if std::env::var_os("SP_DEBUG_LOG").is_some() {
@@ -1129,7 +1174,16 @@ fn main() {
             alloc_stats::COUNT.load(Ordering::Relaxed)
         );
     });
-    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).map(absolute_if_relative).collect();
+    // --new / SP_INDEPENDENT:開一個完全獨立的播放器(不轉交、也不接收其他程式的檔案)
+    let mut independent = std::env::var_os("SP_INDEPENDENT").is_some();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for a in std::env::args_os().skip(1) {
+        if a == "--new" {
+            independent = true;
+        } else {
+            files.push(absolute_if_relative(PathBuf::from(a)));
+        }
+    }
     // 工作目錄改到執行檔所在資料夾。從檔案總管開啟時,工作目錄通常是影片所在的資料夾;
     // yt-dlp 找不到 deno 時會搜尋工作目錄(實測會執行那裡的 deno.exe),
     // 所以不能讓工作目錄停在來路不明的下載資料夾。相對路徑已在上一行轉成絕對路徑。
@@ -1165,7 +1219,11 @@ fn main() {
         (ipc::Channel::Main, None)
     };
     let mut served = false;
+    // 開新視窗模式不再順便接下 Main 通道:每個視窗各自獨立,不會有「主視窗」接走別人的檔案
     for _ in 0..30 {
+        if independent {
+            break;
+        }
         if !no_forward && ipc::try_forward(first, &files) {
             dbg_t("forwarded to running instance");
             return;
@@ -1179,15 +1237,14 @@ fn main() {
             ipc::Serve::Busy => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    // 開新視窗模式下,如果還沒有人負責 Main 通道就順便接下(只試一次,不等待),
-    // 這樣日後切回「取代」模式時,檔案會交給這個視窗
-    if first == ipc::Channel::Burst && ipc::serve(ipc::Channel::Main, tx.clone(), wake.clone(), None) == ipc::Serve::Ok {
-        served = true;
-    }
-    dbg_t(&format!("ipc setup done (mode {}, receiving: {served})", settings.open_mode));
+    dbg_t(&format!("ipc setup done (mode {}, independent: {independent}, receiving: {served})", settings.open_mode));
     let ipc_rx = served.then_some(rx);
 
-    dbg_t("single-instance check done");
+    // 轉交出去的程式在上面就結束了,只有真的要開視窗的才佔號碼
+    let want_slot = std::env::var("SP_SLOT").ok().and_then(|s| s.parse().ok());
+    let slot = acquire_slot(want_slot);
+    let _ = INSTANCE_SLOT.set(slot);
+    dbg_t(&format!("single-instance check done (slot {slot})"));
     let api = match mpv::load_api() {
         Ok(a) => a,
         Err(e) => {
@@ -1201,7 +1258,9 @@ fn main() {
         .with_inner_size([settings.win_w, settings.win_h])
         .with_maximized(settings.win_maximized);
     if let (Some(x), Some(y)) = (settings.win_x, settings.win_y) {
-        viewport = viewport.with_position([x, y]);
+        // 第 2 個以後的視窗往右下錯開,不要整個疊在第一個上面(沒記錄位置時由系統自動錯開)
+        let off = (slot % 10) as f32 * 32.0;
+        viewport = viewport.with_position([x + off, y + off]);
     }
     let opts = eframe::NativeOptions {
         viewport: viewport

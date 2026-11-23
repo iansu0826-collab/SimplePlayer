@@ -30,7 +30,8 @@ pub(crate) fn write_atomic(path: &PathBuf, text: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("tmp");
+    // 暫存檔名含 PID:多個播放器同時寫同一個檔案時不會寫到同一個暫存檔
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if std::fs::write(&tmp, text).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
@@ -128,6 +129,10 @@ pub struct Settings {
     pub win_x: Option<f32>,
     pub win_y: Option<f32>,
     pub win_maximized: bool,
+    /// 上次讀取 / 寫入時磁碟上的內容。存檔時只寫回和它不同的欄位(本視窗改過的),
+    /// 其他欄位保留磁碟上的值,多個播放器同時開著時才不會互相覆蓋設定。None = 全部寫回
+    #[serde(skip)]
+    base: Option<serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -179,6 +184,7 @@ impl Default for Settings {
             win_x: None,
             win_y: None,
             win_maximized: false,
+            base: None,
         }
     }
 }
@@ -194,6 +200,8 @@ impl Settings {
         // 舊版只有 single_instance:關閉的人移轉成「開新視窗播放」
         let raw = text.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
         let has = |k: &str| raw.as_ref().map(|v| v.get(k).is_some()).unwrap_or(false);
+        // 以磁碟上原本的內容為基準:移轉或修正過的欄位和它不同,下次存檔時會寫回
+        s.base = raw.clone().filter(|v| v.is_object());
         if !has("open_mode") {
             s.open_mode = if s.single_instance { "replace" } else { "new_window" }.into();
         }
@@ -297,19 +305,80 @@ impl Settings {
         s
     }
 
-    pub fn save(&self) {
-        if let Ok(t) = serde_json::to_string_pretty(self) {
-            write_atomic(&Self::path(), &t);
-        }
+    /// 合併寫入:重新讀取磁碟上最新的設定,只套用本視窗改過的欄位。
+    /// 不是第一個視窗的,不寫入視窗位置與大小(由第一個視窗負責記住)。
+    pub fn save(&mut self) {
+        let Ok(serde_json::Value::Object(cur)) = serde_json::to_value(&*self) else { return };
+        let path = Self::path();
+        let primary = crate::is_primary();
+        with_file_lock("settings", || {
+            let mut disk = read_limited(&path)
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| match v {
+                    serde_json::Value::Object(m) => Some(m),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            for (k, v) in &cur {
+                if !primary && k.starts_with("win_") && disk.contains_key(k) {
+                    continue;
+                }
+                let changed = self.base.as_ref().map(|b| b.get(k) != Some(v)).unwrap_or(true);
+                if changed || !disk.contains_key(k) {
+                    disk.insert(k.clone(), v.clone());
+                }
+            }
+            if let Ok(t) = serde_json::to_string_pretty(&disk) {
+                write_atomic(&path, &t);
+            }
+        });
+        // 本視窗目前的值都已經處理過:之後只有再改過的欄位才會寫回
+        self.base = Some(serde_json::Value::Object(cur));
     }
 }
 
+/// 跨程式的檔案鎖(多個播放器同時「讀取 → 合併 → 寫回」同一個檔案時避免互相蓋掉)。
+/// 拿不到鎖(逾時 3 秒)時照樣執行,寧可偶爾蓋掉也不要卡住畫面。
+#[cfg(windows)]
+pub(crate) fn with_file_lock<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+    let wname: Vec<u16> = format!("Local\\SimplePlayer-file-{name}").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, wname.as_ptr());
+        if h.is_null() {
+            return f();
+        }
+        let w = WaitForSingleObject(h, 3000);
+        let owned = w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
+        let r = f();
+        if owned {
+            ReleaseMutex(h);
+        }
+        CloseHandle(h);
+        r
+    }
+}
+#[cfg(not(windows))]
+pub(crate) fn with_file_lock<R>(_name: &str, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 const RESUME_MAX: usize = 100;
+
+/// 續播記錄的變更(存檔時套用到磁碟上最新的記錄,其他播放器寫入的記錄不會被蓋掉)
+enum ResumeOp {
+    Set(String, f64),
+    Remove(String),
+    Clear,
+}
 
 #[derive(Default)]
 pub struct ResumeDb {
     /// 最近使用的在最後
     items: Vec<(String, f64)>,
+    /// 上次存檔之後的變更
+    ops: Vec<ResumeOp>,
 }
 
 impl ResumeDb {
@@ -317,7 +386,7 @@ impl ResumeDb {
         data_dir().join("resume.json")
     }
 
-    pub fn load() -> Self {
+    fn read_items() -> Vec<(String, f64)> {
         let raw: Vec<(String, f64)> = read_limited(&Self::path())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
@@ -328,34 +397,63 @@ impl ResumeDb {
         if items.len() > RESUME_MAX {
             items.drain(..items.len() - RESUME_MAX);
         }
-        Self { items }
+        items
+    }
+
+    pub fn load() -> Self {
+        Self { items: Self::read_items(), ops: Vec::new() }
+    }
+
+    fn apply(items: &mut Vec<(String, f64)>, op: &ResumeOp) {
+        match op {
+            ResumeOp::Set(path, secs) => {
+                items.retain(|(p, _)| p != path);
+                items.push((path.clone(), *secs));
+                if items.len() > RESUME_MAX {
+                    items.remove(0);
+                }
+            }
+            ResumeOp::Remove(path) => items.retain(|(p, _)| p != path),
+            ResumeOp::Clear => items.clear(),
+        }
     }
 
     pub fn get(&self, path: &str) -> Option<f64> {
         self.items.iter().find(|(p, _)| p == path).map(|(_, s)| *s)
     }
 
+    fn push(&mut self, op: ResumeOp) {
+        Self::apply(&mut self.items, &op);
+        self.ops.push(op);
+    }
+
     pub fn set(&mut self, path: &str, secs: f64) {
-        self.items.retain(|(p, _)| p != path);
-        self.items.push((path.to_string(), secs));
-        if self.items.len() > RESUME_MAX {
-            self.items.remove(0);
-        }
+        self.push(ResumeOp::Set(path.to_string(), secs));
     }
 
     pub fn remove(&mut self, path: &str) {
-        self.items.retain(|(p, _)| p != path);
+        self.push(ResumeOp::Remove(path.to_string()));
     }
 
     pub fn clear(&mut self) {
-        self.items.clear();
+        self.push(ResumeOp::Clear);
         self.save();
     }
 
-    pub fn save(&self) {
-        if let Ok(t) = serde_json::to_string(&self.items) {
-            write_atomic(&Self::path(), &t);
-        }
+    /// 合併寫入:讀取磁碟上最新的記錄(可能有其他播放器寫入的),套用本視窗的變更後寫回
+    pub fn save(&mut self) {
+        let ops = std::mem::take(&mut self.ops);
+        let merged = with_file_lock("resume", || {
+            let mut items = Self::read_items();
+            for op in &ops {
+                Self::apply(&mut items, op);
+            }
+            if let Ok(t) = serde_json::to_string(&items) {
+                write_atomic(&Self::path(), &t);
+            }
+            items
+        });
+        self.items = merged;
     }
 }
 

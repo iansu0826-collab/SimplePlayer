@@ -502,7 +502,9 @@ impl App {
                     }
                     let vt = self.view_tab;
                     let mut saved = self.tabs.get(vt).map(|t| t.saved).unwrap_or(false);
-                    if ui.checkbox(&mut saved, "保存").on_hover_text("保存這個播放清單,下次開啟播放器時還原").changed() {
+                    let primary = crate::is_primary();
+                    let hint = if primary { "保存這個播放清單,下次開啟播放器時還原" } else { "只有第一個播放器視窗可以保存播放清單" };
+                    if ui.add_enabled(primary, egui::Checkbox::new(&mut saved, "保存")).on_hover_text(hint).on_disabled_hover_text(hint).changed() {
                         tab_act = Some(TabAction::Save(vt, saved));
                     }
                 });

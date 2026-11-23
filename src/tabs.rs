@@ -154,7 +154,8 @@ fn to_file(tabs: &[&Tab], active: usize) -> FileData {
 impl App {
     /// 啟動時:還原保存的分頁;沒有就建一個空的
     pub(crate) fn init_tabs(&mut self) {
-        let (tabs, active) = load();
+        // 保存的分頁只屬於第一個視窗;其他獨立視窗從空清單開始,避免多個視窗互相覆蓋 playlists.json
+        let (tabs, active) = if crate::is_primary() { load() } else { (Vec::new(), 0) };
         if tabs.is_empty() {
             self.tabs = vec![Tab::new("播放清單 1".into())];
             self.play_tab = 0;
@@ -185,6 +186,10 @@ impl App {
     /// 寫入 playlists.json(只寫勾了保存的分頁)
     pub(crate) fn save_tabs(&mut self) {
         self.sync_play_tab();
+        if !crate::is_primary() {
+            self.tabs_dirty = None;
+            return;
+        }
         let saved: Vec<&Tab> = self.tabs.iter().filter(|t| t.saved).collect();
         // active:播放中的分頁在保存的分頁裡是第幾個(不是保存的就 0)
         let active = self.tabs.iter().take(self.play_tab + 1).filter(|t| t.saved).count().saturating_sub(1);
@@ -320,6 +325,10 @@ impl App {
     }
 
     pub(crate) fn set_tab_saved(&mut self, i: usize, saved: bool) {
+        if !crate::is_primary() {
+            self.osd("只有第一個播放器視窗可以保存播放清單");
+            return;
+        }
         if let Some(t) = self.tabs.get_mut(i) {
             t.saved = saved;
         }

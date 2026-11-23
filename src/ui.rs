@@ -1209,6 +1209,9 @@ impl App {
         if key(ctx, ct, Key::O) {
             self.open_dialog();
         }
+        if key(ctx, ct, Key::N) {
+            self.spawn_new_window();
+        }
         if key(ctx, n, Key::F1) {
             self.show_help = !self.show_help;
         }
@@ -1564,6 +1567,10 @@ impl App {
                     ui.close();
                     self.show_url = true;
                 }
+                if ui.button("開新播放器視窗 (Ctrl+N)").on_hover_text("另開一個獨立的播放器,可以同時播放不同的影片").clicked() {
+                    ui.close();
+                    self.spawn_new_window();
+                }
                 if ui.button("匯入 YouTube 播放清單…").on_hover_text("貼上播放清單網址(含 list=)。從清單中某部影片開的網址,會從那部開始播放").clicked() {
                     ui.close();
                     self.show_url = true;
@@ -1850,6 +1857,7 @@ const HELP: &[(&str, &str)] = &[
     ("雙指滑動 / 左鍵拖曳", "平移(縮放後)"),
     ("Z / Ctrl+0 / 滑鼠中鍵", "重置縮放"),
     ("Ctrl + O / Ctrl + U", "開啟檔案 / 開啟網址"),
+    ("Ctrl + N", "開新播放器視窗(獨立播放)"),
     ("Ctrl + V", "貼上網址或檔案路徑直接開啟"),
     ("Ctrl + C", "複製畫面到剪貼簿"),
     ("A", "A-B 循環(設 A → 設 B → 取消)"),
@@ -2064,6 +2072,16 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// 另開一個完全獨立的播放器視窗(不接收也不轉交其他程式開啟的檔案)
+    pub(crate) fn spawn_new_window(&mut self) {
+        // 先存設定,新視窗才會用到目前的設定
+        self.settings.save();
+        let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--new").spawn());
+        if let Err(e) = res {
+            self.osd(format!("無法開新視窗: {e}"));
+        }
+    }
+
     /// 重新啟動程式(切換繪圖後端用),會從目前位置繼續播放。
     pub(crate) fn restart_app(&mut self, ctx: &egui::Context) {
         // 先寫入續播位置與設定,新程式啟動時才讀得到
@@ -2084,6 +2102,11 @@ impl App {
             cmd.arg(p);
         }
         cmd.env("SP_NO_FORWARD", "1");
+        // 沿用同一個號碼(等舊程式結束後接手);原本就是獨立視窗的,重新啟動後也維持獨立
+        cmd.env("SP_SLOT", crate::instance_slot().to_string());
+        if self.ipc_rx.is_none() {
+            cmd.env("SP_INDEPENDENT", "1");
+        }
         match cmd.spawn() {
             Ok(_) => {
                 // 關閉時不要再寫入續播記錄(避免蓋掉剛存的位置)
