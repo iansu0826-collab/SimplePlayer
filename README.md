@@ -190,7 +190,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_DEBUG_LOG=1` 輸出縮放與章節的偵錯訊息,以及啟動各階段的計時(載入 libmpv、建立視窗、mpv 初始化、第一個影片畫面等)與播放中每 5 秒的畫面統計。release 版沒有主控台,要把 stderr 導向檔案才看得到。
 - `SP_DEBUG_QUIT_SECS=N`:第一個影片畫面出現 N 秒後自動關閉(沒開檔案時從啟動起算),搭配 `SP_DEBUG_LOG` 做重複量測。
 - `SP_DEBUG_SORT=modified,reverse,name,...`:清單建好後依序執行排序並印出結果(name / created / modified / random / reverse),測試排序用。
-- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD`(以 data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
+- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。

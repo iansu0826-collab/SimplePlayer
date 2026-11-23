@@ -1853,6 +1853,12 @@ impl eframe::App for App {
             }
         }
         self.af_debug_tick();
+        // SP_DEBUG_SUBTEXT:每秒印出畫面上的字幕(主 / 雙語原文),測試跳轉後字幕有沒有顯示
+        if std::env::var_os("SP_DEBUG_SUBTEXT").is_some() && self.st.loaded && self.ip_debug_last.elapsed() >= Duration::from_secs(1) {
+            self.ip_debug_last = Instant::now();
+            let g = |k: &str| self.mpv.get_string(k).unwrap_or_default().replace('\n', " ");
+            eprintln!("subtext pos={:.1} sid={} sec={} main={:?} second={:?}", self.st.pos, self.sid, self.secondary_sid, g("sub-text"), g("secondary-sub-text"));
+        }
         self.ip_debug_tick();
         self.check_refresh(frame);
         self.hwnd = display::hwnd_of(frame);
@@ -2119,7 +2125,11 @@ impl App {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !DONE.swap(true, Ordering::Relaxed) {
                 if let Ok(text) = std::fs::read_to_string(&f) {
-                    self.mpv.command_async(&["sub-add", &format!("data://text/plain,{text}"), "auto", "English", "en-US"]);
+                    // 和 mpv 的 ytdl hook 加 Bilibili 字幕的方式一樣:data:// 外面再包一層 edl://
+                    let inner = format!("data://text/plain,{text}");
+                    let url = format!("edl://!no_clip;!delay_open,media_type=sub,codec=subrip;%{}%{inner}", inner.len());
+                    let lang = std::env::var("SP_DEBUG_SUBADD_LANG").unwrap_or_else(|_| "en-US".into());
+                    self.mpv.command_async(&["sub-add", &url, "auto", &lang, &lang]);
                     dbg_t("debug: added data:// subtitle");
                 }
             }
@@ -2163,7 +2173,14 @@ impl App {
                     DONE.store(i + 1, Ordering::Relaxed);
                     dbg_t(&format!("debug nav: {act} (idx {})", self.idx));
                     // 「上一部」在播放超過 3 秒時會先回到開頭:測試時直接切到上一部
-                    if *act == "next" { self.next_file() } else { self.play_index(self.idx.saturating_sub(1)) }
+                    // seek:N = 跳到第 N 秒(測試跳轉後的字幕)
+                    if let Some(sec) = act.strip_prefix("seek:").and_then(|v| v.parse::<f64>().ok()) {
+                        self.seek_abs(sec, true);
+                    } else if *act == "next" {
+                        self.next_file()
+                    } else {
+                        self.play_index(self.idx.saturating_sub(1))
+                    }
                 }
             }
             ctx.request_repaint_after(Duration::from_millis(200));

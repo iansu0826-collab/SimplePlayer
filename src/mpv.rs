@@ -160,14 +160,18 @@ impl Value {
 const NODE_MAX_ITEMS: c_int = 4096;
 const NODE_MAX_DEPTH: u32 = 4;
 const NODE_MAX_STR: usize = 4096;
+const NODE_MAX_SUB_STR: usize = 8 * 1024 * 1024;
 
 unsafe fn c_string(p: *const c_char) -> String {
     if p.is_null() {
         return String::new();
     }
     let s = CStr::from_ptr(p).to_string_lossy();
-    if s.len() > NODE_MAX_STR {
-        let mut end = NODE_MAX_STR;
+    // 例外:字幕內容直接放在網址裡的字幕軌(Bilibili 的 CC / AI 字幕:edl://…;%長度%data://text/plain,<整份 SRT>)。
+    // 截斷會只剩前幾分鐘的字幕(影片後段的轉換 / 翻譯字幕就沒有內容);上限 8 MB
+    let max = if (s.starts_with("edl://") || s.starts_with("data:")) && s.contains("data:") { NODE_MAX_SUB_STR } else { NODE_MAX_STR };
+    if s.len() > max {
+        let mut end = max;
         while !s.is_char_boundary(end) {
             end -= 1;
         }

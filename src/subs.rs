@@ -565,9 +565,21 @@ pub fn write_srt(cues: &[Cue]) -> String {
 }
 
 /// 字幕內容直接放在網址裡的字幕軌(Bilibili:yt-dlp 把 CC / AI 字幕轉成 SRT 文字交給 mpv,
-/// ytdl hook 以 `data://text/plain,<SRT>` 加入)。回傳其中的字幕文字
+/// ytdl hook 以 `data://text/plain,<SRT>` 加入,外面再包一層
+/// `edl://!no_clip;!delay_open,media_type=sub,codec=subrip;%長度%data://text/plain,<SRT>`)。回傳其中的字幕文字
 pub fn inline_sub_text(external: &str) -> Option<&str> {
-    let body = external.strip_prefix("data://text/plain,").or_else(|| external.strip_prefix("data:text/plain,"))?;
+    let body = if let Some(rest) = external.strip_prefix("edl://") {
+        // EDL:最後一段是 %長度%<內容>;依長度取出(SRT 裡的 ; 或 % 不會被誤切)
+        let i = rest.find("%data://text/plain,").or_else(|| rest.find("%data:text/plain,"))?;
+        let (head, tail) = rest.split_at(i);
+        let len_start = head.rfind(';').map(|j| j + 1)?;
+        let len: usize = head[len_start..].strip_prefix('%')?.parse().ok()?;
+        let tail = &tail[1..];
+        let inner = tail.get(..len).unwrap_or(tail);
+        return inline_sub_text(inner);
+    } else {
+        external.strip_prefix("data://text/plain,").or_else(|| external.strip_prefix("data:text/plain,"))?
+    };
     (body.contains("-->") && body.len() <= MAX_SUB_FILE as usize).then_some(body)
 }
 
@@ -602,8 +614,15 @@ fn sub_rank(t: &features::Track, generated: bool) -> Option<u8> {
 
 /// 簡體字幕檔 → 繁體(台灣用語)。不是簡體就回傳 Ok(None)。
 pub fn convert_file_s2twp(src: &Path) -> Result<Option<PathBuf>, String> {
+    convert_file_s2twp_hint(src, false)
+}
+
+/// 同上;`simplified_hint` = 字幕軌本身標示為簡體(例如 Bilibili 的 zh-CN、ai-zh),
+/// 內容判斷不出簡繁(太短、簡繁同形的字多)時也照樣轉換
+pub fn convert_file_s2twp_hint(src: &Path, simplified_hint: bool) -> Result<Option<PathBuf>, String> {
     let text = read_sub_text(src).ok_or("無法讀取字幕檔")?;
-    let lang = detect_lang(&text);
+    let detected = detect_lang(&text);
+    let lang = if simplified_hint && matches!(detected, "zh-Hant" | "") && text.chars().any(is_han) { "zh-Hans" } else { detected };
     if crate::dbg_on() {
         let sample: String = text.chars().filter(|c| !c.is_ascii()).take(16).collect();
         dbg_t(&format!("subtitle {:?}: detected {lang:?}, sample {sample:?}", src.file_name()));
@@ -639,7 +658,7 @@ pub fn zh_rank(lang: &str, title: &str) -> Option<u8> {
     let simp_title = t.contains('简') || t.contains('簡') || t.contains("simplified") || t.contains("chs");
     match l.as_str() {
         "zh-hant" | "zh-tw" | "zh-hk" | "zht" | "cht" => Some(0),
-        "zh-hans" | "zh-cn" | "zh-sg" | "chs" | "zhs" => Some(3),
+        "zh-hans" | "zh-cn" | "zh-sg" | "chs" | "zhs" | "ai-zh" => Some(3),
         "zh" | "chi" | "zho" | "chinese" => Some(if trad_title { 0 } else if simp_title { 3 } else { 2 }),
         "" if trad_title => Some(1),
         _ => None,
@@ -810,11 +829,15 @@ impl App {
                 let track = PathBuf::from(&t.external_filename);
                 let Some(text) = read_sub_text(&file) else { return };
                 let lang = detect_lang(&text);
+                // 字幕軌標示的語言:Bilibili 的簡體中文是 zh-CN / zh-Hans / ai-zh(AI 字幕)
+                let tag = t.lang.to_ascii_lowercase();
+                let simp_tag = matches!(tag.as_str(), "zh-cn" | "zh-hans" | "zh-sg" | "ai-zh" | "zh");
                 dbg_t(&format!("inline subtitle {} ({} bytes): detected {lang}", t.lang, text.len()));
-                if lang == "zh-Hans" {
+                if lang == "zh-Hans" || (simp_tag && matches!(lang, "zh-Hant" | "")) {
                     if s2twp_on {
-                        if let Ok(Some(out)) = convert_file_s2twp(&file) {
-                            let _ = tx.send(SubJobDone { video, src: track, src_file: Some(file), out: Some(out), title: "繁體中文(自動轉換)".into(), ..Default::default() });
+                        if let Ok(Some(out)) = convert_file_s2twp_hint(&file, simp_tag) {
+                            // 簡轉繁不需要另外顯示原文(同樣是中文):不加「原文(整理)」字幕軌
+                            let _ = tx.send(SubJobDone { video, src: track, out: Some(out), title: "繁體中文(自動轉換)".into(), ..Default::default() });
                             wake();
                         }
                     }
@@ -1053,6 +1076,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilibili_inline_subs_in_edl() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\n这是;字幕 50%\n\n";
+        let inner = format!("data://text/plain,{srt}");
+        let edl = format!("edl://!no_clip;!delay_open,media_type=sub,codec=subrip;%{}%{inner}", inner.len());
+        assert_eq!(inline_sub_text(&edl), Some(srt));
+        assert_eq!(inline_sub_text(&inner), Some(srt));
+        assert_eq!(inline_sub_text("edl://!no_clip;%10%https://x"), None);
+        assert_eq!(zh_rank("ai-zh", "srt"), Some(3));
+    }
 
     #[test]
     fn youtube_subtitle_urls() {
