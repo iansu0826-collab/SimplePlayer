@@ -570,7 +570,7 @@ pub fn write_srt(cues: &[Cue]) -> String {
 pub fn inline_sub_text(external: &str) -> Option<&str> {
     let body = if let Some(rest) = external.strip_prefix("edl://") {
         // EDL:最後一段是 %長度%<內容>;依長度取出(SRT 裡的 ; 或 % 不會被誤切)
-        let i = rest.find("%data://text/plain,").or_else(|| rest.find("%data:text/plain,"))?;
+        let i = rest.find("%data://text/plain,").or_else(|| rest.find("%data:text/plain,")).or_else(|| rest.find("%memory://"))?;
         let (head, tail) = rest.split_at(i);
         let len_start = head.rfind(';').map(|j| j + 1)?;
         let len: usize = head[len_start..].strip_prefix('%')?.parse().ok()?;
@@ -578,7 +578,8 @@ pub fn inline_sub_text(external: &str) -> Option<&str> {
         let inner = tail.get(..len).unwrap_or(tail);
         return inline_sub_text(inner);
     } else {
-        external.strip_prefix("data://text/plain,").or_else(|| external.strip_prefix("data:text/plain,"))?
+        // mpv 0.38 以前的 ytdl_hook 用 memory://<SRT>
+        external.strip_prefix("data://text/plain,").or_else(|| external.strip_prefix("data:text/plain,")).or_else(|| external.strip_prefix("memory://"))?
     };
     (body.contains("-->") && body.len() <= MAX_SUB_FILE as usize).then_some(body)
 }
@@ -826,7 +827,8 @@ impl App {
                 if lang == "zh-Hans" {
                     if s2twp_on {
                         if let Ok(Some(out)) = convert_file_s2twp(&file) {
-                            let _ = tx.send(SubJobDone { video, src: track, src_file: Some(file), out: Some(out), title: "繁體中文(自動轉換)".into(), ..Default::default() });
+                            // 不加「原文(整理)」軌:簡轉繁的來源是簡體中文,不能當雙語的原文
+                            let _ = tx.send(SubJobDone { video, src: track, out: Some(out), title: "繁體中文(自動轉換)".into(), ..Default::default() });
                             wake();
                         }
                     }
@@ -1023,7 +1025,7 @@ impl App {
             // YouTube 原文:第一次拿到整理過的版本時加入(取代滾動式的語音辨識字幕顯示)
             if let Some(f) = d.src_file.clone() {
                 if self.sub_seen.insert(f.clone()) {
-                    let lang = self.tracks.iter().find(|t| t.kind == "sub" && Path::new(&t.external_filename) == d.src).map(|t| t.lang.trim_end_matches("-orig").to_string()).unwrap_or_default();
+                    let lang = self.tracks.iter().find(|t| t.kind == "sub" && Path::new(&t.external_filename) == d.src).map(|t| t.lang.trim_end_matches("-orig").trim_start_matches("ai-").to_string()).unwrap_or_default();
                     let title = format!("{}原文(整理)", localtr_lang(lang.split('-').next().unwrap_or("")));
                     let flag = if (src_selected || none_selected) && d.out.is_none() { "select" } else { "auto" };
                     self.sub_titles.insert(f.clone(), title.clone());
@@ -1074,6 +1076,8 @@ mod tests {
         assert_eq!(inline_sub_text(&edl), Some(srt));
         assert_eq!(inline_sub_text(&inner), Some(srt));
         assert_eq!(inline_sub_text("edl://!no_clip;%10%https://x"), None);
+        let old = format!("memory://{srt}");
+        assert_eq!(inline_sub_text(&format!("edl://!no_clip;!delay_open,media_type=sub;%{}%{old}", old.len())), Some(srt));
         assert_eq!(zh_rank("ai-zh", "srt"), Some(3));
     }
 

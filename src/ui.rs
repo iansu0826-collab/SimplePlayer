@@ -430,6 +430,9 @@ impl App {
     /// yt-dlp 就直接讀結果檔,不必再連網解析。
     pub(crate) fn loadfile(&mut self, path: &Path) -> Result<(), String> {
         let ps = path.to_string_lossy().into_owned();
+        // 重新載入(換片、串流重連、換畫質)後 mpv 的字幕軌全部重建:
+        // 轉換 / 翻譯好的字幕要重新加入(結果有快取,不會重做)。彈幕另外保存,不用重新下載
+        self.sub_seen.retain(|p| p.to_string_lossy().starts_with("danmaku:"));
         self.yt_prefetch_used = None;
         // replace 會清掉 mpv 清單裡排好的下一部
         self.mpv_next = None;

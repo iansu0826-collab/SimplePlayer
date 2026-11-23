@@ -366,7 +366,7 @@ impl App {
                 kind: clip_text(s("type"), 16),
                 // 路徑上限:超長的不處理(只用來找外部字幕檔)
                 // 內容直接放在網址裡的字幕(Bilibili 的 CC / AI 字幕:edl://...;%長度%data://text/plain,<SRT>)整段保留,翻譯時要用
-                external_filename: if ext_file.len() <= 4096 || (ext_file.len() <= 8 * 1024 * 1024 && (ext_file.starts_with("data:") || (ext_file.starts_with("edl://") && ext_file.contains("%data:")))) { ext_file.to_string() } else { String::new() },
+                external_filename: if ext_file.len() <= 4096 || (ext_file.len() <= 8 * 1024 * 1024 && (ext_file.starts_with("data:") || (ext_file.starts_with("edl://") && (ext_file.contains("%data:") || ext_file.contains("%memory://"))))) { ext_file.to_string() } else { String::new() },
                 selected: b("selected"),
                 yt: YtSub::classify(ext_file),
             };
