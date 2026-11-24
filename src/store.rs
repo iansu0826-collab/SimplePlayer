@@ -116,6 +116,12 @@ pub struct Settings {
     /// bili_cookies = "file" 時的 cookies.txt 路徑
     #[serde(default)]
     pub bili_cookies_file: String,
+    /// YouTube 登入狀態給 yt-dlp(YouTube 要求「確認你不是機器人」時用),值同 bili_cookies
+    #[serde(default = "default_off")]
+    pub yt_cookies: String,
+    /// yt_cookies = "file" 時的 cookies.txt 路徑
+    #[serde(default)]
+    pub yt_cookies_file: String,
     /// 略過片段(SponsorBlock,YouTube):開關、每個類別的處理方式("auto" | "button" | "mark" | "off";沒寫 = 預設)
     #[serde(default = "default_true")]
     pub sponsor_enabled: bool,
@@ -169,6 +175,8 @@ impl Default for Settings {
             on_top: "off".into(),
             bili_cookies: "off".into(),
             bili_cookies_file: String::new(),
+            yt_cookies: "off".into(),
+            yt_cookies_file: String::new(),
             ui_scale: 1.0,
             danmaku_show: true,
             danmaku_opacity: 0.85,
@@ -245,11 +253,13 @@ impl Settings {
         if !s.ui_scale.is_finite() || !(0.75..=2.0).contains(&s.ui_scale) {
             s.ui_scale = 1.0;
         }
-        if !["off", "firefox", "chrome", "edge", "file"].contains(&s.bili_cookies.as_str()) {
-            s.bili_cookies = "off".into();
-        }
-        if s.bili_cookies_file.len() > 1024 || s.bili_cookies_file.contains(char::is_control) {
-            s.bili_cookies_file.clear();
+        for (mode, file) in [(&mut s.bili_cookies, &mut s.bili_cookies_file), (&mut s.yt_cookies, &mut s.yt_cookies_file)] {
+            if !["off", "firefox", "chrome", "edge", "file"].contains(&mode.as_str()) {
+                *mode = "off".into();
+            }
+            if file.len() > 1024 || file.contains(char::is_control) {
+                file.clear();
+            }
         }
         s.sponsor_modes.retain(|k, v| {
             let modes = crate::sponsor::modes(k);

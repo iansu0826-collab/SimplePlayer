@@ -67,7 +67,7 @@ SimplePlayer.exe [影片或資料夾...]
 - **字幕樣式**(「音軌 / 字幕 → 字幕樣式…」,即時套用):字型(列出系統安裝的字型)、大小、字距、粗體、文字顏色、外框粗細與顏色、底框(每行 / 整段)與底框顏色(含透明度)、陰影距離與顏色、與畫面底部的距離,以及是否也套用到 ASS 特效字幕。
 - **A-B 循環**:按 A 設定 A 點、再按一次設定 B 點,之後在兩點之間反覆播放;第三次按 A 取消。進度條上會標出循環區段。
 - **複製畫面到剪貼簿**:Ctrl+C,以影片原始解析度複製(不含字幕與 OSD),可直接貼到小畫家、Word、聊天軟體。
-- **網址串流**:Ctrl+U 輸入網址,或直接 Ctrl+V 貼上網址。支援直接的影片連結,以及 YouTube 等 yt-dlp 支援的網站(需要 `yt-dlp` 資料夾與 `deno.exe`)。YouTube 的章節、標題會一起帶入。網路串流也有進度條縮圖預覽。YouTube 改版導致無法播放時,用「設定 → 更新 yt-dlp」。
+- **網址串流**:Ctrl+U 輸入網址,或直接 Ctrl+V 貼上網址。支援直接的影片連結,以及 YouTube 等 yt-dlp 支援的網站(需要 `yt-dlp` 資料夾與 `deno.exe`)。YouTube 的章節、標題會一起帶入。網路串流也有進度條縮圖預覽。YouTube 改版導致無法播放時,用「設定 → 更新 yt-dlp」。YouTube 顯示「Sign in to confirm you're not a bot」(IP 被 YouTube 當成機器人,常伴隨 HTTP 429)時,可在設定視窗的「進階 → YouTube 登入」選擇讀取 Firefox / Edge / Chrome 的登入狀態或指定 cookies.txt(預設關閉,只用在 YouTube 網址:一般播放、預先解析與播放清單匯入);讀取失敗時自動改用未登入。yt-dlp 官方提醒帳號有可能被 YouTube 標記,建議用不重要的帳號。
 - **YouTube 播放清單**:貼上或開啟含 `list=` 的網址(或「設定 → 匯入 YouTube 播放清單…」)會匯入整份清單,清單視窗顯示影片標題、可以搜尋。
   - 長清單先讀第一頁(約 100 部,幾秒)就開始播,其餘在背景讀完再補上,不會打斷正在播的影片。一般清單最多 2000 部,自動產生的合輯(`list=RD...`)最多 500 部。
   - 從清單中某部影片開的網址(`watch?v=...&list=...`)會立刻播那部,清單讀完後定位在它。
@@ -162,7 +162,7 @@ SimplePlayer.exe [影片或資料夾...]
 
 ## 設定與資料
 
-設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
+設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
 
 mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(省下每次開檔約 140 ms 的 shader 編譯),可以隨時刪除,下次播放會重新建立。
 
@@ -175,6 +175,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - **工作目錄**:啟動時切換到執行檔所在資料夾(命令列的相對路徑會先轉成絕對路徑)。沒有附 `deno.exe` 時會讓 yt-dlp 停用 JavaScript 執行環境,不讓它自行搜尋;否則 yt-dlp 會執行目前資料夾裡的 `deno.exe`(實測過)。
 - **影片檔內的外部參照**不跟隨(`access-references=no`),避免播放檔案時被導向其他檔案或網址。只有開啟網址時才對「那一個網址」允許參照(YouTube 的影像 / 聲音分開串流要組成 EDL,HLS / DASH 要開啟片段);mpv 另外禁止來自網路的內容開啟本機檔案。
 - **Bilibili 登入狀態**:預設關閉;開啟後只在 Bilibili 網址把瀏覽器登入狀態或 cookies.txt 交給 yt-dlp,不會用在其他網站、也不另外儲存。讀取失敗(例如新版 Chrome / Edge 的加密)時自動改用未登入播放。
+- **YouTube 登入狀態**:同上,預設關閉,只在 YouTube 網址(含 YouTube Music、播放清單匯入與預先解析)交給 yt-dlp;讀取失敗時自動改用未登入。
 - **略過片段(SponsorBlock / BilibiliSponsorBlock)**:查詢時只送出影片 ID(BV 號)的 SHA-256 前 4 碼(不送出完整 ID 或任何個人資料),Bilibili 主伺服器失敗時改用官方備援(只用 HTTPS);Bilibili 影片有片段時,才向 Bilibili 的公開 API 查這一 P 的 cid(不帶登入狀態),在本機挑出這部影片的片段;回應限制 4MB、10 秒逾時,類別與時間都檢查範圍。片段記錄的影片長度和實際長度相差超過 2 秒就不採用。
 - **YouTube 播放清單匯入**:只接受 YouTube 網域;清單 ID / 影片 ID 必須符合 YouTube 的格式,播放網址由影片 ID 自己組回,不採用 yt-dlp 回傳的網址;限制筆數、標題長度、資料大小(32MB)與時間(90 秒);yt-dlp 以絕對路徑、參數陣列執行,網址前加 `--`,工作目錄是播放器資料夾。
 - **預先解析的結果檔**:存在 `%LOCALAPPDATA%\SimplePlayer\yt-prefetch\`(檔名含播放器的 PID 與驗證過的影片 ID),內容必須是同一部影片才採用。檔案含有綁定本機 IP 的串流網址,用完、切換、正常結束時就刪除;異常結束留下的,下次啟動時清掉。每次啟動的 yt-dlp 放在自己的 Windows Job Object 裡,取消、結束或播放器當掉時連同子行程一起結束,不會留在背景執行。

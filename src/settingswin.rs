@@ -57,6 +57,37 @@ fn warn(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).small().color(ACCENT)).wrap());
 }
 
+/// 登入狀態的選項(不使用 / 瀏覽器 / cookies.txt);有改變時回傳 true
+fn cookie_choice(ui: &mut egui::Ui, id: &str, off_label: &str, mode: &mut String, file: &mut String) -> bool {
+    let before = (mode.clone(), file.clone());
+    ui.push_id(id, |ui| {
+        ui.radio_value(mode, "off".to_string(), off_label);
+        ui.radio_value(mode, "firefox".to_string(), "讀取 Firefox 的登入狀態");
+        ui.radio_value(mode, "edge".to_string(), "讀取 Edge 的登入狀態");
+        ui.radio_value(mode, "chrome".to_string(), "讀取 Chrome 的登入狀態");
+        ui.radio_value(mode, "file".to_string(), "使用 cookies.txt 檔案");
+        if mode == "file" {
+            ui.horizontal(|ui| {
+                let shown = if file.is_empty() { "(尚未選擇)".to_string() } else { clip_text(file, 40) };
+                ui.label(RichText::new(shown).small());
+                #[cfg(windows)]
+                if ui.button("選擇…").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("cookies", &["txt"]).pick_file() {
+                        *file = f.to_string_lossy().into_owned();
+                    }
+                }
+            });
+            if !file.is_empty() && !Path::new(file.as_str()).is_file() {
+                warn(ui, "找不到這個檔案。");
+            }
+        }
+        if matches!(mode.as_str(), "chrome" | "edge") {
+            note(ui, "新版 Chrome / Edge 會加密登入資料,常常讀不到;讀不到時請改用 Firefox,或用瀏覽器擴充功能匯出 cookies.txt。讀取時瀏覽器最好先關閉。");
+        }
+    });
+    (mode.clone(), file.clone()) != before
+}
+
 /// 最上層顯示的模式說明
 pub fn on_top_label(mode: &str) -> &'static str {
     match mode {
@@ -368,36 +399,28 @@ impl App {
         }
 
         section(ui, "Bilibili 登入");
-        let mut bc = self.settings.bili_cookies.clone();
-        ui.radio_value(&mut bc, "off".to_string(), "不使用(最高 720p、沒有 CC 字幕)");
-        ui.radio_value(&mut bc, "firefox".to_string(), "讀取 Firefox 的登入狀態");
-        ui.radio_value(&mut bc, "edge".to_string(), "讀取 Edge 的登入狀態");
-        ui.radio_value(&mut bc, "chrome".to_string(), "讀取 Chrome 的登入狀態");
-        ui.radio_value(&mut bc, "file".to_string(), "使用 cookies.txt 檔案");
-        if bc != self.settings.bili_cookies {
-            self.settings.bili_cookies = bc;
+        let (mut m, mut f) = (self.settings.bili_cookies.clone(), self.settings.bili_cookies_file.clone());
+        if cookie_choice(ui, "bili", "不使用(最高 720p、沒有 CC 字幕)", &mut m, &mut f) {
+            self.settings.bili_cookies = m;
+            self.settings.bili_cookies_file = f;
             self.bili_cookie_failed = false;
             self.settings.save();
         }
-        if self.settings.bili_cookies == "file" {
-            ui.horizontal(|ui| {
-                let shown = if self.settings.bili_cookies_file.is_empty() { "(尚未選擇)".to_string() } else { clip_text(&self.settings.bili_cookies_file, 40) };
-                ui.label(RichText::new(shown).small());
-                #[cfg(windows)]
-                if ui.button("選擇…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("cookies", &["txt"]).pick_file() {
-                        self.settings.bili_cookies_file = f.to_string_lossy().into_owned();
-                        self.settings.save();
-                    }
-                }
-            });
-            if !self.settings.bili_cookies_file.is_empty() && !Path::new(&self.settings.bili_cookies_file).is_file() {
-                warn(ui, "找不到這個檔案。");
-            }
-        }
         note(ui, "只用在 Bilibili 網址:登入後可播放 1080p 以上(大會員可再更高)與 CC / AI 字幕。播放器會把登入狀態交給 yt-dlp 讀取,不會另外儲存或傳送到其他地方。");
-        if matches!(self.settings.bili_cookies.as_str(), "chrome" | "edge") {
-            note(ui, "新版 Chrome / Edge 會加密登入資料,常常讀不到;讀不到時請改用 Firefox,或用瀏覽器擴充功能匯出 cookies.txt。讀取時瀏覽器最好先關閉。");
+        note(ui, "下一部影片開始生效(正在播的請重新開啟)。");
+
+        section(ui, "YouTube 登入");
+        let (mut m, mut f) = (self.settings.yt_cookies.clone(), self.settings.yt_cookies_file.clone());
+        if cookie_choice(ui, "yt", "不使用", &mut m, &mut f) {
+            self.settings.yt_cookies = m;
+            self.settings.yt_cookies_file = f;
+            self.yt_cookie_failed = false;
+            self.settings.save();
+            self.cancel_prefetch(); // 預先解析的結果是用舊設定取得的
+        }
+        note(ui, "只用在 YouTube 網址(含 YouTube Music 與播放清單匯入):YouTube 顯示「Sign in to confirm you're not a bot」而無法播放時使用。播放器會把登入狀態交給 yt-dlp 讀取,不會另外儲存或傳送到其他地方。");
+        if self.settings.yt_cookies != "off" {
+            warn(ui, "yt-dlp 官方提醒:用帳號的登入狀態讀取 YouTube,帳號有可能被 YouTube 標記。建議用不重要的帳號登入。");
         }
         note(ui, "下一部影片開始生效(正在播的請重新開啟)。");
 

@@ -507,6 +507,9 @@ struct App {
     /// 這次 loadfile 帶了 Bilibili 登入狀態;登入狀態讀取失敗過(這次執行期間改用未登入,改設定後重試)
     bili_cookie_used: bool,
     bili_cookie_failed: bool,
+    /// 同上(YouTube)
+    yt_cookie_used: bool,
+    yt_cookie_failed: bool,
     /// Tab 顯示的播放資訊
     info: infoov::InfoOverlay,
     // 預設播放器詢問
@@ -909,6 +912,8 @@ impl App {
             stream_open_url: None,
             bili_cookie_used: false,
             bili_cookie_failed: false,
+            yt_cookie_used: false,
+            yt_cookie_failed: false,
             info: Default::default(),
             show_default_prompt,
             agc_gain: 0.0,

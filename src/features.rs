@@ -58,16 +58,60 @@ pub const YT_SUB_LANGS: &str = "zh-Hant,zh-TW,zh-HK,zh-Hans,zh-CN,zh,en,en-orig,
 /// 拿掉之後格式、配音語言、字幕都一樣(visionos 用戶端),解析還快約 1 秒
 pub const YT_EXTRACTOR_ARGS: &str = "youtube:player_client=default,-tv_samsung";
 
+/// 交給 yt-dlp 的登入狀態來源
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cookies {
+    /// 讀取瀏覽器的登入狀態(firefox / chrome / edge)
+    Browser(&'static str),
+    /// cookies.txt(絕對路徑、檔案存在)
+    File(String),
+}
+
+impl Cookies {
+    /// 設定值("off" | "firefox" | "chrome" | "edge" | "file")→ 來源;沒設定、或設定的檔案不存在時是 None
+    fn from_setting(mode: &str, file: &str) -> Option<Self> {
+        match mode {
+            "firefox" => Some(Self::Browser("firefox")),
+            "chrome" => Some(Self::Browser("chrome")),
+            "edge" => Some(Self::Browser("edge")),
+            "file" => {
+                let p = Path::new(file);
+                (p.is_absolute() && p.is_file()).then(|| Self::File(file.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// mpv 的 ytdl-raw-options 裡的 key=value
+    pub fn raw_opt(&self) -> String {
+        match self {
+            Self::Browser(b) => format!("cookies-from-browser={b}"),
+            Self::File(f) => format!("cookies={}", mpv_escape(f)),
+        }
+    }
+
+    /// 直接執行 yt-dlp 時的參數
+    pub fn cli_args(&self) -> Vec<String> {
+        match self {
+            Self::Browser(b) => vec!["--cookies-from-browser".into(), b.to_string()],
+            Self::File(f) => vec!["--cookies".into(), f.clone()],
+        }
+    }
+}
+
 /// Bilibili 網址要帶給 yt-dlp 的登入參數(ytdl-raw-options 的 key=value);沒設定、或設定的檔案不存在時是 None
 pub fn bili_cookie_opt(settings: &Settings) -> Option<String> {
-    match settings.bili_cookies.as_str() {
-        "firefox" | "chrome" | "edge" => Some(format!("cookies-from-browser={}", settings.bili_cookies)),
-        "file" => {
-            let p = Path::new(&settings.bili_cookies_file);
-            (p.is_absolute() && p.is_file()).then(|| format!("cookies={}", mpv_escape(&settings.bili_cookies_file)))
-        }
-        _ => None,
-    }
+    Cookies::from_setting(&settings.bili_cookies, &settings.bili_cookies_file).map(|c| c.raw_opt())
+}
+
+/// YouTube 網址要交給 yt-dlp 的登入狀態;沒設定、或設定的檔案不存在時是 None
+pub fn yt_cookies(settings: &Settings) -> Option<Cookies> {
+    Cookies::from_setting(&settings.yt_cookies, &settings.yt_cookies_file)
+}
+
+/// 是不是 YouTube 的影片網址(含 YouTube Music、youtu.be、shorts)
+pub fn is_youtube(path: &Path) -> bool {
+    matches!(crate::sponsor::target(path), Some(crate::sponsor::Target::Yt(_)))
 }
 
 /// 實際使用的用戶端設定(SP_DEBUG_YT_ARGS 可覆蓋,測試沒有聲音的偵測用)
@@ -727,6 +771,7 @@ impl App {
             list,
             ytdlp,
             tool_path("deno"),
+            self.yt_cookie_args(),
             cancel,
             self.yt_tx.clone(),
             self.wake.clone(),
@@ -863,10 +908,18 @@ impl App {
             let file = crate::ytlist::prefetch_file(&dir, &id);
             let (ready, done, cancel) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
             dbg_t(&format!("yt prefetch start: {id} ({})", if i > self.idx { "next" } else { "previous" }));
-            crate::ytlist::spawn_prefetch(id, file.clone(), format.clone(), ytdlp, tool_path("deno"), ready.clone(), done.clone(), cancel.clone());
+            crate::ytlist::spawn_prefetch(id, file.clone(), format.clone(), ytdlp, tool_path("deno"), self.yt_cookie_args(), ready.clone(), done.clone(), cancel.clone());
             self.yt_prefetch.push(Prefetch { url, file, format, ready, done, cancel, at: Instant::now(), bad: false, direct: None });
             return;
         }
+    }
+
+    /// 直接執行 yt-dlp 讀 YouTube 時的登入參數(沒設定、或這次執行期間讀取失敗過時是空的)
+    fn yt_cookie_args(&self) -> Vec<String> {
+        if self.yt_cookie_failed {
+            return Vec::new();
+        }
+        yt_cookies(&self.settings).map(|c| c.cli_args()).unwrap_or_default()
     }
 
     pub(crate) fn cancel_prefetch(&mut self) {
@@ -1372,4 +1425,37 @@ impl App {
 #[allow(dead_code)]
 pub fn channel() -> (mpsc::Sender<ClipMsg>, mpsc::Receiver<ClipMsg>) {
     mpsc::channel()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookies_from_setting() {
+        assert_eq!(Cookies::from_setting("off", ""), None);
+        assert_eq!(Cookies::from_setting("bogus", ""), None);
+        let c = Cookies::from_setting("firefox", "").unwrap();
+        assert_eq!(c.raw_opt(), "cookies-from-browser=firefox");
+        assert_eq!(c.cli_args(), vec!["--cookies-from-browser".to_string(), "firefox".to_string()]);
+        // 相對路徑、不存在的檔案都不用
+        assert_eq!(Cookies::from_setting("file", "cookies.txt"), None);
+        assert_eq!(Cookies::from_setting("file", r"C:\no\such\cookies.txt"), None);
+        let f = std::env::temp_dir().join(format!("sp-test-cookies-{}.txt", std::process::id()));
+        std::fs::write(&f, "# Netscape HTTP Cookie File\n").unwrap();
+        let s = f.to_string_lossy().into_owned();
+        let c = Cookies::from_setting("file", &s).unwrap();
+        assert_eq!(c.raw_opt(), format!("cookies=%{}%{s}", s.len()));
+        assert_eq!(c.cli_args(), vec!["--cookies".to_string(), s.clone()]);
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn youtube_urls() {
+        assert!(is_youtube(Path::new("https://www.youtube.com/watch?v=QtiSmhbnzm4")));
+        assert!(is_youtube(Path::new("https://music.youtube.com/watch?v=QtiSmhbnzm4&list=RDAMVM1")));
+        assert!(is_youtube(Path::new("https://youtu.be/QtiSmhbnzm4")));
+        assert!(!is_youtube(Path::new("https://www.bilibili.com/video/BV1Xx411c7cH")));
+        assert!(!is_youtube(Path::new("https://evil.example/www.youtube.com/watch?v=QtiSmhbnzm4")));
+    }
 }

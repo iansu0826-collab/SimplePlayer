@@ -191,6 +191,7 @@ pub fn spawn_fetch(
     list: ListRef,
     ytdlp: PathBuf,
     deno: Option<PathBuf>,
+    cookies: Vec<String>,
     cancel: Arc<AtomicBool>,
     tx: Sender<Fetched>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -202,7 +203,12 @@ pub fn spawn_fetch(
         let two_phase = list.video.is_none() && cap > FIRST_PAGE;
         let phases: &[(usize, bool)] = if two_phase { &[(FIRST_PAGE, true), (cap, false)] } else { &[(cap, false)] };
         for &(limit, partial) in phases {
-            let res = run_ytdlp(&list, limit, &ytdlp, deno.as_deref(), &cancel).and_then(|json| parse_listing(&json, limit));
+            let mut res = run_ytdlp(&list, limit, &ytdlp, deno.as_deref(), &cookies, &cancel).and_then(|json| parse_listing(&json, limit));
+            // 帶登入狀態失敗(讀不到瀏覽器的登入資料等):改用未登入再讀一次
+            if res.is_err() && !cookies.is_empty() && !cancel.load(Ordering::Acquire) {
+                crate::dbg_t(&format!("yt playlist with cookies failed, retrying without: {:?}", res.as_ref().err()));
+                res = run_ytdlp(&list, limit, &ytdlp, deno.as_deref(), &[], &cancel).and_then(|json| parse_listing(&json, limit));
+            }
             if cancel.load(Ordering::Acquire) {
                 return; // 使用者已經開了別的東西
             }
@@ -235,11 +241,12 @@ pub fn spawn_fetch(
     });
 }
 
-fn run_ytdlp(list: &ListRef, limit: usize, ytdlp: &Path, deno: Option<&Path>, cancel: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
+fn run_ytdlp(list: &ListRef, limit: usize, ytdlp: &Path, deno: Option<&Path>, cookies: &[String], cancel: &Arc<AtomicBool>) -> Result<Vec<u8>, String> {
     let mut args: Vec<String> =
         ["--ignore-config", "--no-warnings", "--flat-playlist", "--yes-playlist", "-J"].iter().map(|s| s.to_string()).collect();
     args.push("--playlist-end".into());
     args.push(limit.to_string());
+    args.extend(cookies.iter().cloned());
     run_tool(ytdlp, args, deno, &list.source_url(), cancel)
 }
 
@@ -596,6 +603,7 @@ pub fn spawn_prefetch(
     format: String,
     ytdlp: PathBuf,
     deno: Option<PathBuf>,
+    cookies: Vec<String>,
     ready: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
@@ -610,7 +618,9 @@ pub fn spawn_prefetch(
         }
         let _done = Done(done);
         let t0 = Instant::now();
-        let res = run_tool(&ytdlp, prefetch_args(&format), deno.as_deref(), &watch_url(&id), &cancel)
+        let mut args = prefetch_args(&format);
+        args.extend(cookies);
+        let res = run_tool(&ytdlp, args, deno.as_deref(), &watch_url(&id), &cancel)
             .and_then(|json| validate_info(&json, &id).map(|_| json));
         if cancel.load(Ordering::Acquire) {
             return;

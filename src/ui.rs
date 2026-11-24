@@ -454,12 +454,22 @@ impl App {
                     // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
                     let mut opts = format!("access-references=yes,{start}");
                     self.bili_cookie_used = false;
+                    self.yt_cookie_used = false;
                     if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
                         if let Some(c) = features::bili_cookie_opt(&self.settings) {
                             let raw = format!("{},{c}", features::ytdl_raw_base());
                             opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
                             dbg_t("loadfile: bilibili with login cookies");
                             self.bili_cookie_used = true;
+                        }
+                    }
+                    // YouTube:有設定登入狀態時帶給 yt-dlp(YouTube 要求「確認你不是機器人」時);只用在 YouTube 網址
+                    if features::is_youtube(path) && !self.yt_cookie_failed {
+                        if let Some(c) = features::yt_cookies(&self.settings) {
+                            let raw = format!("{},{}", features::ytdl_raw_base(), c.raw_opt());
+                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                            dbg_t("loadfile: youtube with login cookies");
+                            self.yt_cookie_used = true;
                         }
                     }
                     self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
@@ -748,6 +758,16 @@ impl App {
                                 "讀不到瀏覽器的 Bilibili 登入狀態(Chrome / Edge 會加密),已改用未登入播放(最高 720p)。請在設定改用 Firefox 或 cookies.txt"
                             } else {
                                 "使用 Bilibili 登入狀態開啟失敗,已改用未登入播放(最高 720p)"
+                            });
+                        } else if ef.reason == mpv::END_REASON_ERROR && self.yt_cookie_used && !self.yt_cookie_failed {
+                            // 同上(YouTube):讀不到登入狀態時改用未登入重開
+                            let why = self.last_errors.iter().any(|e| e.contains("DPAPI") || e.contains("decrypt"));
+                            self.yt_cookie_failed = true;
+                            self.load_current();
+                            self.osd(if why {
+                                "讀不到瀏覽器的 YouTube 登入狀態(Chrome / Edge 會加密),已改用未登入播放。請在設定改用 Firefox 或 cookies.txt"
+                            } else {
+                                "使用 YouTube 登入狀態開啟失敗,已改用未登入播放"
                             });
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_skip_failed() {
                             // YouTube 清單裡的影片無法播放(私人、地區限制等):已自動跳到下一部
