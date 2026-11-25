@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>簡易播放器開啟工具</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <img src="icons/icon32.png" alt="" class="logo" width="24" height="24">
+    <div class="title-wrap">
+      <h1>簡易播放器</h1>
+      <span class="subtitle">SimplePlayer 瀏覽器橋接</span>
+    </div>
+  </header>
+
+  <section id="status-box" class="card status loading">
+    <span class="dot" id="status-dot"></span>
+    <span id="status-text">正在檢查簡易播放器連線…</span>
+  </section>
+
+  <section id="setup-help" class="card help hidden">
+    <p class="help-title">尚未啟用本機橋接</p>
+    <ol>
+      <li>開啟 <strong>簡易播放器 (SimplePlayer)</strong></li>
+      <li>按 <code>Ctrl+,</code> 開啟設定 → 切換到「<strong>進階</strong>」分頁</li>
+      <li>點選「<strong>啟用瀏覽器擴充功能連結</strong>」（或執行資料夾內的 <code>register.bat</code>）</li>
+    </ol>
+    <button id="btn-retry" class="btn secondary small" type="button">重新檢查連線</button>
+  </section>
+
+  <section id="video-box" class="card video-card">
+    <div id="video-badge" class="badge hidden"></div>
+    <p id="video-hint" class="hint">偵測目前分頁中…</p>
+    <div class="actions">
+      <button id="btn-open" class="btn primary" type="button" disabled>在簡易播放器中開啟</button>
+      <button id="btn-open-new" class="btn secondary" type="button" disabled>開新視窗</button>
+    </div>
+    <p id="action-msg" class="action-msg hidden"></p>
+  </section>
+
+  <section class="card options">
+    <label class="checkbox-row">
+      <input type="checkbox" id="opt-autopause" checked>
+      <span>開啟時自動暫停瀏覽器中的影片</span>
+    </label>
+  </section>
+
+  <footer class="footer">
+    提示：在 YouTube / Bilibili 影片連結或播放器上按右鍵皆可直接開啟。
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

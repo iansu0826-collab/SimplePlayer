@@ -338,6 +338,10 @@ impl App {
         }
         // 換了一部:這部的外部字幕要重新檢查(轉換結果有快取,不會重做)
         self.sub_seen.clear();
+        self.sub_user_off = false;
+        self.sub_autoselected_for = None;
+        self.sub_reloading = false;
+        self.sub_needs_reload.clear();
         // 換了一部:上一部的串流重連狀態不再適用
         if self.stream_retry.as_ref().map(|(p, ..)| *p != path).unwrap_or(false) {
             self.stream_retry = None;
@@ -367,6 +371,7 @@ impl App {
         // 下一部沒有那條音軌就完全沒有聲音(實測)。串流重連、換畫質不經過這裡,使用者的選擇會保留
         self.mpv.set_str("aid", "auto");
         self.mpv.set_str("sid", "auto");
+        self.sid = "auto".into();
         self.mpv.set_flag("pause", false);
         self.st.paused = false;
         let net = !is_url_path(&path) && netfs::is_network(&path);
@@ -667,6 +672,8 @@ impl App {
                     self.yt_fail_streak = 0;
                     self.stream_thumb_pending = self.cur_path.as_deref().is_some_and(is_url_path);
                     self.add_cached_subs();
+                    // 若 track-list 在 FILE_LOADED 之前就已送達,這時才補跑自動選字幕與背景轉換
+                    self.after_tracks_changed();
                     // 直接開的 YouTube 影片:字幕軌(ytdl hook 平常會做的事)
                     if let Some(subs) = self.cur_path.as_ref().and_then(|c| self.yt_pending_subs.remove(c)) {
                         for t in subs {
@@ -855,7 +862,13 @@ impl App {
                                     match name.as_str() {
                                         "aid" => self.aid = v,
                                         "sid" => {
-                                            self.sid = v;
+                                            if self.sub_user_off && v != "no" {
+                                                dbg_t(&format!("blocked unexpected sid={v} while sub_user_off=true"));
+                                                self.mpv.set_str("sid", "no");
+                                                self.sid = "no".into();
+                                            } else {
+                                                self.sid = v;
+                                            }
                                             self.update_bilingual();
                                         }
                                         "hwdec-current" => self.hwdec_cur = v,
@@ -2268,9 +2281,13 @@ impl App {
                     DONE.store(i + 1, Ordering::Relaxed);
                     dbg_t(&format!("debug nav: {act} (idx {})", self.idx));
                     // 「上一部」在播放超過 3 秒時會先回到開頭:測試時直接切到上一部
-                    // seek:N = 跳到第 N 秒(測試跳轉後的字幕)
+                    // seek:N = 跳到第 N 秒(測試跳轉後的字幕);suboff = 關閉字幕
                     if let Some(sec) = act.strip_prefix("seek:").and_then(|v| v.parse::<f64>().ok()) {
                         self.seek_abs(sec, true);
+                    } else if *act == "suboff" {
+                        self.select_track("sub", None);
+                    } else if *act == "subvis" {
+                        self.toggle_sub_visibility();
                     } else if *act == "next" {
                         self.next_file()
                     } else {

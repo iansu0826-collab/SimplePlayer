@@ -136,6 +136,7 @@ if exist libs\libGLESv2.dll copy /y libs\libGLESv2.dll dist\SimplePlayer\ >nul
 rem d3dcompiler_47.dll is not copied: Windows 10/11 ship a newer one in System32
 if exist libs\deno.exe copy /y libs\deno.exe dist\SimplePlayer\ >nul
 if exist README.md copy /y README.md dist\SimplePlayer\ >nul
+if exist browser-extension\manifest.json xcopy /e /i /q /y browser-extension dist\SimplePlayer\browser-extension >nul
 
 echo.
 echo ==============================================

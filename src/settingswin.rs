@@ -424,6 +424,38 @@ impl App {
         }
         note(ui, "下一部影片開始生效(正在播的請重新開啟)。");
 
+        if cfg!(windows) {
+            section(ui, "瀏覽器擴充功能");
+            let reg = crate::native_host::is_registered();
+            note(
+                ui,
+                if reg {
+                    "狀態:已啟用(支援 Chrome / Edge / Brave 等 Chromium 瀏覽器)"
+                } else {
+                    "狀態:尚未啟用"
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                let label = if reg { "重新註冊連結" } else { "啟用瀏覽器擴充功能連結" };
+                if ui.button(label).clicked() {
+                    match crate::native_host::register() {
+                        Ok(_) => self.osd("已啟用瀏覽器擴充功能連結"),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                if reg && ui.button("停用連結").clicked() {
+                    let _ = crate::native_host::unregister();
+                    self.osd("已停用瀏覽器擴充功能連結");
+                }
+                if let Some(dir) = crate::native_host::extension_dir() {
+                    if ui.button("開啟擴充功能資料夾").on_hover_text("在檔案總管開啟 browser-extension 資料夾,供瀏覽器載入未封裝項目").clicked() {
+                        crate::native_host::open_folder(&dir);
+                    }
+                }
+            });
+            note(ui, "在瀏覽器載入 browser-extension 擴充功能並啟用連結後,對著 YouTube 或 Bilibili 影片按右鍵即可直接於本播放器開啟。");
+        }
+
         section(ui, "維護");
         if self.ytdlp.is_some() && ui.button("更新 yt-dlp").on_hover_text("YouTube 改版導致無法播放時使用").clicked() {
             let ctx = ui.ctx().clone();

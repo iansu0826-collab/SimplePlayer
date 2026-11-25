@@ -665,6 +665,22 @@ pub fn zh_rank(lang: &str, title: &str) -> Option<u8> {
     }
 }
 
+/// 新加入的字幕軌(轉換 / 翻譯 / 整理過的原文)要用 select 還是 auto。
+/// 使用者已經手動關閉字幕時,一律用 auto,不要幫使用者重新打開。
+pub(crate) fn sub_add_flag(user_off: bool, src_selected: bool, none_selected: bool) -> &'static str {
+    if !user_off && (src_selected || none_selected) { "select" } else { "auto" }
+}
+
+/// 內嵌字幕(例如 Bilibili CC / AI 字幕)清單裡是否已經有中文(含繁中、已產生的字幕、或同批正要簡轉繁的簡中):
+/// 已經有中文時就不再另外把外語字幕送去翻譯。
+pub(crate) fn inline_has_chinese(tracks: &[features::Track], sub_generated: &std::collections::HashSet<PathBuf>) -> bool {
+    tracks.iter().any(|t| {
+        t.kind == "sub"
+            && (zh_rank(&t.lang, &t.title).is_some()
+                || sub_generated.contains(&PathBuf::from(&t.external_filename)))
+    })
+}
+
 impl App {
     /// 目前可用的翻譯方式(Google 要有金鑰;本機要已下載模型)
     pub(crate) fn trans_engine(&self) -> Option<Engine> {
@@ -688,7 +704,7 @@ impl App {
     /// 這部影片還沒選字幕時,依偏好選一條(每部只自動選一次,之後尊重使用者的選擇)
     fn auto_select_sub(&mut self) {
         let Some(cur) = self.cur_path.clone() else { return };
-        if self.sub_autoselected_for.as_ref() == Some(&cur) {
+        if self.sub_user_off || self.sub_autoselected_for.as_ref() == Some(&cur) {
             return;
         }
         let subs: Vec<&features::Track> = self.tracks.iter().filter(|t| t.kind == "sub").collect();
@@ -812,8 +828,8 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        // 已經有繁中(人工的或我們產生的)就不再翻譯
-        let has_trad = self.tracks.iter().any(|t| t.kind == "sub" && (zh_rank(&t.lang, &t.title) == Some(0) || self.sub_generated.contains(&PathBuf::from(&t.external_filename))));
+        // 已經有中文(人工繁中、我們產生的、或同批正要簡轉繁的簡中)就不再翻譯外語字幕
+        let has_zh = inline_has_chinese(&self.tracks, &self.sub_generated);
         let langs = self.settings.translate_langs.clone();
         let s2twp_on = self.settings.sub_s2twp;
         for t in tracks {
@@ -843,7 +859,7 @@ impl App {
                     }
                     return;
                 }
-                if has_trad || !langs.iter().any(|l| l == lang) {
+                if has_zh || !langs.iter().any(|l| l == lang) {
                     return;
                 }
                 let Some(engine) = engine else { return };
@@ -1020,23 +1036,25 @@ impl App {
             if let Some(m) = d.msg {
                 self.osd(m);
             }
-            // YouTube 機器翻譯確認拿得到:改選它
+            // YouTube 機器翻譯確認拿得到:改選它(使用者已手動關閉字幕時不重開)
             if d.select_src {
-                if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == d.src) {
-                    self.mpv.set_str("sid", &t.id.to_string());
+                if !self.sub_user_off {
+                    if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == d.src) {
+                        self.mpv.set_str("sid", &t.id.to_string());
+                    }
                 }
                 continue;
             }
             let selected = |t: &features::Track, p: &Path| t.kind == "sub" && t.selected && Path::new(&t.external_filename) == p;
-            // 主字幕是來源字幕(或整理過的原文),或還沒選字幕:新加入的字幕軌要選起來
+            // 主字幕是來源字幕(或整理過的原文),或還沒選字幕(且非使用者手動關閉):新加入的字幕軌要選起來
             let src_selected = self.tracks.iter().any(|t| selected(t, &d.src) || d.src_file.as_deref().is_some_and(|f| selected(t, f)));
             let none_selected = !self.tracks.iter().any(|t| t.kind == "sub" && t.selected);
-            // YouTube 原文:第一次拿到整理過的版本時加入(取代滾動式的語音辨識字幕顯示)
+            // YouTube / Bilibili 原文:第一次拿到整理過的版本時加入(取代滾動式的語音辨識字幕顯示)
             if let Some(f) = d.src_file.clone() {
                 if self.sub_seen.insert(f.clone()) {
                     let lang = self.tracks.iter().find(|t| t.kind == "sub" && Path::new(&t.external_filename) == d.src).map(|t| t.lang.trim_end_matches("-orig").to_string()).unwrap_or_default();
                     let title = format!("{}原文(整理)", localtr_lang(lang.split('-').next().unwrap_or("")));
-                    let flag = if (src_selected || none_selected) && d.out.is_none() { "select" } else { "auto" };
+                    let flag = if d.out.is_none() { sub_add_flag(self.sub_user_off, src_selected, none_selected) } else { "auto" };
                     self.sub_titles.insert(f.clone(), title.clone());
                     self.mpv.command_async(&["sub-add", &f.to_string_lossy(), flag, &title, &lang]);
                 }
@@ -1056,8 +1074,14 @@ impl App {
             let added = PathBuf::from(format!("added:{}", out.display()));
             if self.sub_seen.contains(&added) {
                 if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == out) {
-                    self.mpv.command_async(&["sub-reload", &t.id.to_string()]);
-                    self.sub_reloading = true;
+                    let is_primary = !self.sub_user_off && t.selected && self.sid == t.id.to_string();
+                    if is_primary {
+                        self.mpv.command_async(&["sub-reload", &t.id.to_string()]);
+                        self.sub_reloading = true;
+                    } else {
+                        // mpv 的 sub-reload 會把該字幕軌重新選起來:目前沒在看這條軌時先記著,等使用者切過去再重載
+                        self.sub_needs_reload.insert(t.id);
+                    }
                 }
                 continue;
             }
@@ -1066,7 +1090,7 @@ impl App {
             self.sub_generated.insert(out.clone());
             // 雙語的下排原文:有整理過的版本就用它(和譯文的時間完全一致,兩行同時更新)
             self.sub_sources.insert(out.clone(), d.src_file.clone().unwrap_or_else(|| d.src.clone()));
-            let flag = if src_selected || none_selected { "select" } else { "auto" };
+            let flag = sub_add_flag(self.sub_user_off, src_selected, none_selected);
             self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, "zh-Hant"]);
             self.osd(format!("已加入字幕:{}", d.title));
         }
@@ -1086,6 +1110,45 @@ mod tests {
         assert_eq!(inline_sub_text(&inner), Some(srt));
         assert_eq!(inline_sub_text("edl://!no_clip;%10%https://x"), None);
         assert_eq!(zh_rank("ai-zh", "srt"), Some(3));
+    }
+
+    #[test]
+    fn sub_add_flag_respects_user_off() {
+        // 使用者手動關閉字幕後,即使目前沒有選取任何字幕(none_selected=true),也不能強制 select 開回來
+        assert_eq!(sub_add_flag(true, false, true), "auto");
+        assert_eq!(sub_add_flag(true, true, false), "auto");
+        assert_eq!(sub_add_flag(true, false, false), "auto");
+        // 未手動關閉時維持原本行為:來源被選或尚未選字幕時 select,選了其他軌時 auto
+        assert_eq!(sub_add_flag(false, true, false), "select");
+        assert_eq!(sub_add_flag(false, false, true), "select");
+        assert_eq!(sub_add_flag(false, false, false), "auto");
+    }
+
+    #[test]
+    fn inline_has_chinese_detects_simplified_bilibili_track() {
+        let mk = |id, lang: &str, ext: &str| features::Track {
+            id,
+            kind: "sub".into(),
+            title: "srt".into(),
+            lang: lang.into(),
+            codec: "subrip".into(),
+            external: true,
+            default: false,
+            channels: 0,
+            external_filename: ext.into(),
+            selected: false,
+            yt: features::YtSub::None,
+        };
+        let empty = std::collections::HashSet::new();
+        // Bilibili 同時有 ai-zh 與 ai-en 時,視為已有中文(不應再把 ai-en 送去翻譯)
+        assert!(inline_has_chinese(&[mk(1, "ai-zh", "edl://zh"), mk(2, "ai-en", "edl://en")], &empty));
+        assert!(inline_has_chinese(&[mk(1, "zh-CN", "edl://zh"), mk(2, "en-US", "edl://en")], &empty));
+        // 只有外語字幕時才需要翻譯
+        assert!(!inline_has_chinese(&[mk(1, "en-US", "edl://en")], &empty));
+        // 已有我們產生的字幕時也視為已有中文
+        let mut gen = std::collections::HashSet::new();
+        gen.insert(PathBuf::from(r"C:\cache\out.srt"));
+        assert!(inline_has_chinese(&[mk(1, "en-US", "edl://en"), mk(2, "", r"C:\cache\out.srt")], &gen));
     }
 
     #[test]

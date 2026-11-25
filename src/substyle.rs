@@ -282,8 +282,8 @@ fn color_row(ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]) -> bool {
 impl App {
     /// 雙語字幕:主字幕是中文時,原文(secondary-sid)放在最下方,繁中在它上面
     pub(crate) fn update_bilingual(&mut self) {
-        // 本機翻譯更新字幕時(sub-reload),mpv 會短暫沒有選字幕:不要因此關掉原文
-        if self.sub_reloading && self.sid == "no" {
+        // 本機翻譯更新字幕時(sub-reload),mpv 會短暫沒有選字幕:不要因此關掉原文(但使用者手動關閉字幕時要照關)
+        if self.sub_reloading && self.sid == "no" && !self.sub_user_off {
             return;
         }
         // 字幕軌清單還沒更新到目前的 sid(剛換軌):先不動,等清單更新後再判斷

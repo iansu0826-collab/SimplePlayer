@@ -6,6 +6,7 @@ mod features;
 mod fontmap;
 mod fsanim;
 mod ipc;
+mod native_host;
 mod winstate;
 mod danmaku;
 mod sponsor;
@@ -608,6 +609,8 @@ struct App {
     // 字幕(見 subs.rs)
     /// 已經自動選過字幕的影片
     sub_autoselected_for: Option<PathBuf>,
+    /// 使用者對這部影片手動關閉了字幕(不應再自動選回或被背景轉換 / 翻譯開啟)
+    sub_user_off: bool,
     /// 這部影片已經檢查過(要不要轉換 / 翻譯)的外部字幕檔
     sub_seen: std::collections::HashSet<PathBuf>,
     /// 我們產生的字幕檔(不再拿來轉換)
@@ -618,6 +621,8 @@ struct App {
     sub_titles: HashMap<PathBuf, String>,
     /// 正在 sub-reload 本機翻譯的字幕(期間 mpv 短暫沒有選字幕)
     sub_reloading: bool,
+    /// 背景翻譯已更新檔案、但當時沒被選取的字幕軌 ID(等使用者切換到它時再 sub-reload)
+    sub_needs_reload: std::collections::HashSet<i64>,
     /// 本機翻譯:模型下載工作、測試結果
     local_install: Option<Arc<localtr::InstallJob>>,
     local_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
@@ -831,6 +836,7 @@ impl App {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx2.request_repaint());
         dbg_t("observe + thumb thread spawned");
         assoc::refresh_if_registered();
+        native_host::refresh_if_registered();
         let show_default_prompt = settings.default_prompt == "ask" && !assoc::is_default();
         dbg_t("registry checks done");
         let mut app = App {
@@ -978,11 +984,13 @@ impl App {
             sort_rx,
             sort_busy: false,
             sub_autoselected_for: None,
+            sub_user_off: false,
             sub_seen: Default::default(),
             sub_generated: Default::default(),
             sub_sources: HashMap::new(),
             sub_titles: HashMap::new(),
             sub_reloading: false,
+            sub_needs_reload: Default::default(),
             sub_tx,
             sub_rx,
             show_trans_settings: false,
@@ -1169,6 +1177,23 @@ fn main() {
         }
     }
     dbg_t("main() entered");
+    // 瀏覽器擴充功能 Native Messaging / 登錄命令:不載入 libmpv 與 GUI,處理完立刻結束
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if native_host::is_native_host_invocation(&raw_args) {
+        native_host::run();
+        return;
+    }
+    if raw_args.first().and_then(|a| a.to_str()) == Some("--register-browser-ext") {
+        if let Err(e) = native_host::register() {
+            fatal(&format!("無法登錄瀏覽器擴充功能橋接:\n{e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    if raw_args.first().and_then(|a| a.to_str()) == Some("--unregister-browser-ext") {
+        let _ = native_host::unregister();
+        return;
+    }
     #[cfg(feature = "alloc-stats")]
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(10));

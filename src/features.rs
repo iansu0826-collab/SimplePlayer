@@ -393,7 +393,14 @@ impl App {
             }
         }
         if let Some(id) = primary_sub {
-            self.sid = id;
+            if self.sub_user_off {
+                // 使用者已手動關閉字幕:攔截在途的非同步 sub-add select 或 mpv 自動選軌
+                dbg_t(&format!("apply_tracks: clearing unexpected primary_sub={id} while sub_user_off=true"));
+                self.mpv.set_str("sid", "no");
+                self.sid = "no".into();
+            } else {
+                self.sid = id;
+            }
             self.sub_reloading = false;
         }
         for t in list.as_array().iter().take(200) {
@@ -447,6 +454,16 @@ impl App {
             self.aid = v;
         } else {
             self.sid = v;
+            self.sub_user_off = id.is_none();
+            self.sub_autoselected_for = self.cur_path.clone();
+            self.sub_reloading = false;
+            if let Some(tid) = id {
+                if self.sub_needs_reload.remove(&tid) {
+                    self.mpv.command_async(&["sub-reload", &tid.to_string()]);
+                    self.sub_reloading = true;
+                }
+            }
+            self.update_bilingual();
         }
         let label = match id {
             None => "關閉".to_string(),
@@ -480,6 +497,7 @@ impl App {
     pub(crate) fn toggle_sub_visibility(&mut self) {
         self.sub_visible = !self.sub_visible;
         self.mpv.set_flag("sub-visibility", self.sub_visible);
+        self.mpv.set_flag("secondary-sub-visibility", self.sub_visible);
         self.osd(if self.sub_visible { "顯示字幕" } else { "隱藏字幕" });
     }
 
@@ -490,6 +508,8 @@ impl App {
         }
         let ps = p.to_string_lossy().into_owned();
         if self.mpv.command(&["sub-add", &ps, "select"]).is_ok() {
+            self.sub_user_off = false;
+            self.sub_autoselected_for = self.cur_path.clone();
             self.osd(format!("已載入字幕: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         } else {
             self.osd("無法載入字幕檔");

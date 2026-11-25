@@ -68,6 +68,10 @@ SimplePlayer.exe [影片或資料夾...]
 - **A-B 循環**:按 A 設定 A 點、再按一次設定 B 點,之後在兩點之間反覆播放;第三次按 A 取消。進度條上會標出循環區段。
 - **複製畫面到剪貼簿**:Ctrl+C,以影片原始解析度複製(不含字幕與 OSD),可直接貼到小畫家、Word、聊天軟體。
 - **網址串流**:Ctrl+U 輸入網址,或直接 Ctrl+V 貼上網址。支援直接的影片連結,以及 YouTube 等 yt-dlp 支援的網站(需要 `yt-dlp` 資料夾與 `deno.exe`)。YouTube 的章節、標題會一起帶入。網路串流也有進度條縮圖預覽。YouTube 改版導致無法播放時,用「設定 → 更新 yt-dlp」。YouTube 顯示「Sign in to confirm you're not a bot」(IP 被 YouTube 當成機器人,常伴隨 HTTP 429)時,可在設定視窗的「進階 → YouTube 登入」選擇讀取 Firefox / Edge / Chrome 的登入狀態或指定 cookies.txt(預設關閉,只用在 YouTube 網址:一般播放、預先解析與播放清單匯入);讀取失敗時自動改用未登入。yt-dlp 官方提醒帳號有可能被 YouTube 標記,建議用不重要的帳號。
+- **Chromium 瀏覽器擴充功能**(`browser-extension\`):適用於 Chrome / Edge / Brave / Vivaldi 等 Chromium 瀏覽器(Manifest V3)。
+  - 啟用方式:開啟簡易播放器 → 設定(`Ctrl+,`) → 進階 → 點選「啟用瀏覽器擴充功能連結」(或雙擊 `browser-extension\register.bat`,不需系統管理員權限),再到瀏覽器 `chrome://extensions`(Edge 為 `edge://extensions`)開啟「開發人員模式」並「載入未封裝項目」選擇 `browser-extension` 資料夾。
+  - 使用方式:在任何網頁對著 YouTube / Bilibili 影片連結或縮圖按右鍵,或在 YouTube / Bilibili 播放畫面上單擊右鍵,點選「在簡易播放器中開啟」即可直接播放;點選網址列旁的擴充功能圖示也可查看連線狀態、一鍵在目前視窗或新視窗開啟目前分頁影片,並可開關「開啟時自動暫停瀏覽器中的影片」。
+  - 播放器已經開啟(且為「在目前視窗播放」模式)時會直接轉交給現有視窗,搬移播放器資料夾時啟動會自動更新登錄路徑。
 - **YouTube 播放清單**:貼上或開啟含 `list=` 的網址(或「設定 → 匯入 YouTube 播放清單…」)會匯入整份清單,清單視窗顯示影片標題、可以搜尋。
   - 長清單先讀第一頁(約 100 部,幾秒)就開始播,其餘在背景讀完再補上,不會打斷正在播的影片。一般清單最多 2000 部,自動產生的合輯(`list=RD...`)最多 500 部。
   - 從清單中某部影片開的網址(`watch?v=...&list=...`)會立刻播那部,清單讀完後定位在它。
@@ -169,6 +173,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 ## 安全性
 
 - **外部輸入白名單**:命令列、程式間轉交、拖放、貼上只接受一般檔案路徑,以及 http / https / rtsp / rtmp / mms 網址;`av://`、`lavfi://`、`edl://`、`file://` 等 mpv 特殊協定一律拒絕。
+- **瀏覽器擴充功能橋接**:使用 Chromium 官方 Native Messaging 協定(不註冊全域自訂 URL 協定,避免任意網頁觸發),登錄檔只寫入目前使用者的 HKCU 並限定固定擴充功能 ID;橋接模式不載入 libmpv,限制訊息大小 16KB 且只接受 YouTube / Bilibili 白名單網域的 http(s) 網址。
 - **程式間轉交**:Windows 具名管道的權限只授予目前使用者,並拒絕遠端連線;兩端都會確認對方是同一使用者、同一工作階段的程式(防止別人搶先建立同名管道騙取檔案清單),轉交時只允許對方識別、不能冒用身分。「開新視窗」模式用來合併多選的管道閒置 2 秒就關閉,不會一直開著。轉交方等接收方讀完才關閉連線,同時開啟多個檔案也不會遺失。超過 64MB 的訊息整份丟棄,清單最多 10 萬筆。
 - **設定檔**:接受開頭有 BOM 的 UTF-8(記事本存檔),不會因此被當成損毀而回到預設值。
 - **DLL 載入**:只從執行檔資料夾與系統資料夾載入,不搜尋目前工作目錄與 PATH(防 DLL 植入)。
@@ -203,4 +208,4 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。
-- 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(介面與輸入)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock / BilibiliSponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)。
+- 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(介面與輸入)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock / BilibiliSponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)、`src/native_host.rs`(Chromium Native Messaging 橋接與登錄)、`browser-extension\`(Chromium Manifest V3 瀏覽器擴充功能)。
