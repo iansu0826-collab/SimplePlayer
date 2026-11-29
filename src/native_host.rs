@@ -381,12 +381,14 @@ mod imp {
             return;
         };
         let mp = manifest_path();
-        let needs_update = std::fs::read_to_string(&mp)
+        let registered = std::fs::read_to_string(&mp)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(|p| !p.eq_ignore_ascii_case(&exe)))
-            .unwrap_or(true);
-        if needs_update {
+            .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(str::to_string));
+        // 只在原本登錄的執行檔已經不在(播放器被搬走)時更新;
+        // 否則啟動另一份(開發版、可攜版)會默默把瀏覽器連結搶過去
+        let same = registered.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&exe));
+        if !same && crate::assoc::registered_exe_gone(registered.as_deref()) {
             let _ = register();
         }
     }

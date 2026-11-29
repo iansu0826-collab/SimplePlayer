@@ -13,7 +13,16 @@
 5. 詢問是否下載 YouTube 支援:`yt-dlp`(官方免解壓版,放在 `yt-dlp` 資料夾;比單一執行檔版每次啟動快約 1 秒)與 `deno.exe`(yt-dlp 需要 Deno 這個 JavaScript 執行環境才能完整支援 YouTube),約 140 MB;30 秒內沒回應會自動下載。
 6. `cargo build --release`,並把 `SimplePlayer.exe` 與上述檔案放到 `dist\SimplePlayer\`。
 
-第一次編譯要下載並編譯相依套件,約需數分鐘。**`SimplePlayer.exe`、`libmpv-2.dll`(以及 `yt-dlp` 資料夾、`deno.exe`)必須放在同一個資料夾。**
+第一次編譯要下載並編譯相依套件,約需數分鐘。之後只改程式碼時,重新編譯約 30 秒(16 執行緒的 CPU)。
+
+**編譯加速**(已設定好,`cargo build --release` 自動套用):
+
+- `Cargo.toml` 的 release 設定使用 ThinLTO(`lto = "thin"`)與 `codegen-units = 16`,LLVM 最佳化分成 16 份平行處理;舊設定(fat LTO、`codegen-units = 1`)整段只能用單一核心。實測改一個檔案後重新編譯由約 1 分 50 秒降到約 30 秒,執行檔約大 10%(播放的重活在 libmpv,效能差異可忽略)。
+- `.cargo/config.toml` 改用 Rust 工具鏈內建的 `rust-lld` 連結器(多執行緒,比 MSVC `link.exe` 快)。若你的環境用 `rust-lld` 連結失敗,刪掉 `.cargo/config.toml` 就會改回 `link.exe`。
+- Cargo 預設就會用上所有 CPU 核心(`-j` 等於核心數)。rustc 與 LLVM 不使用 GPU 編譯,顯示卡對編譯速度沒有幫助。
+- 平常開發只想檢查錯誤時用 `cargo check`(不產生機器碼,幾秒內完成)。
+
+**`SimplePlayer.exe`、`libmpv-2.dll`(以及 `yt-dlp` 資料夾、`deno.exe`)必須放在同一個資料夾。**
 自動下載 libmpv 失敗時,到 <https://github.com/shinchiro/mpv-winbuild-cmake/releases> 下載 `mpv-dev-x86_64-*.7z`,把裡面的 `libmpv-2.dll` 放進 `libs\` 資料夾再重跑即可。
 
 ## 使用
@@ -71,7 +80,7 @@ SimplePlayer.exe [影片或資料夾...]
 - **Chromium 瀏覽器擴充功能**(`browser-extension\`):適用於 Chrome / Edge / Brave / Vivaldi 等 Chromium 瀏覽器(Manifest V3)。
   - 啟用方式:開啟簡易播放器 → 設定(`Ctrl+,`) → 進階 → 點選「啟用瀏覽器擴充功能連結」(或雙擊 `browser-extension\register.bat`,不需系統管理員權限),再到瀏覽器 `chrome://extensions`(Edge 為 `edge://extensions`)開啟「開發人員模式」並「載入未封裝項目」選擇 `browser-extension` 資料夾。
   - 使用方式:在任何網頁對著 YouTube / Bilibili 影片連結或縮圖按右鍵,或在 YouTube / Bilibili 播放畫面上單擊右鍵,點選「在簡易播放器中開啟」即可直接播放;點選網址列旁的擴充功能圖示也可查看連線狀態、一鍵在目前視窗或新視窗開啟目前分頁影片,並可開關「開啟時自動暫停瀏覽器中的影片」。
-  - 播放器已經開啟(且為「在目前視窗播放」模式)時會直接轉交給現有視窗,搬移播放器資料夾時啟動會自動更新登錄路徑。
+  - 播放器已經開啟(且為「在目前視窗播放」模式)時會直接轉交給現有視窗,搬移播放器資料夾時啟動會自動更新登錄路徑(只在原本登錄的 `SimplePlayer.exe` 已經不在時才更新,同時放著另一份播放器,例如可攜版或開發版,啟動時不會把連結搶走;要改用另一份請在它的設定按「重新註冊連結」)。「設為預設播放器」的檔案關聯也是同樣規則。
 - **YouTube 播放清單**:貼上或開啟含 `list=` 的網址(或「設定 → 匯入 YouTube 播放清單…」)會匯入整份清單,清單視窗顯示影片標題、可以搜尋。
   - 長清單先讀第一頁(約 100 部,幾秒)就開始播,其餘在背景讀完再補上,不會打斷正在播的影片。一般清單最多 2000 部,自動產生的合輯(`list=RD...`)最多 500 部。
   - 從清單中某部影片開的網址(`watch?v=...&list=...`)會立刻播那部,清單讀完後定位在它。
@@ -204,7 +213,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_DEBUG_LOG=1` 輸出縮放與章節的偵錯訊息,以及啟動各階段的計時(載入 libmpv、建立視窗、mpv 初始化、第一個影片畫面等)與播放中每 5 秒的畫面統計。release 版沒有主控台,要把 stderr 導向檔案才看得到。
 - `SP_DEBUG_QUIT_SECS=N`:第一個影片畫面出現 N 秒後自動關閉(沒開檔案時從啟動起算),搭配 `SP_DEBUG_LOG` 做重複量測。
 - `SP_DEBUG_SORT=modified,reverse,name,...`:清單建好後依序執行排序並印出結果(name / created / modified / random / reverse),測試排序用。
-- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
+- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)/ `suboff`(關閉字幕)/ `subvis`(切換字幕顯示)、`--native-host`(從 stdin 讀 Native Messaging 訊息,測試瀏覽器橋接)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。

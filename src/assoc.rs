@@ -6,6 +6,22 @@
 
 pub const PROGID: &str = "SimplePlayer.Video";
 
+/// 從登錄的開啟命令(`"C:\path\SimplePlayer.exe" "%1"`)取出執行檔路徑。
+pub fn exe_from_command(cmd: &str) -> Option<&str> {
+    let cmd = cmd.trim();
+    let exe = match cmd.strip_prefix('"') {
+        Some(rest) => &rest[..rest.find('"')?],
+        None => cmd.split_whitespace().next()?,
+    };
+    (!exe.is_empty()).then_some(exe)
+}
+
+/// 已登錄的執行檔是否已經不在了(被搬走或刪除),這時才由目前這份程式接手登錄。
+/// 只要原本登錄的那份還在,就不要因為另一份(例如開發版、可攜版)啟動而把登錄搶走。
+pub fn registered_exe_gone(registered: Option<&str>) -> bool {
+    registered.map_or(true, |p| !std::path::Path::new(p).is_file())
+}
+
 #[cfg(windows)]
 mod imp {
     use super::PROGID;
@@ -172,7 +188,10 @@ mod imp {
         let multi = open_read(&format!(r"Software\Classes\{PROGID}\shell\open"))
             .and_then(|k| get_str(&k, Some("MultiSelectModel")))
             .unwrap_or_default();
-        if !cur.contains(&exe) || multi != "Player" {
+        // 只有原本登錄的執行檔不見了才改登錄為目前這份;舊版登錄缺少 MultiSelectModel 時,
+        // 由登錄的那份程式自己補上
+        let gone = super::registered_exe_gone(super::exe_from_command(&cur));
+        if gone || (cur.contains(&exe) && multi != "Player") {
             let _ = register();
         }
     }
@@ -200,3 +219,24 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_exe_from_open_command() {
+        assert_eq!(exe_from_command(r#""D:\Tools\SimplePlayer 簡易播放器\SimplePlayer.exe" "%1""#), Some(r"D:\Tools\SimplePlayer 簡易播放器\SimplePlayer.exe"));
+        assert_eq!(exe_from_command(r"C:\sp\SimplePlayer.exe %1"), Some(r"C:\sp\SimplePlayer.exe"));
+        assert_eq!(exe_from_command(""), None);
+        assert_eq!(exe_from_command(r#""unterminated"#), None);
+    }
+
+    #[test]
+    fn only_takes_over_when_registered_exe_is_gone() {
+        let me = std::env::current_exe().unwrap();
+        assert!(!registered_exe_gone(Some(&me.to_string_lossy())));
+        assert!(registered_exe_gone(Some(r"Z:\no\such\SimplePlayer.exe")));
+        assert!(registered_exe_gone(None));
+    }
+}

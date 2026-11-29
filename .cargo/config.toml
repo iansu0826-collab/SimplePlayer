@@ -1,0 +1,5 @@
+# 編譯加速設定(cargo build 自動套用)
+# - jobs 預設就是所有 CPU 核心,不另外限制
+# - rust-lld:Rust 工具鏈內建的 LLVM 連結器,多執行緒連結,比 MSVC link.exe 快
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

@@ -1,11 +1,11 @@
 [package]
 name = "simpleplayer"
-version = "1.0.11"
+version = "1.0.12"
 edition = "2021"
 description = "libmpv based video player"
 
 [features]
-# 皜祈岫??蝯梯? Rust 蝡舐??蝵桐葉???園?(SP_DEBUG_LOG ?? 10 蝘撓??
+# 測試用:統計 Rust 端的記憶體配置量(設定 SP_DEBUG_LOG 時每 10 秒輸出一次)
 alloc-stats = []
 
 [dependencies]
@@ -30,12 +30,15 @@ winres = "0.1"
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-# ?粹??亦???銝??????瑁?瑼?蝝?20%(蝔?瘝??典 catch_unwind)
+# 編譯加速(1.0.12):ThinLTO + 16 個 codegen unit,讓 LLVM 最佳化與連結用滿多核心。
+# 只改一個檔案的重新編譯由約 1 分 50 秒降到約 30 秒(16 執行緒);執行檔約大 10%,
+# 播放的重活在 libmpv,Rust 端效能差異可忽略。
+lto = "thin"
+codegen-units = 16
+# 出錯時直接結束,執行檔小約 20%(程式沒有用到 catch_unwind)
 panic = "abort"
-codegen-units = 1
 strip = true
 
-# eframe 0.37 ???GL ?芸?????Windows 銝??ANGLE / Direct3D 11 蝜芸?),閬?vendor/eframe
+# eframe 0.37 的 OpenGL 初始化不會優先使用 EGL(Windows 上的 ANGLE / Direct3D 11 繪圖),所以用修改過的 vendor/eframe
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
