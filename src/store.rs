@@ -220,6 +220,30 @@ pub struct Settings {
     /// YouTube Music(music.youtube.com)的網址也用音樂畫面
     #[serde(default = "default_true")]
     pub ytmusic_view: bool,
+    /// 線上歌詞的來源(依優先順序;只列出啟用的):lrclib / netease / qq / kugou
+    pub lyr_sources: Vec<String>,
+    /// 線上找到的簡體歌詞轉成繁體顯示(中文介面)
+    pub lyr_to_trad: bool,
+    /// 歌詞外觀:字級(px)、目前這句的放大倍數、字型(空 = 預設的中文字型)、
+    /// 動畫(none / smooth / fade / zoom / glow)、對齊(left / center)、目前這句的顏色、顯示翻譯、長句換行
+    pub lyr_size: f32,
+    pub lyr_scale: f32,
+    pub lyr_font: String,
+    pub lyr_anim: String,
+    pub lyr_align: String,
+    pub lyr_color: [u8; 3],
+    pub lyr_translation: bool,
+    pub lyr_wrap: bool,
+    /// 音樂畫面的動態背景:效果(off / aurora / pulse / particles / bars / cover)、亮度、飽和度、
+    /// 模糊、速度、隨音樂律動、顏色(cover / accent / custom)與自訂顏色
+    pub mbg_effect: String,
+    pub mbg_brightness: f32,
+    pub mbg_saturation: f32,
+    pub mbg_blur: f32,
+    pub mbg_speed: f32,
+    pub mbg_reactive: bool,
+    pub mbg_color: String,
+    pub mbg_custom: [u8; 3],
     /// 手機遙控:開啟、連接埠、網址裡的存取碼
     #[serde(default)]
     pub remote_enabled: bool,
@@ -327,6 +351,24 @@ impl Default for Settings {
             audio_view: true,
             lrclib_auto: false,
             ytmusic_view: true,
+            lyr_sources: default_lyr_sources(),
+            lyr_to_trad: true,
+            lyr_size: 16.0,
+            lyr_scale: 1.2,
+            lyr_font: String::new(),
+            lyr_anim: "smooth".into(),
+            lyr_align: "left".into(),
+            lyr_color: [0xff, 0x45, 0x45],
+            lyr_translation: true,
+            lyr_wrap: true,
+            mbg_effect: "aurora".into(),
+            mbg_brightness: 0.6,
+            mbg_saturation: 1.0,
+            mbg_blur: 0.6,
+            mbg_speed: 1.0,
+            mbg_reactive: false,
+            mbg_color: "cover".into(),
+            mbg_custom: [0x4a, 0x6c, 0xff],
             remote_enabled: false,
             remote_port: default_remote_port(),
             remote_token: String::new(),
@@ -383,6 +425,31 @@ impl Settings {
             s.remote_token.clear();
         }
         s.wt_name = crate::features::clip_text(s.wt_name.trim(), 40);
+        // 歌詞與音樂背景
+        let ids: Vec<String> = crate::lyrics::sources_from(&s.lyr_sources).iter().map(|x| x.id().to_string()).collect();
+        s.lyr_sources = ids;
+        let fix = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        s.lyr_size = fix(s.lyr_size, 10.0, 48.0, 16.0);
+        s.lyr_scale = fix(s.lyr_scale, 1.0, 2.0, 1.2);
+        if s.lyr_font.len() > 200 || s.lyr_font.contains(char::is_control) {
+            s.lyr_font.clear();
+        }
+        if !["none", "smooth", "fade", "zoom", "glow"].contains(&s.lyr_anim.as_str()) {
+            s.lyr_anim = "smooth".into();
+        }
+        if !["left", "center"].contains(&s.lyr_align.as_str()) {
+            s.lyr_align = "left".into();
+        }
+        if !["off", "aurora", "pulse", "particles", "bars", "cover"].contains(&s.mbg_effect.as_str()) {
+            s.mbg_effect = "aurora".into();
+        }
+        if !["cover", "accent", "custom"].contains(&s.mbg_color.as_str()) {
+            s.mbg_color = "cover".into();
+        }
+        s.mbg_brightness = fix(s.mbg_brightness, 0.0, 1.0, 0.6);
+        s.mbg_saturation = fix(s.mbg_saturation, 0.0, 1.5, 1.0);
+        s.mbg_blur = fix(s.mbg_blur, 0.0, 1.0, 0.6);
+        s.mbg_speed = fix(s.mbg_speed, 0.1, 3.0, 1.0);
         s.wt_media_dirs.retain(|d| d.len() <= 1024 && !d.contains(char::is_control) && std::path::Path::new(d).is_absolute());
         s.wt_media_dirs.truncate(20);
         if s.wt_last_host.len() > 255 || s.wt_last_host.contains(char::is_control) {
@@ -697,6 +764,10 @@ impl ResumeDb {
         });
         self.items = merged;
     }
+}
+
+fn default_lyr_sources() -> Vec<String> {
+    ["lrclib", "netease", "qq", "kugou"].iter().map(|s| s.to_string()).collect()
 }
 
 fn default_pause() -> String {

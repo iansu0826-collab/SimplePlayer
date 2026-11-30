@@ -21,6 +21,11 @@ fn s2t() -> Option<&'static ferrous_opencc::OpenCC> {
     static C: OnceLock<Option<ferrous_opencc::OpenCC>> = OnceLock::new();
     C.get_or_init(|| ferrous_opencc::OpenCC::from_config(ferrous_opencc::config::BuiltinConfig::S2t).ok()).as_ref()
 }
+/// 簡體字 → 繁體字(不換用語;歌詞用)
+pub fn to_traditional(s: &str) -> String {
+    s2t().map(|c| c.convert(s)).unwrap_or_else(|| s.to_string())
+}
+
 /// 文字轉成繁體台灣用語(字典載入失敗時原樣回傳)
 pub fn to_taiwan(s: &str) -> String {
     s2twp().map(|c| c.convert(s)).unwrap_or_else(|| s.to_string())

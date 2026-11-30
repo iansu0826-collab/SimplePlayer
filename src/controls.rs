@@ -283,7 +283,7 @@ impl App {
                 if ui.checkbox(&mut ao, self.with_key(t!("只播放聲音", "Audio only"), Act::AudioOnly)).on_hover_text(t!("關閉畫面、只播放聲音(省電;網址仍會下載影像)", "Turn the picture off and only play sound (saves power; URLs still download the video)")).changed() {
                     self.toggle_audio_only();
                 }
-                if self.audio_mode().is_some() && ui.button(self.with_key(t!("從 LRCLIB 找歌詞", "Find lyrics on LRCLIB"), Act::FindLyrics)).on_hover_text(t!("用歌名、演出者與長度到 lrclib.net 找同步歌詞", "Look up synced lyrics on lrclib.net by title, artist and length")).clicked() {
+                if self.audio_mode().is_some() && ui.button(self.with_key(t!("線上找歌詞…", "Find lyrics online…"), Act::FindLyrics)).on_hover_text(t!("用歌名、演出者與長度到各歌詞網站找同步歌詞,列出所有版本讓你選", "Look up synced lyrics on the lyrics sites by title, artist and length, and list every version to choose from")).clicked() {
                     ui.close();
                     self.audio_online_lyrics(true);
                 }

@@ -66,7 +66,19 @@ impl App {
                     }
                 }
                 mpv::EV_GET_PROPERTY_REPLY => {
-                    if ud == features::AGC_UD {
+                    if ud == features::VIZ_UD {
+                        let mut json = None;
+                        if err >= 0 && !data.is_null() {
+                            let ev = unsafe { &*(data as *const mpv::EventProperty) };
+                            if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
+                                let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
+                                if !p.is_null() {
+                                    json = Some(unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
+                                }
+                            }
+                        }
+                        self.audio.bg.on_meta(json.as_deref());
+                    } else if ud == features::AGC_UD {
                         let mut json = None;
                         if err >= 0 && !data.is_null() {
                             let ev = unsafe { &*(data as *const mpv::EventProperty) };

@@ -424,7 +424,7 @@ impl App {
         act
     }
 
-    fn apply_tab_action(&mut self, a: TabAction) {
+    pub(crate) fn apply_tab_action(&mut self, a: TabAction) {
         match a {
             TabAction::View(i) => {
                 if i != self.view_tab {

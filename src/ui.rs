@@ -656,6 +656,8 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.remote_window(&ctx);
         self.wt_window(&ctx);
+        self.lyrics_picker_window(&ctx);
+        self.lyrics_font_tick(&ctx);
         self.danmaku_settings_window(&ctx);
         self.apply_on_top(&ctx);
         self.apply_ui_scale(&ctx);
@@ -1064,6 +1066,57 @@ impl App {
                         if let Some((addr, code)) = v.rsplit_once(':') {
                             self.wt_debug_join(addr, code);
                         }
+                    } else if *act == "rename" {
+                        // 1.3.0 測試:打開重新命名視窗
+                        self.show_playlist = true;
+                        let i = self.view_tab;
+                        self.apply_tab_action(crate::playlist::TabAction::StartRename(i));
+                    } else if *act == "tabs" {
+                        let t: Vec<String> = self.tabs.iter().map(|t| format!("{}(saved={},wt={},n={})", t.name, t.saved, t.wt, t.items.len())).collect();
+                        eprintln!("tabs primary={} slot={} play_tab={} {:?} rename={:?}", crate::is_primary(), crate::instance_slot(), self.play_tab, t, self.tab_rename.as_ref().map(|r| (&r.1, r.2)));
+                    } else if let Some(n) = act.strip_prefix("save:").and_then(|v| v.parse::<usize>().ok()) {
+                        self.set_tab_saved(n, true);
+                    } else if let Some(i) = act.strip_prefix("rm:").and_then(|v| v.parse::<usize>().ok()) {
+                        self.row_edit(self.play_tab, crate::playlist::RowEdit::Remove(i));
+                    } else if let Some((a, b)) = act.strip_prefix("mv:").and_then(|v| v.split_once(':')) {
+                        if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                            self.row_edit(self.play_tab, crate::playlist::RowEdit::Move(a, b));
+                        }
+                    } else if let Some(i) = act.strip_prefix("playv:").and_then(|v| v.parse::<usize>().ok()) {
+                        self.view_tab = self.play_tab;
+                        self.play_from_view(i);
+                    } else if let Some(p) = act.strip_prefix("add:") {
+                        self.open_paths(vec![PathBuf::from(p)], true);
+                    } else if let Some(v) = act.strip_prefix("mbg:") {
+                        let old = crate::musicbg::wants_meter(&self.settings);
+                        match v {
+                            "reactive" => self.settings.mbg_reactive = !self.settings.mbg_reactive,
+                            e => self.settings.mbg_effect = e.to_string(),
+                        }
+                        if crate::musicbg::wants_meter(&self.settings) != old {
+                            self.apply_af();
+                        }
+                        eprintln!("mbg effect={} reactive={} af={:?}", self.settings.mbg_effect, self.settings.mbg_reactive, self.mpv.get_string("af"));
+                    } else if *act == "mbginfo" {
+                        eprintln!("mbg {}", self.audio.bg.debug());
+                    } else if let Some((k, v)) = act.strip_prefix("lyr:").and_then(|v| v.split_once('=')) {
+                        match k {
+                            "anim" => self.settings.lyr_anim = v.into(),
+                            "size" => self.settings.lyr_size = v.parse().unwrap_or(16.0),
+                            "scale" => self.settings.lyr_scale = v.parse().unwrap_or(1.2),
+                            "align" => self.settings.lyr_align = v.into(),
+                            "font" => self.settings.lyr_font = v.into(),
+                            "trans" => self.settings.lyr_translation = v == "1",
+                            "src" => self.settings.lyr_sources = v.split('+').map(str::to_string).collect(),
+                            _ => {}
+                        }
+                        eprintln!("lyr {k}={v} font_loaded={:?}", self.lyr_font_loaded);
+                    } else if *act == "lyrpick" {
+                        self.audio_online_lyrics(true);
+                    } else if let Some(i) = act.strip_prefix("lyruse:").and_then(|v| v.parse::<usize>().ok()) {
+                        self.lyrics_debug_use(i);
+                    } else if let Some(d) = act.strip_prefix("lyrnudge:").and_then(|v| v.parse::<f64>().ok()) {
+                        self.lyrics_nudge(d);
                     } else if *act == "wtinfo" {
                         eprintln!("wt: {}", self.wt_debug());
                     } else if *act == "pause" {

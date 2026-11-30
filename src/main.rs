@@ -59,7 +59,8 @@ mod sites;
 mod keymap;
 mod sleep;
 mod audioview;
-mod lrclib;
+mod lyrics;
+mod musicbg;
 mod net;
 mod remote;
 mod together;
@@ -331,6 +332,11 @@ fn pictures_dir() -> PathBuf {
 }
 
 fn setup_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(build_fonts(None));
+}
+
+/// 字型設定:系統的中文字型當備用字型;`lyrics` = 歌詞用的字型(家族 "lyrics",缺字時用中文字型)
+pub(crate) fn build_fonts(lyrics: Option<(&Path, u32)>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut cands: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
@@ -363,7 +369,15 @@ fn setup_fonts(ctx: &egui::Context) {
             break;
         }
     }
-    ctx.set_fonts(fonts);
+    if let Some((p, idx)) = lyrics {
+        if let Some(map) = fontmap::MappedFile::open(p) {
+            fonts.font_data.insert("lyrics".to_owned(), Arc::new(egui::FontData::from_blob(Arc::new(map), idx)));
+            let mut list = vec!["lyrics".to_owned()];
+            list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+            fonts.families.insert(egui::FontFamily::Name("lyrics".into()), list);
+        }
+    }
+    fonts
 }
 
 fn make_icon() -> egui::IconData {
@@ -735,6 +749,9 @@ struct App {
     promote_check: Instant,
     /// pl_rev 的快取(計算時間、值)
     pl_rev_cache: Option<(Instant, u64)>,
+    /// 歌詞字型:已經可以使用的(字型名稱)、這一格剛設定、下一格才生效的
+    lyr_font_loaded: Option<String>,
+    lyr_font_pending: Option<Option<String>>,
     /// 重新命名中的分頁與輸入框內容
     tab_rename: Option<(usize, String, bool)>,
     // 播放清單排序(見 sort.rs)
@@ -1155,6 +1172,8 @@ impl App {
             tabs_sig: (0, 0, 0),
             promote_check: Instant::now(),
             pl_rev_cache: None,
+            lyr_font_loaded: None,
+            lyr_font_pending: None,
             tab_rename: None,
             sort_tx,
             sort_rx,

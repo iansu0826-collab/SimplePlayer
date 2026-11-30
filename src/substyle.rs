@@ -230,6 +230,74 @@ fn system_fonts() -> Vec<String> {
     out
 }
 
+/// 字型家族 → (字型檔, .ttc 裡的第幾個字型)。從登錄檔的值讀取,不含樣式(粗體等)的優先
+#[cfg(windows)]
+pub fn font_file(family: &str) -> Option<(PathBuf, u32)> {
+    use windows_sys::Win32::System::Registry::*;
+    static F: std::sync::OnceLock<HashMap<String, (PathBuf, u32, bool)>> = std::sync::OnceLock::new();
+    let map = F.get_or_init(|| {
+        let mut m: HashMap<String, (PathBuf, u32, bool)> = HashMap::new();
+        let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+        let user = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Fonts"));
+        let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            unsafe {
+                let mut hk: HKEY = std::ptr::null_mut();
+                if RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+                    continue;
+                }
+                for i in 0..5000u32 {
+                    let mut name = vec![0u16; 512];
+                    let mut len = name.len() as u32;
+                    let mut data = vec![0u16; 520];
+                    let mut dlen = (data.len() * 2) as u32;
+                    let mut ty = 0u32;
+                    let r = RegEnumValueW(hk, i, name.as_mut_ptr(), &mut len, std::ptr::null_mut(), &mut ty, data.as_mut_ptr() as *mut u8, &mut dlen);
+                    if r != 0 {
+                        break;
+                    }
+                    if ty != REG_SZ && ty != REG_EXPAND_SZ {
+                        continue;
+                    }
+                    let file = String::from_utf16_lossy(&data[..(dlen as usize / 2)]).trim_end_matches('\0').trim().to_string();
+                    let l = file.to_ascii_lowercase();
+                    if !(l.ends_with(".ttf") || l.ends_with(".ttc") || l.ends_with(".otf")) || file.contains("..") {
+                        continue;
+                    }
+                    let path = if std::path::Path::new(&file).is_absolute() {
+                        PathBuf::from(&file)
+                    } else {
+                        let p = win.join(&file);
+                        match &user {
+                            Some(u) if !p.exists() && u.join(&file).exists() => u.join(&file),
+                            _ => p,
+                        }
+                    };
+                    let n = String::from_utf16_lossy(&name[..len as usize]);
+                    let n = n.split(" (").next().unwrap_or("").to_string();
+                    for (idx, fam) in n.split(" & ").enumerate() {
+                        let fam = fam.trim();
+                        let base = strip_style(fam);
+                        let styled = base != fam && !fam.ends_with("Regular");
+                        let better = m.get(&base).is_none_or(|(_, _, s)| *s && !styled);
+                        if !base.is_empty() && better {
+                            m.insert(base, (path.clone(), idx as u32, styled));
+                        }
+                    }
+                }
+                RegCloseKey(hk);
+            }
+        }
+        m
+    });
+    map.get(family).map(|(p, i, _)| (p.clone(), *i))
+}
+
+#[cfg(not(windows))]
+pub fn font_file(_family: &str) -> Option<(PathBuf, u32)> {
+    None
+}
+
 #[cfg(not(windows))]
 fn system_fonts() -> Vec<String> {
     vec!["Noto Sans CJK TC".into(), "Noto Sans".into(), "DejaVu Sans".into()]

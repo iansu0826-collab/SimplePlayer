@@ -5,19 +5,52 @@
 //!   沒有封面時畫一個音符圖示。
 //! - 歌詞:同資料夾、同檔名的 `.lrc`(掃描資料夾時已當成外部字幕加入 mpv),在背景讀取並解析,
 //!   目前這句以強調色顯示並平滑捲動。
-//! - 線上歌詞:沒有 .lrc 時可從 LRCLIB 查詢(`lrclib.rs`;自動查詢預設關閉)。
+//! - 線上歌詞:沒有 .lrc 時可從 LRCLIB / 網易雲 / QQ 音樂 / 酷狗查詢(`lyrics/`;自動查詢預設關閉),
+//!   「歌詞來源」視窗列出所有找到的版本,可以換一個並微調時間。
 //! - 「只播放聲音」:影片也能把畫面關掉(mpv 的 vid=no),省下解碼與繪圖的資源。
 
 use super::*;
 use std::sync::mpsc::{Receiver, Sender};
 
-/// 有時間標記的歌詞(依時間排序)
-#[derive(Debug, Default, PartialEq)]
+/// 歌詞(依時間排序)。`trans` 與 `lines` 一一對應(沒有翻譯的是空字串);
+/// `synced = false` 是沒有時間標記的純文字歌詞(時間都是 0,不捲動)。
+#[derive(Debug, PartialEq, Clone)]
 pub struct Lyrics {
     pub lines: Vec<(f64, String)>,
+    pub trans: Vec<String>,
+    pub synced: bool,
+}
+
+impl Default for Lyrics {
+    fn default() -> Self {
+        Lyrics { lines: Vec::new(), trans: Vec::new(), synced: true }
+    }
 }
 
 impl Lyrics {
+    /// 沒有時間標記的歌詞
+    pub fn plain(text: &str) -> Option<Lyrics> {
+        let lines: Vec<(f64, String)> = text.lines().take(5000).map(|l| (0.0, features::clip_text(l.trim(), 300))).collect();
+        let first = lines.iter().position(|(_, s)| !s.is_empty())?;
+        let lines = lines[first..].to_vec();
+        Some(Lyrics { trans: vec![String::new(); lines.len()], lines, synced: false })
+    }
+
+    /// 把翻譯(另一份 LRC)依時間對到每一句
+    pub fn attach_translation(&mut self, tr: &Lyrics) {
+        self.trans = self
+            .lines
+            .iter()
+            .map(|(t, s)| {
+                if s.is_empty() {
+                    return String::new();
+                }
+                let i = tr.lines.partition_point(|(x, _)| *x < t - 0.15);
+                tr.lines.get(i).filter(|(x, ts)| (x - t).abs() <= 0.15 && ts != s && !ts.trim().is_empty()).map(|(_, ts)| ts.clone()).unwrap_or_default()
+            })
+            .collect();
+    }
+
     /// 時間 t 時正在唱的那一句(還沒到第一句 = None)
     pub fn current(&self, t: f64) -> Option<usize> {
         let n = self.lines.partition_point(|(s, _)| *s <= t + 1e-6);
@@ -88,7 +121,7 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
         l.0 = (l.0 - offset).max(0.0);
     }
     lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    Some(Lyrics { lines })
+    Some(Lyrics { trans: vec![String::new(); lines.len()], lines, synced: true })
 }
 
 /// 歌曲資訊(mpv 的 metadata 屬性;鍵名大小寫不一定)
@@ -129,8 +162,8 @@ impl Meta {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LyricSrc {
     File(PathBuf),
-    /// LRCLIB(查詢鍵)
-    Online(String),
+    /// 線上(查詢鍵, 來源, 編號)
+    Online(String, crate::lyrics::Source, String),
 }
 
 /// 線上歌詞的查詢狀態
@@ -139,7 +172,7 @@ pub enum Online {
     #[default]
     Idle,
     /// 查詢中(查詢鍵, 是否手動, 結果)
-    Searching(String, bool, Receiver<Result<crate::lrclib::Found, String>>),
+    Searching(String, bool, Receiver<crate::lyrics::Outcome>),
     /// 查過了(查詢鍵, 結果):找不到 / 純音樂 / 失敗都不再自動重查
     Done(String, OnlineResult),
 }
@@ -152,6 +185,24 @@ pub enum OnlineResult {
     Failed,
 }
 
+type FetchRx = Receiver<Result<crate::lyrics::Found, String>>;
+
+/// 「歌詞來源」視窗
+#[derive(Default)]
+pub struct Picker {
+    pub open: bool,
+    /// 這次搜尋的查詢鍵與候選(依分數排序)、失敗的來源
+    pub key: String,
+    pub cands: Vec<(crate::lyrics::Candidate, f64)>,
+    pub errors: Vec<(crate::lyrics::Source, String)>,
+    /// 下載過的歌詞(預覽 / 使用),依候選位置
+    pub fetched: HashMap<usize, Result<crate::lyrics::Found, String>>,
+    /// 下載中(候選位置, 下載完要不要套用)
+    pub fetching: Option<(usize, bool, FetchRx)>,
+    /// 正在預覽的候選
+    pub preview: Option<usize>,
+}
+
 #[derive(Default)]
 pub struct AudioView {
     /// 使用者按了「只播放聲音」(vid=no)
@@ -159,8 +210,13 @@ pub struct AudioView {
     pub meta: Meta,
     /// 目前載入的歌詞(來源檔案, 內容)
     lyrics: Option<(LyricSrc, Arc<Lyrics>)>,
-    /// LRCLIB 查詢
+    /// 線上查詢
     online: Online,
+    pub picker: Picker,
+    /// 使用者選過的來源與時間微調(第一次用到時才讀檔)
+    choices: Option<HashMap<String, crate::lyrics::Choice>>,
+    /// 目前這首的時間微調(秒;正值 = 歌詞晚一點出現)
+    pub offset: f64,
     /// 這一首開始顯示純音訊畫面的時間(等歌曲資訊與長度到齊再自動查詢)
     since: Option<Instant>,
     /// 正在背景讀取的歌詞檔
@@ -169,6 +225,10 @@ pub struct AudioView {
     margins: [f64; 4],
     /// 歌詞由這個畫面顯示,mpv 的字幕(同一個 .lrc)暫時隱藏
     subs_hidden: bool,
+    /// 動態背景
+    pub bg: crate::musicbg::MusicBg,
+    /// 這一首已經為了「歌詞來源」視窗搜尋過全部的來源
+    picker_searched: bool,
 }
 
 impl AudioView {
@@ -185,7 +245,17 @@ impl AudioView {
             Online::Searching(k, ..) => format!("searching({k})"),
             Online::Done(k, r) => format!("done({k}, {r:?})"),
         };
-        format!("src={:?} lines={:?} online={online}", self.lyrics.as_ref().map(|(s, _)| s), self.lyrics_len())
+        let trans = self.lyrics.as_ref().map(|(_, l)| l.trans.iter().filter(|t| !t.is_empty()).count());
+        let cands: Vec<String> = self.picker.cands.iter().take(12).map(|(c, s)| format!("{}:{}-{}({:.0}s,{s:.0})", c.src().id(), c.title, c.artist, c.dur)).collect();
+        format!(
+            "src={:?} lines={:?} trans={trans:?} offset={} online={online} cands={} {:?} errors={:?}",
+            self.lyrics.as_ref().map(|(s, _)| s),
+            self.lyrics_len(),
+            self.offset,
+            self.picker.cands.len(),
+            cands,
+            self.picker.errors
+        )
     }
 
     pub fn reset(&mut self) {
@@ -194,6 +264,15 @@ impl AudioView {
         self.loading = None;
         self.online = Online::Idle;
         self.since = None;
+        self.offset = 0.0;
+        self.picker_searched = false;
+        let open = self.picker.open;
+        self.picker = Picker { open, ..Default::default() };
+        self.bg.reset_track();
+    }
+
+    fn choices(&mut self) -> &mut HashMap<String, crate::lyrics::Choice> {
+        self.choices.get_or_insert_with(crate::lyrics::load_choices)
     }
 }
 
@@ -206,7 +285,42 @@ fn spawn_load(path: PathBuf, tx: Sender<Option<Lyrics>>, wake: Arc<dyn Fn() + Se
     });
 }
 
+/// 簡體歌詞轉成繁體(中文介面、設定開啟,而且歌詞看起來是簡體時)
+fn localize(f: crate::lyrics::Found, to_trad: bool) -> crate::lyrics::Found {
+    use crate::lyrics::Found;
+    let conv = |s: String| if to_trad && crate::subs::detect_lang(&s) == "zh-Hans" { crate::subs::to_traditional(&s) } else { s };
+    match f {
+        Found::Synced(t, tr) => Found::Synced(conv(t), tr.map(conv)),
+        Found::Plain(t) => Found::Plain(conv(t)),
+        other => other,
+    }
+}
+
 impl App {
+    /// 歌詞字型:設定改了就重新設定 egui 的字型(下一格生效)
+    pub(crate) fn lyrics_font_tick(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.lyr_font_pending.take() {
+            self.lyr_font_loaded = p;
+        }
+        let want = Some(self.settings.lyr_font.clone()).filter(|f| !f.is_empty());
+        if want == self.lyr_font_loaded {
+            return;
+        }
+        let file = want.as_deref().and_then(crate::substyle::font_file);
+        if want.is_some() && file.is_none() {
+            // 找不到字型檔:用預設字型
+            if self.lyr_font_loaded.is_some() {
+                ctx.set_fonts(crate::build_fonts(None));
+                self.lyr_font_pending = Some(None);
+            }
+            return;
+        }
+        dbg_t(&format!("lyrics font: {want:?} -> {file:?}"));
+        ctx.set_fonts(crate::build_fonts(file.as_ref().map(|(p, i)| (p.as_path(), *i))));
+        self.lyr_font_pending = Some(want);
+        ctx.request_repaint();
+    }
+
     /// 目前是不是純音訊畫面;Some(有封面)
     pub(crate) fn audio_mode(&self) -> Option<bool> {
         if !self.st.loaded {
@@ -261,6 +375,9 @@ impl App {
                 // 本機 .lrc 讀不到時保留已有的線上歌詞
                 if let Some(l) = res {
                     self.audio.lyrics = Some((LyricSrc::File(p), Arc::new(l)));
+                    if let Some(k) = self.lyrics_query().map(|q| q.key()) {
+                        self.load_offset(&k);
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.audio.loading = None,
@@ -272,7 +389,17 @@ impl App {
         self.audio.loading.is_some() || matches!(self.audio.lyrics, Some((LyricSrc::File(_), _)))
     }
 
-    /// 從 LRCLIB 找歌詞。manual = 使用者手動(不看設定、查過也重查、結果顯示在 OSD)
+    /// 這首歌的查詢條件
+    fn lyrics_query(&self) -> Option<crate::lyrics::Query> {
+        crate::lyrics::Query::build(&self.audio.meta, &self.st.title, self.cur_path.as_deref(), self.st.dur)
+    }
+
+    /// 載入歌詞時:套用記住的時間微調
+    fn load_offset(&mut self, key: &str) {
+        self.audio.offset = self.audio.choices().get(key).map(|c| c.offset).unwrap_or(0.0);
+    }
+
+    /// 線上找歌詞。manual = 使用者手動(不看設定、查過也重查、打開「歌詞來源」視窗)
     pub(crate) fn audio_online_lyrics(&mut self, manual: bool) {
         if self.audio_mode().is_none() {
             if manual {
@@ -280,17 +407,10 @@ impl App {
             }
             return;
         }
-        if self.has_local_lyrics() {
-            if manual {
-                self.osd(t!("已經有同名的 .lrc 歌詞", "A matching .lrc file is already loaded"));
-            }
+        if !manual && (!self.settings.lrclib_auto || self.has_local_lyrics()) {
             return;
         }
-        if !manual && !self.settings.lrclib_auto {
-            return;
-        }
-        let path = self.cur_path.clone();
-        let Some(q) = crate::lrclib::Query::build(&self.audio.meta, &self.st.title, path.as_deref(), self.st.dur) else {
+        let Some(q) = self.lyrics_query() else {
             if manual {
                 self.osd(t!("不知道歌名,無法找歌詞", "No song title to search for"));
             }
@@ -298,57 +418,355 @@ impl App {
         };
         let key = q.key();
         match &self.audio.online {
-            Online::Searching(k, ..) if *k == key => return,
+            Online::Searching(k, ..) if *k == key => {
+                if manual {
+                    self.audio.picker.open = true;
+                }
+                return;
+            }
             Online::Done(k, _) if *k == key && !manual => return,
             _ => {}
         }
-        if !manual && matches!(&self.audio.lyrics, Some((LyricSrc::Online(k), _)) if *k == key) {
+        if !manual && matches!(&self.audio.lyrics, Some((LyricSrc::Online(k, ..), _)) if *k == key) {
             return;
         }
-        if manual {
-            self.osd(t!("正在從 LRCLIB 找歌詞…", "Searching LRCLIB for lyrics…"));
+        let sources = crate::lyrics::sources_from(&self.settings.lyr_sources);
+        if sources.is_empty() {
+            if manual {
+                self.osd(t!("沒有啟用任何歌詞來源(設定 → 音樂)", "No lyrics sources are enabled (Settings → Music)"));
+            }
+            return;
         }
-        dbg_t(&format!("lrclib query {q:?}"));
+        // 已經有本機 .lrc:手動找只列出候選,不自動換掉
+        let fetch_best = !self.has_local_lyrics();
+        let choice = self.audio.choices().get(&key).cloned();
+        let remembered = choice.as_ref().and_then(|c| c.candidate()).filter(|_| fetch_best && !manual);
+        if manual {
+            self.audio.picker.open = true;
+        }
+        dbg_t(&format!("lyrics query {q:?} sources={sources:?} remembered={}", remembered.is_some()));
+        let to_trad = self.lyrics_to_trad();
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.wake.clone();
-        let _ = std::thread::Builder::new().name("lrclib".into()).spawn(move || {
-            let _ = tx.send(crate::lrclib::fetch(&q));
+        let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
+            // 使用者選過的版本:直接下載;失敗再搜尋
+            if let Some(c) = remembered {
+                if let Ok(f @ (crate::lyrics::Found::Synced(..) | crate::lyrics::Found::Plain(_))) = crate::lyrics::fetch(&c) {
+                    let _ = tx.send(crate::lyrics::Outcome { candidates: vec![(c, 0.0)], errors: Vec::new(), chosen: Some((0, localize(f, to_trad))) });
+                    wake();
+                    return;
+                }
+            }
+            let mut out = crate::lyrics::search_all(&q, &sources, fetch_best);
+            out.chosen = out.chosen.map(|(i, f)| (i, localize(f, to_trad)));
+            let _ = tx.send(out);
             wake();
         });
         self.audio.online = Online::Searching(key, manual, rx);
     }
 
+    fn lyrics_to_trad(&self) -> bool {
+        self.settings.lyr_to_trad && !crate::i18n::en()
+    }
+
+    /// 下載到的歌詞 → 顯示用的 Lyrics(含翻譯)
+    fn lyrics_of(f: &crate::lyrics::Found) -> Option<Lyrics> {
+        use crate::lyrics::Found;
+        match f {
+            Found::Synced(text, tr) => {
+                let mut l = parse_lrc(text)?;
+                if let Some(t) = tr.as_deref().and_then(parse_lrc) {
+                    l.attach_translation(&t);
+                }
+                Some(l)
+            }
+            Found::Plain(text) => Lyrics::plain(text),
+            _ => None,
+        }
+    }
+
+    /// 套用線上歌詞(候選 c)
+    fn set_online_lyrics(&mut self, key: &str, c: &crate::lyrics::Candidate, l: Lyrics) {
+        self.audio.lyrics = Some((LyricSrc::Online(key.to_string(), c.src(), c.id.clone()), Arc::new(l)));
+        self.load_offset(key);
+        self.redraw.store(true, Ordering::Release);
+    }
+
     fn poll_online(&mut self) {
         let Online::Searching(key, manual, rx) = &self.audio.online else { return };
-        let res = match rx.try_recv() {
+        let out = match rx.try_recv() {
             Ok(r) => r,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(t!("查詢中斷", "Search interrupted").to_string()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => crate::lyrics::Outcome { errors: vec![(crate::lyrics::Source::Lrclib, t!("查詢中斷", "Search interrupted").to_string())], ..Default::default() },
         };
         let (key, manual) = (key.clone(), *manual);
-        use crate::lrclib::Found;
-        let not_found = || t!("LRCLIB 找不到這首歌的同步歌詞", "LRCLIB has no synced lyrics for this song").to_string();
-        let (result, msg) = match res {
-            Ok(Found::Synced(text)) => match parse_lrc(&text) {
+        use crate::lyrics::Found;
+        let mut result = if out.candidates.is_empty() && !out.errors.is_empty() { OnlineResult::Failed } else { OnlineResult::Nothing };
+        let mut msg = String::new();
+        if let Some((i, f)) = &out.chosen {
+            let c = out.candidates[*i].0.clone();
+            match Self::lyrics_of(f) {
                 // 查詢期間讀到本機 .lrc 時以本機為準
                 Some(l) if !self.has_local_lyrics() => {
                     let n = l.lines.len();
-                    self.audio.lyrics = Some((LyricSrc::Online(key.clone()), Arc::new(l)));
-                    (OnlineResult::Found, tf!("已從 LRCLIB 載入歌詞({n} 行)", "Loaded lyrics from LRCLIB ({n} lines)"))
+                    msg = tf!("已從{}載入歌詞({n} 行)", "Loaded lyrics from {} ({n} lines)", c.src().name());
+                    self.set_online_lyrics(&key, &c, l);
+                    result = OnlineResult::Found;
                 }
-                Some(_) => (OnlineResult::Found, String::new()),
-                None => (OnlineResult::Nothing, not_found()),
-            },
-            Ok(Found::Instrumental) => (OnlineResult::Instrumental, t!("LRCLIB:這是純音樂", "LRCLIB: this is an instrumental").to_string()),
-            Ok(Found::Nothing) => (OnlineResult::Nothing, not_found()),
-            Err(e) => (OnlineResult::Failed, tf!("LRCLIB 查詢失敗:{e}", "LRCLIB search failed: {e}")),
-        };
-        dbg_t(&format!("lrclib result {result:?}"));
+                Some(_) => result = OnlineResult::Found,
+                None if matches!(f, Found::Instrumental) => {
+                    result = OnlineResult::Instrumental;
+                    msg = t!("這是純音樂", "This is an instrumental").into();
+                }
+                None => {}
+            }
+        }
+        if result == OnlineResult::Nothing && msg.is_empty() {
+            msg = t!("找不到這首歌的同步歌詞", "No synced lyrics found for this song").into();
+        } else if result == OnlineResult::Failed {
+            msg = t!("無法連線到歌詞網站", "Couldn't reach the lyrics sites").into();
+        }
+        dbg_t(&format!("lyrics result {result:?}: {} candidates, errors {:?}", out.candidates.len(), out.errors));
+        // 「歌詞來源」視窗的內容(用了記住的版本時只有一個候選:視窗打開時再搜尋全部)
+        let pk = &mut self.audio.picker;
+        pk.key = key.clone();
+        pk.cands = out.candidates;
+        pk.errors = out.errors;
+        pk.fetched.clear();
+        pk.fetching = None;
+        pk.preview = None;
+        if let Some((i, f)) = out.chosen {
+            pk.fetched.insert(i, Ok(f));
+        }
         self.audio.online = Online::Done(key, result);
         if manual && !msg.is_empty() {
             self.osd(msg);
         }
         self.redraw.store(true, Ordering::Release);
+    }
+
+    /// 「歌詞來源」視窗:下載候選 i(apply = 下載完就套用)
+    fn picker_fetch(&mut self, i: usize, apply: bool) {
+        let Some((c, _)) = self.audio.picker.cands.get(i).cloned() else { return };
+        if let Some(Ok(f)) = self.audio.picker.fetched.get(&i).cloned() {
+            if apply {
+                self.picker_apply(i, &f);
+            } else {
+                self.audio.picker.preview = Some(i);
+            }
+            return;
+        }
+        let to_trad = self.lyrics_to_trad();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        let _ = std::thread::Builder::new().name("lyrics-fetch".into()).spawn(move || {
+            let _ = tx.send(crate::lyrics::fetch(&c).map(|f| localize(f, to_trad)));
+            wake();
+        });
+        self.audio.picker.fetching = Some((i, apply, rx));
+    }
+
+    fn poll_picker(&mut self) {
+        let Some((i, apply, rx)) = &self.audio.picker.fetching else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(t!("下載中斷", "Download interrupted").to_string()),
+        };
+        let (i, apply) = (*i, *apply);
+        self.audio.picker.fetching = None;
+        self.audio.picker.fetched.insert(i, res.clone());
+        self.audio.picker.preview = Some(i);
+        match res {
+            Ok(f) if apply => self.picker_apply(i, &f),
+            Err(e) if apply => self.osd(tf!("無法下載歌詞:{e}", "Couldn't download the lyrics: {e}")),
+            _ => {}
+        }
+    }
+
+    /// 使用候選 i 的歌詞,並記住這首歌用這個版本
+    fn picker_apply(&mut self, i: usize, f: &crate::lyrics::Found) {
+        let Some((c, _)) = self.audio.picker.cands.get(i).cloned() else { return };
+        let Some(l) = Self::lyrics_of(f) else {
+            self.osd(t!("這個版本沒有歌詞", "This version has no lyrics"));
+            return;
+        };
+        let key = self.audio.picker.key.clone();
+        self.set_online_lyrics(&key, &c, l);
+        let offset = self.audio.offset;
+        let ch = self.audio.choices();
+        ch.insert(key, crate::lyrics::Choice { src: c.src().id().into(), id: c.id.clone(), extra: c.extra.clone(), title: c.title.clone(), artist: c.artist.clone(), offset, at: crate::lyrics::now_secs() });
+        crate::lyrics::prune_choices(ch);
+        crate::lyrics::save_choices(ch);
+        self.osd(tf!("歌詞:使用{}的版本", "Lyrics: using the {} version", c.src().name()));
+    }
+
+    /// 測試用(SP_DEBUG_NAV):使用「歌詞來源」視窗的第 i 個候選
+    pub(crate) fn lyrics_debug_use(&mut self, i: usize) {
+        self.picker_fetch(i, true);
+    }
+
+    /// 時間微調(記在這首歌上)
+    pub(crate) fn lyrics_nudge(&mut self, d: f64) {
+        let Some(key) = self.lyrics_query().map(|q| q.key()) else { return };
+        self.audio.offset = if d == 0.0 { 0.0 } else { ((self.audio.offset + d) * 10.0).round() / 10.0 }.clamp(-60.0, 60.0);
+        let offset = self.audio.offset;
+        let ch = self.audio.choices();
+        let e = ch.entry(key).or_default();
+        e.offset = offset;
+        e.at = crate::lyrics::now_secs();
+        crate::lyrics::prune_choices(ch);
+        crate::lyrics::save_choices(ch);
+        self.osd(tf!("歌詞時間 {offset:+.1} 秒", "Lyrics timing {offset:+.1} s"));
+    }
+
+    /// 「歌詞來源」視窗
+    pub(crate) fn lyrics_picker_window(&mut self, ctx: &egui::Context) {
+        self.poll_picker();
+        if !self.audio.picker.open {
+            return;
+        }
+        if self.audio_mode().is_none() {
+            self.audio.picker.open = false;
+            return;
+        }
+        let mut open = true;
+        let mut act: Option<(usize, bool)> = None;
+        let mut research = false;
+        let mut nudge = None;
+        egui::Window::new(t!("歌詞來源", "Lyrics sources")).open(&mut open).default_width(460.0).default_height(460.0).collapsible(false).show(ctx, |ui| {
+            let searching = matches!(self.audio.online, Online::Searching(..));
+            let cur = match &self.audio.lyrics {
+                Some((LyricSrc::File(p), _)) => tf!("本機檔案 {}", "Local file {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                Some((LyricSrc::Online(_, s, _), _)) => s.name().to_string(),
+                None => t!("(沒有)", "(none)").to_string(),
+            };
+            ui.horizontal(|ui| {
+                ui.label(tf!("目前的歌詞:{cur}", "Current lyrics: {cur}"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!searching, egui::Button::new(t!("重新搜尋", "Search again"))).clicked() {
+                        research = true;
+                    }
+                    if searching {
+                        ui.spinner();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(t!("時間微調", "Timing"));
+                if ui.small_button("−0.5").on_hover_text(t!("歌詞提早出現", "Show lyrics earlier")).clicked() {
+                    nudge = Some(-0.5);
+                }
+                if ui.small_button("−0.1").clicked() {
+                    nudge = Some(-0.1);
+                }
+                ui.label(RichText::new(format!("{:+.1} s", self.audio.offset)).monospace());
+                if ui.small_button("+0.1").clicked() {
+                    nudge = Some(0.1);
+                }
+                if ui.small_button("+0.5").on_hover_text(t!("歌詞晚一點出現", "Show lyrics later")).clicked() {
+                    nudge = Some(0.5);
+                }
+                if ui.small_button(t!("重設", "Reset")).clicked() {
+                    nudge = Some(0.0);
+                }
+            });
+            ui.separator();
+            let pk = &self.audio.picker;
+            if pk.cands.is_empty() && !searching {
+                ui.label(RichText::new(t!("沒有找到候選的歌詞。可以按「重新搜尋」,或在「設定 → 音樂」啟用更多來源。", "No candidates found. Press 'Search again', or enable more sources in Settings → Music.")).weak());
+            }
+            let qdur = self.st.dur;
+            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                for src in crate::lyrics::sources_from(&self.settings.lyr_sources) {
+                    let rows: Vec<usize> = (0..pk.cands.len()).filter(|&i| pk.cands[i].0.src() == src).collect();
+                    let err = pk.errors.iter().find(|(s, _)| *s == src).map(|(_, e)| e.clone());
+                    if rows.is_empty() && err.is_none() {
+                        continue;
+                    }
+                    ui.label(RichText::new(src.name()).strong());
+                    if let Some(e) = err {
+                        ui.label(RichText::new(tf!("無法查詢:{e}", "Search failed: {e}")).small().color(ACCENT));
+                    }
+                    for i in rows {
+                        let (c, score) = &pk.cands[i];
+                        let in_use = matches!(&self.audio.lyrics, Some((LyricSrc::Online(_, s, id), _)) if *s == c.src() && *id == c.id);
+                        ui.horizontal(|ui| {
+                            let mut info = vec![c.artist.clone()];
+                            if !c.album.is_empty() {
+                                info.push(c.album.clone());
+                            }
+                            if c.dur > 0.0 && qdur > 0.0 {
+                                info.push(format!("{:+.1}s", c.dur - qdur));
+                            }
+                            let badge = match (&pk.fetched.get(&i), c.synced) {
+                                (Some(Ok(crate::lyrics::Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+translation"),
+                                (Some(Ok(crate::lyrics::Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
+                                (Some(Ok(crate::lyrics::Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
+                                (Some(Ok(crate::lyrics::Found::Instrumental)), _) => t!("純音樂", "instrumental"),
+                                (Some(Ok(crate::lyrics::Found::Nothing)), _) => t!("沒有歌詞", "no lyrics"),
+                                (Some(Err(_)), _) => t!("失敗", "failed"),
+                                _ => "",
+                            };
+                            let text = format!("{}  —  {}", c.title, info.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
+                            let busy = pk.fetching.as_ref().is_some_and(|(f, ..)| *f == i);
+                            if ui.add_enabled(!in_use, egui::Button::new(if in_use { t!("使用中", "In use") } else { t!("使用", "Use") }).small()).clicked() {
+                                act = Some((i, true));
+                            }
+                            if ui.small_button(t!("預覽", "Preview")).clicked() {
+                                act = Some((i, false));
+                            }
+                            if busy {
+                                ui.spinner();
+                            }
+                            if !badge.is_empty() {
+                                ui.label(RichText::new(badge).small().color(Color32::from_rgb(110, 200, 120)));
+                            }
+                            ui.label(RichText::new(text).small()).on_hover_text(tf!("分數 {score:.0}", "Score {score:.0}"));
+                        });
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+            if let Some(i) = pk.preview {
+                ui.separator();
+                match pk.fetched.get(&i) {
+                    Some(Ok(f)) => {
+                        let lines: Vec<String> = Self::lyrics_of(f).map(|l| l.lines.iter().map(|(_, s)| s.clone()).filter(|s| !s.is_empty()).take(8).collect()).unwrap_or_default();
+                        if lines.is_empty() {
+                            ui.label(RichText::new(t!("(沒有歌詞)", "(no lyrics)")).weak());
+                        } else {
+                            ui.label(RichText::new(lines.join("\n")).small());
+                        }
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).color(ACCENT));
+                    }
+                    None => {}
+                }
+            }
+            ui.separator();
+            crate::settingswin::note(ui, t!("網易雲音樂、QQ 音樂與酷狗是非官方的公開介面,可能隨時失效。選好的版本與時間微調會記住,下次播放這首歌時自動使用。", "NetEase, QQ Music and Kugou are unofficial public APIs and may stop working at any time. Your choice and timing are remembered for this song."));
+        });
+        if !open {
+            self.audio.picker.open = false;
+        }
+        if research {
+            self.audio.online = Online::Idle;
+            self.audio_online_lyrics(true);
+        }
+        if let Some(d) = nudge {
+            self.lyrics_nudge(d);
+        }
+        if let Some((i, apply)) = act {
+            self.picker_fetch(i, apply);
+        }
+        // 用了記住的版本:打開視窗時才搜尋全部的候選
+        if self.audio.picker.open && self.audio.picker.cands.len() <= 1 && matches!(self.audio.online, Online::Done(..)) && !self.audio.picker.key.is_empty() && self.audio.picker.errors.is_empty() && !self.audio.picker_searched {
+            self.audio.picker_searched = true;
+            self.audio.online = Online::Idle;
+            self.audio_online_lyrics(true);
+        }
     }
 
     fn set_subs_hidden(&mut self, hide: bool) {
@@ -404,16 +822,22 @@ impl App {
         } else {
             self.set_margins([0.0; 4]);
         }
+        // 背景(動態效果;有封面時把封面重畫在上面)
+        let animate = self.music_bg(ui, rect, has_cover.then_some(cover));
         let p = ui.painter_at(rect);
         if !has_cover {
-            p.rect_filled(rect, 0.0, Color32::from_rgb(14, 15, 19));
             draw_note(&p, cover);
+        }
+        if animate {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        } else if !self.st.paused {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         // 文字
         let m = &self.audio.meta;
         // YouTube 的 MV(只有影片標題與頻道):顯示整理過的歌名與演出者
         let yt_guess = (m.artist.is_empty() && m.icy.is_empty() && !m.title.is_empty() && !m.uploader.is_empty())
-            .then(|| crate::lrclib::Query::build(m, "", None, 0.0))
+            .then(|| crate::lyrics::Query::build(m, "", None, 0.0))
             .flatten();
         let title = if !m.icy.is_empty() {
             m.icy.clone()
@@ -433,14 +857,14 @@ impl App {
         // 沒有演出者標籤(YouTube 的 MV)時顯示頻道名稱
         let up = match &yt_guess {
             Some(q) => q.artist.clone(),
-            None if m.artist.is_empty() => crate::lrclib::clean_uploader(&m.uploader),
+            None if m.artist.is_empty() => crate::lyrics::clean_uploader(&m.uploader),
             None => String::new(),
         };
         let sub: Vec<&str> = [m.artist.as_str(), up.as_str(), m.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
         if !sub.is_empty() {
-            let g = wrap(&sub.join("  ·  "), 16.0, Color32::from_gray(170));
+            let g = wrap(&sub.join("  ·  "), 16.0, Color32::from_gray(190));
             let gh = g.size().y;
-            p.galley(Pos2::new(text.min.x, y), g, Color32::from_gray(170));
+            p.galley(Pos2::new(text.min.x, y), g, Color32::from_gray(190));
             y += gh + 4.0;
         }
         if self.audio.forced {
@@ -448,64 +872,176 @@ impl App {
                 k if k.is_empty() => t!("畫面已關閉(「設定 → 只播放聲音」可恢復)", "Video is off ('Settings → Audio only' turns it back on)").to_string(),
                 k => tf!("畫面已關閉({k} 可恢復)", "Video is off ({k} turns it back on)"),
             };
-            p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(13.0), Color32::from_gray(120));
+            p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(13.0), Color32::from_gray(140));
             y += 22.0;
         }
         y += 14.0;
+        // 最下面:歌詞來源與「換一個」
+        let src_label = match &self.audio.lyrics {
+            Some((LyricSrc::File(_), _)) => Some(t!("歌詞:本機 .lrc  ·  線上找…", "Lyrics: local .lrc  ·  Search online…").to_string()),
+            Some((LyricSrc::Online(_, s, _), _)) => Some(tf!("歌詞來源:{}  ·  換一個…", "Lyrics: {}  ·  Choose another…", s.name())),
+            None => match &self.audio.online {
+                Online::Done(..) => Some(t!("找歌詞…", "Find lyrics…").to_string()),
+                _ => None,
+            },
+        };
+        let bottom = text.max.y.min(rect.max.y - 8.0);
+        let lyr_bottom = if let Some(label) = src_label {
+            let g = p.layout_no_wrap(label, FontId::proportional(12.0), Color32::from_gray(150));
+            let r = Rect::from_min_size(Pos2::new(text.min.x, bottom - g.size().y), g.size());
+            let resp = ui.interact(r, egui::Id::unique("lyrics_src_link"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let col = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
+            p.galley(r.min, g, col);
+            if resp.clicked() {
+                self.audio_online_lyrics(true);
+                self.audio.picker.open = true;
+            }
+            bottom - 22.0
+        } else {
+            bottom
+        };
         if self.audio.lyrics.is_none() {
             let status = match &self.audio.online {
-                Online::Searching(..) => Some(t!("正在從 LRCLIB 找歌詞…", "Searching LRCLIB for lyrics…")),
+                Online::Searching(..) => Some(t!("正在線上找歌詞…", "Searching online for lyrics…")),
                 Online::Done(_, OnlineResult::Nothing) => Some(t!("找不到歌詞", "No lyrics found")),
                 Online::Done(_, OnlineResult::Instrumental) => Some(t!("純音樂", "Instrumental")),
-                Online::Done(_, OnlineResult::Failed) => Some(t!("無法連線到 LRCLIB", "Couldn't reach LRCLIB")),
+                Online::Done(_, OnlineResult::Failed) => Some(t!("無法連線到歌詞網站", "Couldn't reach the lyrics sites")),
                 _ => None,
             };
             if let Some(s) = status {
-                p.text(Pos2::new(text.min.x, y), Align2::LEFT_TOP, s, FontId::proportional(14.0), Color32::from_gray(130));
+                p.text(Pos2::new(text.min.x, y), Align2::LEFT_TOP, s, FontId::proportional(14.0), Color32::from_gray(150));
             }
             return;
         }
-        let Some((src, lyr)) = self.audio.lyrics.clone() else { return };
-        let area = Rect::from_min_max(Pos2::new(text.min.x, y), Pos2::new(text.max.x, text.max.y.max(y + 60.0).min(rect.max.y - 8.0)));
+        let Some((_, lyr)) = self.audio.lyrics.clone() else { return };
+        let area = Rect::from_min_max(Pos2::new(text.min.x, y), Pos2::new(text.max.x, lyr_bottom.max(y + 60.0).min(rect.max.y - 8.0)));
         if area.height() < 30.0 {
             return;
         }
-        // 線上歌詞:最下面標示來源(歌詞區少一行)
-        let area = if matches!(src, LyricSrc::Online(_)) {
-            p.text(Pos2::new(area.min.x, area.max.y), Align2::LEFT_BOTTOM, t!("歌詞來源:LRCLIB", "Lyrics: LRCLIB"), FontId::proportional(12.0), Color32::from_gray(110));
-            Rect::from_min_max(area.min, Pos2::new(area.max.x, area.max.y - 20.0))
-        } else {
-            area
-        };
         let pos = self.st.pos + self.pos_at.elapsed().as_secs_f64().min(0.5) * if self.st.paused { 0.0 } else { self.st.speed };
-        let cur = lyr.current(pos);
-        let line_h = 30.0f32;
-        // 目前這句平滑捲到歌詞區的上方 1/3
-        let target = cur.map(|i| i as f32).unwrap_or(-1.0);
-        let shown = ui.ctx().animate_value_with_time(egui::Id::unique("lyrics_scroll"), target, 0.25);
-        let lp = ui.painter_at(area);
-        let anchor = area.min.y + area.height() / 3.0;
-        let first = ((shown - anchor / line_h).floor() as i64 - 2).max(0) as usize;
-        for (i, (_, s)) in lyr.lines.iter().enumerate().skip(first) {
-            let ly = anchor + (i as f32 - shown) * line_h;
-            if ly > area.max.y + line_h {
-                break;
+        self.draw_lyrics(ui, area, &lyr, pos - self.audio.offset);
+    }
+
+    /// 歌詞:依設定的字級、字型、對齊、動畫畫在 area 裡
+    fn draw_lyrics(&self, ui: &egui::Ui, area: Rect, lyr: &Lyrics, pos: f64) {
+        let s = &self.settings;
+        let anim = s.lyr_anim.as_str();
+        let base = s.lyr_size;
+        let big = base * s.lyr_scale;
+        let [r, g, b] = s.lyr_color;
+        let hi = Color32::from_rgb(r, g, b);
+        let family = if self.lyr_font_loaded.is_some() { egui::FontFamily::Name("lyrics".into()) } else { egui::FontFamily::Proportional };
+        let center = s.lyr_align == "center";
+        let show_tr = s.lyr_translation;
+        let wrap_w = if s.lyr_wrap { area.width() } else { f32::INFINITY };
+        let n = lyr.lines.len();
+        // 目前這句;純文字歌詞依播放進度慢慢往下捲
+        let (cur, target) = if lyr.synced {
+            let c = lyr.current(pos);
+            (c, c.map(|i| i as f32).unwrap_or(-1.0))
+        } else {
+            let f = if self.st.dur > 0.0 { (pos / self.st.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            (None, f * n.saturating_sub(1) as f32)
+        };
+        let ctx = ui.ctx();
+        let shown = if anim == "none" { target } else { ctx.animate_value_with_time(egui::Id::unique("lyrics_scroll"), target, 0.3) };
+        // 每一句的強調程度(0..1):目前這句 1,換句時漸變
+        let emph = |i: usize| -> f32 {
+            let is_cur = Some(i) == cur;
+            match anim {
+                "fade" | "zoom" | "glow" => ctx.animate_bool_with_time(egui::Id::unique(("lyrics_line", i)), is_cur, 0.35),
+                _ => is_cur as u8 as f32,
             }
-            if ly < area.min.y - line_h {
+        };
+        let layout = |text: &str, size: f32, col: Color32| {
+            let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::new(size, family.clone()), col, wrap_w);
+            if center {
+                job.halign = egui::Align::Center;
+            }
+            ui.painter().layout_job(job)
+        };
+        // 畫面上大約看得到的範圍
+        let lo = (shown.floor() as i64 - 40).max(0) as usize;
+        let hi_i = ((shown.ceil() as i64) + 40).clamp(0, n as i64) as usize;
+        let gap = base * 0.55;
+        struct Row {
+            main: Arc<egui::Galley>,
+            tr: Option<Arc<egui::Galley>>,
+            h: f32,
+            e: f32,
+        }
+        let mut rows: Vec<Row> = Vec::with_capacity(hi_i.saturating_sub(lo));
+        for i in lo..hi_i {
+            let (_, text) = &lyr.lines[i];
+            let e = emph(i);
+            let size = if anim == "zoom" { base + (big - base) * e } else if e > 0.5 { big } else { base };
+            let txt = if text.is_empty() { "…" } else { text.as_str() };
+            let main = layout(txt, size, Color32::WHITE);
+            let tr = lyr.trans.get(i).filter(|t| show_tr && !t.is_empty()).map(|t| layout(t, (base * 0.82).max(9.0), Color32::WHITE));
+            let h = main.size().y + tr.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0) + gap;
+            rows.push(Row { main, tr, h, e });
+        }
+        if rows.is_empty() {
+            return;
+        }
+        // shown(可能有小數)那一句的上緣放在歌詞區的 1/3
+        let anchor = area.min.y + area.height() / 3.0;
+        let fi = (shown.max(lo as f32).floor() as usize).clamp(lo, hi_i - 1);
+        let frac = (shown - fi as f32).clamp(0.0, 1.0);
+        let mut tops = vec![0f32; rows.len()];
+        let k = fi - lo;
+        tops[k] = anchor - frac * rows[k].h - rows[k].main.size().y / 2.0;
+        for j in k + 1..rows.len() {
+            tops[j] = tops[j - 1] + rows[j - 1].h;
+        }
+        for j in (0..k).rev() {
+            tops[j] = tops[j + 1] - rows[j].h;
+        }
+        let lp = ui.painter_at(area);
+        let x = if center { area.center().x } else { area.min.x };
+        for (j, row) in rows.iter().enumerate() {
+            let top = tops[j];
+            if top > area.max.y || top + row.h < area.min.y {
                 continue;
             }
-            let is_cur = Some(i) == cur;
+            let i = lo + j;
             let dist = ((i as f32 - shown).abs() / 4.0).min(1.0);
-            let col = if is_cur { ACCENT } else { Color32::from_gray((200.0 - dist * 110.0) as u8) };
-            let size = if is_cur { 19.0 } else { 16.0 };
-            let s = if s.is_empty() { "…" } else { s.as_str() };
-            let g = lp.layout_no_wrap(s.to_string(), FontId::proportional(size), col);
-            lp.galley(Pos2::new(area.min.x, ly - g.size().y / 2.0), g, col);
-        }
-        if !self.st.paused {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            let rest = Color32::from_gray((215.0 - dist * 110.0) as u8);
+            let fade_rest = if anim == "fade" { (1.0 - dist * 0.75).max(0.15) } else { 1.0 };
+            let col = lerp_color(with_a(rest, fade_rest), hi, row.e);
+            let pos2 = Pos2::new(x, top);
+            if anim == "glow" && row.e > 0.01 && lyr.synced {
+                // 發光:同一句用半透明的強調色疊幾次
+                for (dx, dy) in [(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5), (-1.0, -1.0), (1.0, 1.0)] {
+                    lp.galley(pos2 + Vec2::new(dx, dy), row.main.clone(), with_a(hi, 0.22 * row.e));
+                }
+                // 卡拉 OK:依這句的進度由左到右填上強調色
+                lp.galley(pos2, row.main.clone(), with_a(Color32::from_gray(215), 1.0));
+                let t0 = lyr.lines[i].0;
+                let t1 = lyr.lines.get(i + 1).map(|l| l.0).unwrap_or(t0 + 5.0).max(t0 + 0.1);
+                let prog = if Some(i) == cur { ((pos - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else if cur.is_some_and(|c| i < c) { 1.0 } else { 0.0 };
+                let gr = row.main.rect.translate(pos2.to_vec2());
+                let clip = Rect::from_min_max(gr.min, Pos2::new(gr.min.x + gr.width() * prog, gr.max.y)).intersect(area);
+                lp.with_clip_rect(clip).galley(pos2, row.main.clone(), hi);
+            } else {
+                lp.galley(pos2, row.main.clone(), col);
+            }
+            if let Some(tr) = &row.tr {
+                let tc = lerp_color(with_a(rest, 0.8 * fade_rest), with_a(hi, 0.85), row.e * 0.8);
+                lp.galley(Pos2::new(x, top + row.main.size().y + 2.0), tr.clone(), tc);
+            }
         }
     }
+}
+
+fn with_a(c: Color32, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a.clamp(0.0, 1.0)) as u8)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
 /// music.youtube.com 的網址

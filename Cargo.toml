@@ -15,7 +15,7 @@ raw-window-handle = "0.6"
 libloading = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ferrous-opencc = { version = "0.4", default-features = false, features = ["s2t-conversion"] }
+ferrous-opencc = { version = "0.4", default-features = false, features = ["s2t-conversion", "t2s-conversion"] }
 encoding_rs = "0.8"
 chardetng = "0.1"
 ureq = { version = "3", features = ["json"] }

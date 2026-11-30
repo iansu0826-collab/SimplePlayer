@@ -239,7 +239,9 @@ pub fn af_chain(settings: &Settings) -> String {
     // 等化器在最前面:音量平衡量的是等化後的響度
     let eq = crate::audio::eq_filter(settings.eq_enabled, &crate::audio::effective_gains(settings));
     let meter = std::env::var_os("SP_DEBUG_AF").is_some().then_some("@outmeter:lavfi=[ebur128=metadata=1]");
-    [eq.as_deref(), Some(af_for(&settings.audio_norm)), meter].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",")
+    // 音樂畫面的背景隨音樂律動:量音量(每段 RMS / 峰值),不改變聲音
+    let viz = crate::musicbg::wants_meter(settings).then_some(crate::musicbg::VIZ_FILTER);
+    [eq.as_deref(), Some(af_for(&settings.audio_norm)), viz, meter].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",")
 }
 
 /// 串流畫質 → yt-dlp 格式選擇字串。
@@ -329,6 +331,8 @@ pub enum LoadPlan {
 
 /// 讀取響度量測值的非同步請求代號
 pub const AGC_UD: u64 = 7001;
+/// 音樂畫面背景的音量量測(af-metadata/viz)
+pub const VIZ_UD: u64 = 7002;
 /// 讀取 AV1 影片實際解碼方式的非同步請求代號
 pub const AV1_UD: u64 = 7002;
 pub(crate) const TARGET_LUFS: f64 = -14.0;

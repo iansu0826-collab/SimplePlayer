@@ -4,6 +4,16 @@
 use super::*;
 use crate::features::clip_text;
 
+fn lyr_anim_label(v: &str) -> &'static str {
+    match v {
+        "none" => t!("無", "None"),
+        "fade" => t!("淡入淡出", "Fade"),
+        "zoom" => t!("放大", "Zoom"),
+        "glow" => t!("發光(卡拉 OK)", "Glow (karaoke)"),
+        _ => t!("平滑捲動", "Smooth scroll"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum SettingsTab {
     #[default]
@@ -184,6 +194,178 @@ impl App {
         }
     }
 
+    /// 歌詞來源:勾選與順序(排在前面的優先)
+    fn settings_lyric_sources(&mut self, ui: &mut egui::Ui) {
+        use crate::lyrics::Source;
+        ui.add_space(4.0);
+        ui.label(t!("歌詞來源(排在前面的優先):", "Lyrics sources (first = preferred):"));
+        let enabled = crate::lyrics::sources_from(&self.settings.lyr_sources);
+        // 顯示順序:啟用的依使用者順序,再接沒啟用的
+        let mut order = enabled.clone();
+        order.extend(Source::ALL.iter().filter(|s| !enabled.contains(s)));
+        let mut new_enabled = enabled.clone();
+        let mut changed = false;
+        for (i, src) in order.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let mut on = enabled.contains(src);
+                let label = match src {
+                    Source::Lrclib => format!("{}  (lrclib.net)", src.name()),
+                    _ => format!("{}  {}", src.name(), t!("(非官方介面)", "(unofficial API)")),
+                };
+                if ui.checkbox(&mut on, label).changed() {
+                    if on {
+                        new_enabled.push(*src);
+                    } else {
+                        new_enabled.retain(|s| s != src);
+                    }
+                    changed = true;
+                }
+                let pos = new_enabled.iter().position(|s| s == src);
+                if let Some(p) = pos.filter(|_| on) {
+                    if ui.add_enabled(p > 0, egui::Button::new("↑").small()).on_hover_text(t!("提高優先順序", "Higher priority")).clicked() {
+                        new_enabled.swap(p, p - 1);
+                        changed = true;
+                    }
+                }
+                let _ = i;
+            });
+        }
+        if changed {
+            self.settings.lyr_sources = new_enabled.iter().map(|s| s.id().to_string()).collect();
+            self.settings.save();
+        }
+        let mut tt = self.settings.lyr_to_trad;
+        if ui.checkbox(&mut tt, t!("簡體歌詞轉成繁體顯示", "Show Simplified Chinese lyrics in Traditional")).changed() {
+            self.settings.lyr_to_trad = tt;
+            self.settings.save();
+        }
+        note(ui, t!("網易雲音樂、QQ 音樂與酷狗不需要註冊,但不是官方開放的介面,可能隨時失效;失效的來源會自動略過。", "NetEase, QQ Music and Kugou need no account but aren't official public APIs and may stop working at any time; failing sources are skipped."));
+    }
+
+    /// 歌詞外觀
+    fn settings_lyric_style(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(t!("歌詞外觀", "Lyrics appearance")).strong());
+        let mut dirty = false;
+        egui::Grid::new("lyr_style").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(t!("字級", "Size"));
+            dirty |= ui.add(egui::Slider::new(&mut self.settings.lyr_size, 10.0..=48.0).step_by(1.0).suffix(" px")).changed();
+            ui.end_row();
+            ui.label(t!("目前這句放大", "Current line scale"));
+            dirty |= ui.add(egui::Slider::new(&mut self.settings.lyr_scale, 1.0..=2.0).step_by(0.05).suffix("×")).changed();
+            ui.end_row();
+            ui.label(t!("動畫", "Animation"));
+            egui::ComboBox::from_id_salt("lyr_anim")
+                .selected_text(lyr_anim_label(&self.settings.lyr_anim))
+                .show_ui(ui, |ui| {
+                    for v in ["none", "smooth", "fade", "zoom", "glow"] {
+                        dirty |= ui.selectable_value(&mut self.settings.lyr_anim, v.to_string(), lyr_anim_label(v)).changed();
+                    }
+                });
+            ui.end_row();
+            ui.label(t!("對齊", "Alignment"));
+            ui.horizontal(|ui| {
+                dirty |= ui.radio_value(&mut self.settings.lyr_align, "left".to_string(), t!("靠左", "Left")).changed();
+                dirty |= ui.radio_value(&mut self.settings.lyr_align, "center".to_string(), t!("置中", "Center")).changed();
+            });
+            ui.end_row();
+            ui.label(t!("字型", "Font"));
+            let cur = if self.settings.lyr_font.is_empty() { t!("(預設)", "(default)").to_string() } else { self.settings.lyr_font.clone() };
+            egui::ComboBox::from_id_salt("lyr_font").selected_text(cur).width(220.0).height(320.0).show_ui(ui, |ui| {
+                dirty |= ui.selectable_value(&mut self.settings.lyr_font, String::new(), t!("(預設)", "(default)")).changed();
+                for f in crate::substyle::font_families() {
+                    dirty |= ui.selectable_value(&mut self.settings.lyr_font, f.clone(), f.as_str()).changed();
+                }
+            });
+            ui.end_row();
+            ui.label(t!("目前這句的顏色", "Current line color"));
+            ui.horizontal(|ui| {
+                dirty |= ui.color_edit_button_srgb(&mut self.settings.lyr_color).changed();
+                if ui.small_button(t!("預設", "Default")).clicked() {
+                    self.settings.lyr_color = [0xff, 0x45, 0x45];
+                    dirty = true;
+                }
+            });
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            dirty |= ui.checkbox(&mut self.settings.lyr_translation, t!("顯示翻譯(有的話)", "Show translation (when available)")).changed();
+            dirty |= ui.checkbox(&mut self.settings.lyr_wrap, t!("長句換行", "Wrap long lines")).changed();
+        });
+        // 預覽
+        let family = if self.lyr_font_loaded.is_some() { egui::FontFamily::Name("lyrics".into()) } else { egui::FontFamily::Proportional };
+        let [r, g, b] = self.settings.lyr_color;
+        let (desired, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width().min(420.0), self.settings.lyr_size * self.settings.lyr_scale * 2.6 + 16.0), egui::Sense::hover());
+        let p = ui.painter_at(desired);
+        p.rect_filled(desired, 6.0, Color32::from_rgb(20, 22, 28));
+        let (x, al) = if self.settings.lyr_align == "center" { (desired.center().x, Align2::CENTER_TOP) } else { (desired.min.x + 10.0, Align2::LEFT_TOP) };
+        let big = self.settings.lyr_size * self.settings.lyr_scale;
+        p.text(Pos2::new(x, desired.min.y + 8.0), al, t!("塞納河畔 左岸的咖啡  Hello", "We're no strangers to love  你好"), egui::FontId::new(big, family.clone()), Color32::from_rgb(r, g, b));
+        p.text(Pos2::new(x, desired.min.y + 14.0 + big * 1.3), al, t!("下一句歌詞", "The next line"), egui::FontId::new(self.settings.lyr_size, family), Color32::from_gray(170));
+        if dirty {
+            self.settings_dirty = Some(Instant::now());
+            self.redraw.store(true, Ordering::Release);
+        }
+    }
+
+    /// 音樂畫面的動態背景
+    fn settings_music_bg(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(t!("音樂畫面的背景", "Music view background")).strong());
+        let mut dirty = false;
+        let old_meter = crate::musicbg::wants_meter(&self.settings);
+        egui::Grid::new("mbg").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(t!("效果", "Effect"));
+            let label = |v: &str| crate::musicbg::EFFECTS.iter().find(|e| e.0 == v).map(|e| if crate::i18n::en() { e.2 } else { e.1 }).unwrap_or("?");
+            egui::ComboBox::from_id_salt("mbg_effect").selected_text(label(&self.settings.mbg_effect)).show_ui(ui, |ui| {
+                for (v, _, _) in crate::musicbg::EFFECTS {
+                    dirty |= ui.selectable_value(&mut self.settings.mbg_effect, v.to_string(), label(v)).changed();
+                }
+            });
+            ui.end_row();
+            let on = self.settings.mbg_effect != "off";
+            ui.label(t!("顏色", "Colors"));
+            ui.add_enabled_ui(on, |ui| {
+                ui.horizontal(|ui| {
+                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "cover".to_string(), t!("取自封面", "From cover")).changed();
+                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "accent".to_string(), t!("歌詞顏色", "Lyrics color")).changed();
+                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "custom".to_string(), t!("自訂", "Custom")).changed();
+                    if self.settings.mbg_color == "custom" {
+                        dirty |= ui.color_edit_button_srgb(&mut self.settings.mbg_custom).changed();
+                    }
+                });
+            });
+            ui.end_row();
+            for (label, v, lo, hi) in [
+                (t!("亮度", "Brightness"), 0usize, 0.0f32, 1.0f32),
+                (t!("飽和度", "Saturation"), 1, 0.0, 1.5),
+                (t!("模糊 / 柔和", "Blur / softness"), 2, 0.0, 1.0),
+                (t!("速度", "Speed"), 3, 0.1, 3.0),
+            ] {
+                ui.label(label);
+                let val = match v {
+                    0 => &mut self.settings.mbg_brightness,
+                    1 => &mut self.settings.mbg_saturation,
+                    2 => &mut self.settings.mbg_blur,
+                    _ => &mut self.settings.mbg_speed,
+                };
+                dirty |= ui.add_enabled(on, egui::Slider::new(val, lo..=hi).step_by(0.05)).changed();
+                ui.end_row();
+            }
+        });
+        dirty |= ui
+            .add_enabled(self.settings.mbg_effect != "off", egui::Checkbox::new(&mut self.settings.mbg_reactive, t!("隨音樂律動", "React to the music")))
+            .on_hover_text(t!("量測播放中的音量讓背景跟著節奏變化(在音訊濾鏡最後加一個量測器,不改變聲音)", "Measures the playing volume so the background follows the beat (adds a meter at the end of the audio filters; the sound isn't changed)"))
+            .changed();
+        if dirty {
+            self.settings_dirty = Some(Instant::now());
+            self.redraw.store(true, Ordering::Release);
+            if crate::musicbg::wants_meter(&self.settings) != old_meter {
+                self.apply_af();
+            }
+        }
+    }
+
     fn settings_play(&mut self, ui: &mut egui::Ui) {
         section(ui, t!("播放完畢後", "When playback ends"));
         let mut ea = self.settings.end_action.clone();
@@ -223,11 +405,14 @@ impl App {
         }
         note(ui, t!("music.youtube.com 的歌曲顯示封面、歌曲資訊與歌詞;MV 的影像縮小在封面的位置。", "Songs from music.youtube.com show the cover, song info and lyrics; music videos play small in the cover box."));
         let mut la = self.settings.lrclib_auto;
-        if ui.checkbox(&mut la, t!("沒有 .lrc 時,從 LRCLIB 線上找歌詞", "Find lyrics on LRCLIB when there's no .lrc file")).changed() {
+        if ui.checkbox(&mut la, t!("沒有 .lrc 時,自動線上找歌詞", "Find lyrics online automatically when there's no .lrc file")).changed() {
             self.settings.lrclib_auto = la;
             self.settings.save();
         }
-        note(ui, t!("會把歌名、演出者、專輯與長度傳給 lrclib.net(免費的歌詞資料庫)。找到的歌詞不會存檔。沒勾選時也能從「設定 → 從 LRCLIB 找歌詞」手動找。", "Sends the title, artist, album and length to lrclib.net (a free lyrics database). Found lyrics aren't saved. When off, you can still search by hand from 'Settings → Find lyrics on LRCLIB'."));
+        note(ui, t!("會把歌名、演出者、專輯與長度傳給下面勾選的歌詞網站。找到的歌詞不會存檔(只記住你選了哪個版本)。沒勾選時也能從「設定 → 線上找歌詞」或音樂畫面的「找歌詞…」手動找。", "Sends the title, artist, album and length to the lyrics sites checked below. Found lyrics aren't saved (only which version you picked). When off, you can still search by hand from 'Settings → Find lyrics online' or 'Find lyrics…' in the music view."));
+        self.settings_lyric_sources(ui);
+        self.settings_lyric_style(ui);
+        self.settings_music_bg(ui);
 
         section(ui, t!("章節", "Chapters"));
         let mut co = self.settings.chapter_osd;
