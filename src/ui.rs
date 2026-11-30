@@ -502,6 +502,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let ctx = ctx.clone();
         self.poll_events(&ctx);
+        self.media_tick(&ctx);
         self.poll_thumbs(&ctx);
         self.poll_bg_messages();
         self.poll_scan();

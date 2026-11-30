@@ -295,6 +295,7 @@ impl App {
     pub(crate) fn poll_thumbs(&mut self, ctx: &egui::Context) {
         while let Ok(t) = self.thumbs.rx.try_recv() {
             dbg_t(&format!("thumbnail ready: {:.1}s {}x{}", t.secs, t.w, t.h));
+            self.media_on_thumb(&t);
             if let Some(dir) = std::env::var_os("SP_DEBUG_THUMB_DIR") {
                 // 測試用:把縮圖存成 PPM 檢查內容
                 let mut data = format!("P6

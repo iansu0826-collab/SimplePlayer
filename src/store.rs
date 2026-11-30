@@ -133,6 +133,9 @@ pub struct Settings {
     pub sponsor_enabled: bool,
     #[serde(default)]
     pub sponsor_modes: std::collections::BTreeMap<String, String>,
+    /// 系統媒體控制(SMTC):媒體鍵、Win11 媒體面板、鎖定畫面
+    #[serde(default = "default_true")]
+    pub media_controls: bool,
     /// 啟動時詢問設為預設播放器:"ask" | "never"
     pub default_prompt: String,
     pub win_w: f32,
@@ -192,6 +195,7 @@ impl Default for Settings {
             danmaku_area: 0.75,
             sponsor_enabled: true,
             sponsor_modes: Default::default(),
+            media_controls: true,
             default_prompt: "ask".into(),
             win_w: 1100.0,
             win_h: 680.0,

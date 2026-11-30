@@ -1,0 +1,261 @@
+//! 系統整合:媒體鍵(視窗訊息)、系統媒體控制(SMTC)。
+//! 每幀在 `logic` 呼叫 `media_tick`:取出掛鉤與 SMTC 的事件,並把播放狀態同步給系統。
+
+use super::*;
+use crate::smtc::{Smtc, SmtcEvent, Status, Thumbnail};
+use crate::winhook::{HookMsg, MediaCmd};
+use std::sync::mpsc;
+
+/// 同一個媒體指令從兩個來源(SMTC 與視窗訊息)進來時,這段時間內只處理一次
+const DEDUPE: Duration = Duration::from_millis(400);
+/// 時間軸沒有跳動時,多久同步一次
+const TIMELINE_EVERY: Duration = Duration::from_secs(5);
+
+pub struct MediaState {
+    hooked: bool,
+    smtc: Option<Smtc>,
+    smtc_failed: bool,
+    tx: mpsc::Sender<SmtcEvent>,
+    rx: mpsc::Receiver<SmtcEvent>,
+    last_cmd: Option<(MediaCmd, Instant)>,
+    status: Option<Status>,
+    nav: Option<(bool, bool)>,
+    meta_key: String,
+    meta: (String, String),
+    /// 上次同步的時間軸:何時、位置、長度、是否暫停
+    timeline: Option<(Instant, f64, f64, bool)>,
+    /// 等待中的縮圖(影片中的秒數)、上次要求的時間、已要求次數
+    thumb_secs: Option<f64>,
+    thumb_asked: Option<Instant>,
+    thumb_tries: u8,
+}
+
+impl Default for MediaState {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            hooked: false,
+            smtc: None,
+            smtc_failed: false,
+            tx,
+            rx,
+            last_cmd: None,
+            status: None,
+            nav: None,
+            meta_key: String::new(),
+            meta: Default::default(),
+            timeline: None,
+            thumb_secs: None,
+            thumb_asked: None,
+            thumb_tries: 0,
+        }
+    }
+}
+
+impl MediaState {
+    fn reset_sync(&mut self) {
+        self.status = None;
+        self.nav = None;
+        self.meta_key.clear();
+        self.timeline = None;
+        self.thumb_secs = None;
+    }
+}
+
+/// 媒體面板的副標題:網站名稱或資料夾名稱
+pub(crate) fn media_subtitle(path: &Path) -> String {
+    if is_url_path(path) {
+        let s = path.to_string_lossy();
+        let host = s.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+        let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
+        return match host.trim_start_matches("www.").trim_start_matches("m.") {
+            h if h.ends_with("youtube.com") || h == "youtu.be" => "YouTube".into(),
+            h if h.ends_with("bilibili.com") || h == "b23.tv" => "Bilibili".into(),
+            h => h.to_string(),
+        };
+    }
+    path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+impl App {
+    pub(crate) fn media_tick(&mut self, ctx: &egui::Context) {
+        if !self.media.hooked && self.hwnd != 0 {
+            self.media.hooked = winhook::install(self.hwnd, ctx);
+            dbg_t(&format!("winhook installed: {}", self.media.hooked));
+        }
+        for m in winhook::drain() {
+            match m {
+                HookMsg::Media(cmd) => self.media_cmd(cmd, "appcommand"),
+                HookMsg::ThumbButton(_) | HookMsg::TaskbarCreated => {}
+            }
+        }
+
+        // SMTC 的建立 / 關閉
+        let want = self.settings.media_controls && self.hwnd != 0;
+        if want && self.media.smtc.is_none() && !self.media.smtc_failed {
+            let c = ctx.clone();
+            match Smtc::new(self.hwnd, self.media.tx.clone(), Arc::new(move || c.request_repaint())) {
+                Ok(s) => {
+                    dbg_t("smtc: ready");
+                    self.media.smtc = Some(s);
+                    self.media.reset_sync();
+                }
+                Err(e) => {
+                    dbg_t(&format!("smtc: unavailable: {e}"));
+                    self.media.smtc_failed = true;
+                }
+            }
+        } else if !want && self.media.smtc.is_some() {
+            self.media.smtc = None;
+            self.media.reset_sync();
+        }
+        while let Ok(ev) = self.media.rx.try_recv() {
+            match ev {
+                SmtcEvent::Cmd(cmd) => self.media_cmd(cmd, "smtc"),
+                SmtcEvent::Seek(secs) => {
+                    self.seek_abs(secs.min(self.st.dur.max(0.0)), true);
+                    self.media.timeline = None;
+                }
+            }
+        }
+        if self.media.smtc.is_some() {
+            self.smtc_sync();
+        }
+    }
+
+    /// 媒體鍵 / 媒體面板的按鈕
+    pub(crate) fn media_cmd(&mut self, cmd: MediaCmd, source: &str) {
+        let now = Instant::now();
+        if matches!(self.media.last_cmd, Some((c, t)) if c == cmd && now.duration_since(t) < DEDUPE) {
+            dbg_t(&format!("media cmd {cmd:?} from {source}: duplicate, ignored"));
+            return;
+        }
+        self.media.last_cmd = Some((cmd, now));
+        dbg_t(&format!("media cmd {cmd:?} from {source}"));
+        match cmd {
+            MediaCmd::PlayPause => {
+                if self.st.loaded {
+                    self.toggle_pause();
+                }
+            }
+            MediaCmd::Play => {
+                if self.st.loaded && self.st.paused {
+                    self.toggle_pause();
+                }
+            }
+            MediaCmd::Pause | MediaCmd::Stop => {
+                if self.st.loaded && !self.st.paused {
+                    self.toggle_pause();
+                }
+            }
+            MediaCmd::Next => self.next_file(),
+            MediaCmd::Prev => self.prev_file(),
+        }
+    }
+
+    fn smtc_sync(&mut self) {
+        let Some(smtc) = self.media.smtc.as_ref() else { return };
+        let status = match (&self.cur_path, self.st.loaded, self.st.paused) {
+            (None, _, _) => Status::Closed,
+            (Some(_), true, false) => Status::Playing,
+            (Some(_), true, true) => Status::Paused,
+            // 載入中:維持原狀態,避免面板閃爍
+            (Some(_), false, _) => self.media.status.unwrap_or(Status::Paused),
+        };
+        if self.media.status != Some(status) {
+            smtc.set_status(status);
+            self.media.status = Some(status);
+            self.media.timeline = None;
+        }
+        let nav = (!self.playlist.is_empty() && (self.idx > 0 || self.st.pos > 3.0), self.idx + 1 < self.playlist.len());
+        if self.media.nav != Some(nav) {
+            smtc.set_nav(nav.0, nav.1);
+            self.media.nav = Some(nav);
+        }
+
+        // 標題 / 副標題 / 縮圖(換檔或標題改變時)
+        if let Some(path) = self.cur_path.clone() {
+            let title = if self.st.title.is_empty() {
+                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
+            } else {
+                self.st.title.clone()
+            };
+            let key = format!("{}\n{}", path.display(), title);
+            if key != self.media.meta_key {
+                let sub = media_subtitle(&path);
+                let yt_thumb = match crate::sponsor::target(&path) {
+                    Some(crate::sponsor::Target::Yt(id)) => Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+                    _ => None,
+                };
+                let same_file = self.media.meta_key.split('\n').next() == Some(&path.display().to_string());
+                match &yt_thumb {
+                    Some(u) => smtc.set_meta(&title, &sub, Thumbnail::Url(u)),
+                    None => smtc.set_meta(&title, &sub, Thumbnail::None),
+                }
+                if !same_file {
+                    // 本機檔案與其他串流:用縮圖執行緒取一張畫面(長度知道後才要求)
+                    self.media.thumb_secs = None;
+                    self.media.thumb_tries = if yt_thumb.is_some() { u8::MAX } else { 0 };
+                }
+                self.media.meta = (title, sub);
+                self.media.meta_key = key;
+            }
+            if self.media.thumb_tries < 3 && self.st.loaded && self.st.dur > 0.0 {
+                let due = self.media.thumb_asked.map(|t| t.elapsed() > Duration::from_secs(4)).unwrap_or(true);
+                if self.media.thumb_secs.is_none() || due {
+                    let secs = (self.st.dur * 0.1).clamp(0.0, 120.0).floor();
+                    self.media.thumb_secs = Some(secs);
+                    self.media.thumb_asked = Some(Instant::now());
+                    self.media.thumb_tries += 1;
+                    self.thumbs.request(secs);
+                }
+            }
+        }
+
+        // 時間軸:狀態改變、長度改變、跳轉(位置和推算的不同)時立即同步,否則每 5 秒
+        if self.st.loaded && self.st.dur > 0.0 {
+            let need = match self.media.timeline {
+                None => true,
+                Some((at, pos, dur, paused)) => {
+                    let expect = if paused { pos } else { pos + at.elapsed().as_secs_f64() * self.st.speed };
+                    (dur - self.st.dur).abs() > 0.5
+                        || paused != self.st.paused
+                        || (expect - self.st.pos).abs() > 1.5
+                        || at.elapsed() >= TIMELINE_EVERY
+                }
+            };
+            if need {
+                smtc.set_timeline(self.st.pos, self.st.dur);
+                self.media.timeline = Some((Instant::now(), self.st.pos, self.st.dur, self.st.paused));
+            }
+        }
+    }
+
+    /// 縮圖執行緒送來的畫面:是 SMTC 要的那一張就送給媒體面板
+    pub(crate) fn media_on_thumb(&mut self, t: &thumb::Thumb) {
+        let Some(want) = self.media.thumb_secs else { return };
+        if (t.secs - want).abs() > 0.05 || self.media.thumb_tries == u8::MAX {
+            return;
+        }
+        self.media.thumb_tries = u8::MAX; // 完成
+        let Some(smtc) = self.media.smtc.as_ref() else { return };
+        if let Some(png) = crate::png::encode_rgba(t.w, t.h, &t.rgba) {
+            dbg_t(&format!("smtc: thumbnail {}x{} ({} bytes)", t.w, t.h, png.len()));
+            smtc.set_meta(&self.media.meta.0, &self.media.meta.1, Thumbnail::Png(&png));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtitles() {
+        assert_eq!(media_subtitle(Path::new("https://www.youtube.com/watch?v=abc")), "YouTube");
+        assert_eq!(media_subtitle(Path::new("https://youtu.be/abc")), "YouTube");
+        assert_eq!(media_subtitle(Path::new("https://m.bilibili.com/video/BV1")), "Bilibili");
+        assert_eq!(media_subtitle(Path::new("https://user@cdn.example.com:8080/a.mp4")), "cdn.example.com:8080");
+        assert_eq!(media_subtitle(Path::new("/movies/Series A/ep1.mkv")), "Series A");
+    }
+}

@@ -371,6 +371,14 @@ impl App {
             self.settings.fs_animation = fa;
             self.settings.save();
         }
+
+        section(ui, "系統整合");
+        let mut mc = self.settings.media_controls;
+        if ui.checkbox(&mut mc, "系統媒體控制").changed() {
+            self.settings.media_controls = mc;
+            self.settings.save();
+        }
+        note(ui, "在 Windows 的媒體面板(音量浮動視窗、Win11 快速設定)與鎖定畫面顯示標題、縮圖與進度;播放器在背景時,鍵盤與耳機的媒體鍵也能控制。關閉後媒體鍵只在播放器視窗在前景時有效。");
     }
 
     fn settings_advanced(&mut self, ui: &mut egui::Ui) {

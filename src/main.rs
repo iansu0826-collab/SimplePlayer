@@ -37,6 +37,10 @@ mod seekbar;
 mod tracks;
 mod yt;
 mod quality;
+mod png;
+mod winhook;
+mod smtc;
+mod media;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -420,6 +424,8 @@ struct App {
     idx: usize,
     cur_path: Option<PathBuf>,
     chapters: Vec<Chapter>,
+    /// 系統整合:媒體鍵、SMTC、工作列
+    media: media::MediaState,
 
     // 縮放 / 平移(單位:egui points,相對於視訊區域中心)
     zoom: f32,
@@ -861,6 +867,7 @@ impl App {
             idx: 0,
             cur_path: None,
             chapters: Vec::new(),
+            media: Default::default(),
             zoom: 1.0,
             off: Vec2::ZERO,
             applied_view: (0.0, 0.0, 0.0),
