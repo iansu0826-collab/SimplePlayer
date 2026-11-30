@@ -1,0 +1,150 @@
+//! 影像處理選項:HDR 色調映射(在 SDR 螢幕上看 HDR 影片)與去交錯。
+//! 都是 mpv 選項,啟動時與設定改變時套用,不需要重新開檔。
+
+use super::*;
+
+/// 色調映射演算法(mpv 的 tone-mapping)
+pub const TONE_MAPPINGS: &[(&str, &str, &str)] = &[
+    ("auto", "自動", "mpv 預設(目前為 BT.2390 或 spline,依版本而定)"),
+    ("bt.2390", "BT.2390", "ITU 建議的曲線,亮部過渡自然,適合大多數影片"),
+    ("spline", "Spline", "保留較多中間調的對比"),
+    ("hable", "Hable", "電影感,暗部稍深"),
+    ("mobius", "Mobius", "接近原始亮度,亮部較容易過曝"),
+    ("reinhard", "Reinhard", "簡單柔和,整體偏暗"),
+    ("clip", "直接裁切", "不壓縮亮部(超出範圍的直接變白),用來比較"),
+];
+
+/// 目標亮度(nits);0 = 自動(依螢幕回報的值,通常是 203 nits)
+pub const TARGET_PEAKS: &[u32] = &[0, 100, 150, 203, 300, 400, 600, 800, 1000];
+
+pub const DEINTERLACE: &[(&str, &str)] = &[("auto", "自動(依影片標示)"), ("yes", "一律開啟"), ("no", "關閉")];
+
+pub fn valid_tone_mapping(v: &str) -> bool {
+    TONE_MAPPINGS.iter().any(|(k, ..)| *k == v)
+}
+
+pub fn valid_peak(v: u32) -> bool {
+    TARGET_PEAKS.contains(&v)
+}
+
+pub fn valid_deinterlace(v: &str) -> bool {
+    DEINTERLACE.iter().any(|(k, _)| *k == v)
+}
+
+/// 「動態峰值偵測」選項:"auto"(mpv 預設)| "yes" | "no"
+pub fn valid_compute_peak(v: &str) -> bool {
+    matches!(v, "auto" | "yes" | "no")
+}
+
+impl App {
+    pub(crate) fn apply_video_opts(&mut self) {
+        let s = &self.settings;
+        let peak = if s.target_peak == 0 { "auto".to_string() } else { s.target_peak.to_string() };
+        let mut failed = Vec::new();
+        for (k, v) in [
+            ("tone-mapping", s.tone_mapping.clone()),
+            ("target-peak", peak),
+            ("hdr-compute-peak", s.hdr_compute_peak.clone()),
+            ("deinterlace", s.deinterlace.clone()),
+        ] {
+            if !self.mpv.set_str(k, &v) {
+                failed.push(k);
+            }
+        }
+        // 舊版 libmpv 不認得 deinterlace=auto:改用 no(交錯影片很少見,需要時可選「一律開啟」)
+        if failed.contains(&"deinterlace") && self.settings.deinterlace == "auto" && self.mpv.set_str("deinterlace", "no") {
+            failed.retain(|k| *k != "deinterlace");
+        }
+        if !failed.is_empty() {
+            self.osd(format!("部分畫面選項不支援: {}", failed.join(", ")));
+        }
+        self.redraw.store(true, Ordering::Release);
+    }
+
+    /// 設定視窗「畫面」分頁:HDR 與去交錯
+    pub(crate) fn video_opts_ui(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        crate::settingswin::section(ui, "HDR 影片(在一般螢幕上播放)");
+        let mut tm = self.settings.tone_mapping.clone();
+        ui.horizontal(|ui| {
+            ui.label("色調映射");
+            let cur = TONE_MAPPINGS.iter().find(|(k, ..)| *k == tm).map(|(_, n, _)| *n).unwrap_or("自動");
+            egui::ComboBox::from_id_salt("tone_mapping").selected_text(cur).width(150.0).show_ui(ui, |ui| {
+                for (k, name, tip) in TONE_MAPPINGS {
+                    ui.selectable_value(&mut tm, k.to_string(), *name).on_hover_text(*tip);
+                }
+            });
+        });
+        let mut peak = self.settings.target_peak;
+        ui.horizontal(|ui| {
+            ui.label("目標亮度");
+            let label = |v: u32| if v == 0 { "自動".to_string() } else { format!("{v} nits") };
+            egui::ComboBox::from_id_salt("target_peak").selected_text(label(peak)).width(150.0).show_ui(ui, |ui| {
+                for v in TARGET_PEAKS {
+                    ui.selectable_value(&mut peak, *v, label(*v));
+                }
+            });
+        });
+        let mut cp = self.settings.hdr_compute_peak == "yes";
+        let cp_before = cp;
+        ui.checkbox(&mut cp, "動態峰值偵測").on_hover_text("逐場景量測亮度再調整曲線,亮暗場景切換時更自然(稍微多用顯示卡)");
+        if tm != self.settings.tone_mapping || peak != self.settings.target_peak || cp != cp_before {
+            self.settings.tone_mapping = tm;
+            self.settings.target_peak = peak;
+            self.settings.hdr_compute_peak = if cp { "yes" } else { "auto" }.into();
+            changed = true;
+        }
+        crate::settingswin::note(
+            ui,
+            "HDR 影片的亮部遠超過一般螢幕,需要「壓縮」到螢幕範圍內。畫面太暗時把目標亮度調低(例如 100~150),太亮或過曝時調高。只影響 HDR 影片;Tab 播放資訊會顯示目前的設定。",
+        );
+
+        crate::settingswin::section(ui, "去交錯");
+        let mut di = self.settings.deinterlace.clone();
+        for (k, name) in DEINTERLACE {
+            ui.radio_value(&mut di, k.to_string(), *name);
+        }
+        if di != self.settings.deinterlace {
+            self.settings.deinterlace = di;
+            changed = true;
+        }
+        crate::settingswin::note(ui, "電視錄影、DVD 等交錯式(1080i / 576i)影片在移動時會出現梳子狀的條紋,去交錯可以消除。「自動」只處理標示為交錯的畫面。");
+        if changed {
+            self.apply_video_opts();
+            self.settings.save();
+        }
+    }
+
+    /// Tab 播放資訊用:HDR 色調映射與去交錯的狀態
+    pub(crate) fn video_opts_info(&self, is_hdr: bool) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if is_hdr {
+            let name = TONE_MAPPINGS.iter().find(|(k, ..)| *k == self.settings.tone_mapping).map(|(_, n, _)| *n).unwrap_or("自動");
+            let peak = if self.settings.target_peak == 0 { "自動".to_string() } else { format!("{} nits", self.settings.target_peak) };
+            let dynamic = if self.settings.hdr_compute_peak == "yes" { "、動態峰值" } else { "" };
+            out.push(("色調映射", format!("{name},目標 {peak}{dynamic}")));
+        }
+        let active = self.mpv.get_string("deinterlace-active").map(|v| v == "yes");
+        let state = match (self.settings.deinterlace.as_str(), active) {
+            (_, Some(true)) => "去交錯中",
+            ("no", _) => "關閉",
+            _ => "未啟用(逐行掃描影片)",
+        };
+        out.push(("去交錯", state.to_string()));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation() {
+        assert!(valid_tone_mapping("bt.2390"));
+        assert!(!valid_tone_mapping("bt.2390;rm"));
+        assert!(valid_peak(0) && valid_peak(203) && !valid_peak(5000));
+        assert!(valid_deinterlace("auto") && !valid_deinterlace("maybe"));
+        assert!(valid_compute_peak("yes") && !valid_compute_peak(""));
+    }
+}

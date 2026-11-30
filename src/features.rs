@@ -372,6 +372,7 @@ impl App {
             .filter(|(_, v)| !v.is_empty())
             .collect();
         self.apply_quality();
+        self.apply_video_opts();
     }
 
     // -----------------------------------------------------------------------

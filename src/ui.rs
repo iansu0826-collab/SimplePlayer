@@ -909,6 +909,12 @@ impl App {
                         self.toggle_sub_visibility();
                     } else if *act == "mini" {
                         self.toggle_mini(ctx);
+                    } else if *act == "info" {
+                        self.toggle_info();
+                    } else if *act == "props" {
+                        for k in ["tone-mapping", "target-peak", "hdr-compute-peak", "deinterlace", "deinterlace-active", "video-params/gamma", "video-params/primaries", "af", "audio-device", "screenshot-format"] {
+                            eprintln!("prop {k} = {:?}", self.mpv.get_string(k));
+                        }
                     } else if *act == "rot" {
                         self.rotate_by(90);
                     } else if *act == "crop" {

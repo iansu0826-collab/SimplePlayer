@@ -147,6 +147,15 @@ pub struct Settings {
     pub win_x: Option<f32>,
     pub win_y: Option<f32>,
     pub win_maximized: bool,
+    /// HDR 色調映射(tone-mapping)、目標亮度(nits,0 = 自動)、動態峰值偵測;去交錯
+    #[serde(default = "default_auto")]
+    pub tone_mapping: String,
+    #[serde(default)]
+    pub target_peak: u32,
+    #[serde(default = "default_auto")]
+    pub hdr_compute_peak: String,
+    #[serde(default = "default_auto")]
+    pub deinterlace: String,
     /// 畫面比例固定套用到之後的影片(不勾 = 換影片時回到原始比例)與固定的比例
     #[serde(default)]
     pub aspect_lock: bool,
@@ -218,6 +227,10 @@ impl Default for Settings {
             win_x: None,
             win_y: None,
             win_maximized: false,
+            tone_mapping: default_auto(),
+            target_peak: 0,
+            hdr_compute_peak: default_auto(),
+            deinterlace: default_auto(),
             aspect_lock: false,
             aspect: default_aspect(),
             mini_w: default_mini_w(),
@@ -346,6 +359,21 @@ impl Settings {
         if !pos_ok(s.win_x) || !pos_ok(s.win_y) {
             s.win_x = None;
             s.win_y = None;
+        }
+        {
+            use crate::videoopts::*;
+            if !valid_tone_mapping(&s.tone_mapping) {
+                s.tone_mapping = default_auto();
+            }
+            if !valid_peak(s.target_peak) {
+                s.target_peak = 0;
+            }
+            if !valid_compute_peak(&s.hdr_compute_peak) {
+                s.hdr_compute_peak = default_auto();
+            }
+            if !valid_deinterlace(&s.deinterlace) {
+                s.deinterlace = default_auto();
+            }
         }
         if !crate::transform::valid_aspect(&s.aspect) {
             s.aspect = default_aspect();
@@ -557,6 +585,10 @@ fn default_danmaku_area() -> f32 {
 
 pub const MINI_W_MIN: f32 = 200.0;
 pub const MINI_W_MAX: f32 = 1600.0;
+
+fn default_auto() -> String {
+    "auto".into()
+}
 
 fn default_aspect() -> String {
     "-1".into()

@@ -44,6 +44,7 @@ mod media;
 mod taskbar;
 mod mini;
 mod transform;
+mod videoopts;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,

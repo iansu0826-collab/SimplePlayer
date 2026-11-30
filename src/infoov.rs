@@ -135,6 +135,7 @@ impl App {
                 _ => "SDR",
             };
             video.push(("色彩", format!("{hdr}  {prim} / {gamma}")));
+            video.extend(self.video_opts_info(matches!(gamma.as_str(), "pq" | "hlg")));
         }
         let hw = s("hwdec-current").unwrap_or_else(|| "no".into());
         video.push(("解碼", if hw == "no" { "軟體解碼".to_string() } else { format!("硬體({hw})") }));

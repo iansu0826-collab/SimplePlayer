@@ -44,12 +44,12 @@ pub(crate) fn page_transition(ui: &mut egui::Ui, id: egui::Id, key: u64) {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
+pub(crate) fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());
 }
 
-fn note(ui: &mut egui::Ui, text: impl Into<String>) {
+pub(crate) fn note(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).small().weak()).wrap());
 }
 
@@ -267,6 +267,8 @@ impl App {
         if self.st.loaded && self.settings.hwdec != "no" && (cur.is_empty() || cur == "no") {
             warn(ui, "這支影片沒有用到硬體解碼:可能是編碼格式或顯示卡不支援,或驅動程式過舊。");
         }
+
+        self.video_opts_ui(ui);
 
         section(ui, "畫面插幀(實驗性)");
         let mut ip = self.settings.interpolation;
