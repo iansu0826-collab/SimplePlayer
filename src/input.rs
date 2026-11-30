@@ -45,11 +45,12 @@ impl App {
         if key(ctx, n, Key::D) {
             self.toggle_danmaku();
         }
-        if key(ctx, n, Key::G) {
-            self.sponsor_key();
-        }
+        // 有 Shift 的要先判斷:egui 的按鍵比對在沒指定 Shift 時會忽略 Shift
         if key(ctx, sh, Key::G) {
             self.sponsor_highlight();
+        }
+        if key(ctx, n, Key::G) {
+            self.sponsor_key();
         }
         if key(ctx, n, Key::V) {
             self.toggle_sub_visibility();
@@ -81,11 +82,11 @@ impl App {
         if self.fullscreen && key(ctx, n, Key::Escape) {
             self.toggle_fullscreen(ctx);
         }
-        if key(ctx, n, Key::R) {
-            self.rotate_by(90);
-        }
         if key(ctx, sh, Key::R) {
             self.rotate_by(-90);
+        }
+        if key(ctx, n, Key::R) {
+            self.rotate_by(90);
         }
         if key(ctx, n, Key::X) {
             self.toggle_autocrop();
