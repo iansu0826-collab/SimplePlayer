@@ -43,6 +43,7 @@ mod smtc;
 mod media;
 mod taskbar;
 mod mini;
+mod transform;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -400,10 +401,19 @@ struct PState {
     speed: f64,
     dw: i64,
     dh: i64,
+    /// 總旋轉角度(順時針)
+    rot: i64,
     chapter: i64,
     title: String,
     buffering: bool,
     loaded: bool,
+}
+
+impl PState {
+    /// 畫面上的影片寬高(套用旋轉後;dwidth / dheight 是旋轉前的大小)
+    fn shown(&self) -> (i64, i64) {
+        if self.rot.rem_euclid(180) == 90 { (self.dh, self.dw) } else { (self.dw, self.dh) }
+    }
 }
 
 struct Chapter {
@@ -440,6 +450,11 @@ struct App {
     mini: Option<mini::MiniSaved>,
     /// 這一幀的左鍵按壓用在迷你視窗的調整大小
     mini_edge_press: bool,
+    /// 畫面幾何(每個檔案重置):旋轉角度、裁切、背景偵測黑邊、比例(video-aspect-override)
+    rotate: i64,
+    crop: Option<transform::Crop>,
+    crop_job: Option<std::sync::mpsc::Receiver<transform::CropResult>>,
+    aspect: String,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -839,6 +854,8 @@ impl App {
             (22, "sub-text", mpv::FMT_STRING),
             // ytdl hook 解析後設定的實際串流網址(只在開檔期間存在):網路串流的縮圖要用
             (23, "stream-open-filename", mpv::FMT_STRING),
+            // 總旋轉角度(檔案的旋轉資訊 + video-rotate);dwidth / dheight 是旋轉前的大小
+            (24, "video-params/rotate", mpv::FMT_INT64),
         ] {
             mpv.observe(id, name, fmt);
         }
@@ -880,6 +897,10 @@ impl App {
             fullscreen: false,
             mini: None,
             mini_edge_press: false,
+            rotate: 0,
+            crop: None,
+            crop_job: None,
+            aspect: "-1".into(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,
@@ -1047,6 +1068,9 @@ impl App {
         dbg_t("App struct built (resume.json, tool_path)");
         app.init_after();
         substyle::apply(&app.mpv, &app.settings.sub_style);
+        if app.settings.aspect_lock {
+            app.aspect = app.settings.aspect.clone();
+        }
         app.init_playlist_support();
         app.apply_interpolation();
         app.apply_loop();

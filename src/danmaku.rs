@@ -390,8 +390,8 @@ impl crate::App {
         }
         // 影像實際的範圍(去掉黑邊)
         let r = self.vrect;
-        let pic = if self.st.dw > 0 && self.st.dh > 0 {
-            let aspect = self.st.dw as f32 / self.st.dh as f32;
+        let pic = if self.st.shown().0 > 0 && self.st.shown().1 > 0 {
+            let aspect = self.st.shown().0 as f32 / self.st.shown().1 as f32;
             let (w, h) = if r.width() / r.height() > aspect { (r.height() * aspect, r.height()) } else { (r.width(), r.width() / aspect) };
             Rect::from_center_size(r.center(), Vec2::new(w, h))
         } else {

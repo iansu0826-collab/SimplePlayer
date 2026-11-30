@@ -147,6 +147,11 @@ pub struct Settings {
     pub win_x: Option<f32>,
     pub win_y: Option<f32>,
     pub win_maximized: bool,
+    /// 畫面比例固定套用到之後的影片(不勾 = 換影片時回到原始比例)與固定的比例
+    #[serde(default)]
+    pub aspect_lock: bool,
+    #[serde(default = "default_aspect")]
+    pub aspect: String,
     /// 迷你模式的寬度與左上角位置(points;高度依影片比例)
     #[serde(default = "default_mini_w")]
     pub mini_w: f32,
@@ -213,6 +218,8 @@ impl Default for Settings {
             win_x: None,
             win_y: None,
             win_maximized: false,
+            aspect_lock: false,
+            aspect: default_aspect(),
             mini_w: default_mini_w(),
             mini_x: None,
             mini_y: None,
@@ -339,6 +346,9 @@ impl Settings {
         if !pos_ok(s.win_x) || !pos_ok(s.win_y) {
             s.win_x = None;
             s.win_y = None;
+        }
+        if !crate::transform::valid_aspect(&s.aspect) {
+            s.aspect = default_aspect();
         }
         if !s.mini_w.is_finite() || !(MINI_W_MIN..=MINI_W_MAX).contains(&s.mini_w) {
             s.mini_w = default_mini_w();
@@ -547,6 +557,10 @@ fn default_danmaku_area() -> f32 {
 
 pub const MINI_W_MIN: f32 = 200.0;
 pub const MINI_W_MAX: f32 = 1600.0;
+
+fn default_aspect() -> String {
+    "-1".into()
+}
 
 fn default_mini_w() -> f32 {
     480.0

@@ -81,6 +81,15 @@ impl App {
         if self.fullscreen && key(ctx, n, Key::Escape) {
             self.toggle_fullscreen(ctx);
         }
+        if key(ctx, n, Key::R) {
+            self.rotate_by(90);
+        }
+        if key(ctx, sh, Key::R) {
+            self.rotate_by(-90);
+        }
+        if key(ctx, n, Key::X) {
+            self.toggle_autocrop();
+        }
         if key(ctx, ct, Key::M) || (self.is_mini() && key(ctx, n, Key::Escape)) {
             self.toggle_mini(ctx);
         }

@@ -9,6 +9,10 @@ impl App {
         self.video_gen.fetch_add(1, Ordering::Relaxed);
         self.play_pos.store(0f64.to_bits(), Ordering::Relaxed);
         let Some(path) = self.playlist.get(self.idx).cloned() else { return };
+        // 換了一部:旋轉 / 裁切回到原狀(同一部串流重連時保留)
+        if self.cur_path.as_ref() != Some(&path) {
+            self.reset_transform();
+        }
         let ps = path.to_string_lossy().into_owned();
         let mut resumed = None;
         if let Some(sec) = self.resume.get(&ps) {

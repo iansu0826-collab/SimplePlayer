@@ -238,7 +238,8 @@ impl App {
         if self.st.dw <= 0 || self.st.dh <= 0 {
             return rect.size();
         }
-        let (dw, dh) = (self.st.dw as f32, self.st.dh as f32);
+        let (dw, dh) = self.st.shown();
+        let (dw, dh) = (dw as f32, dh as f32);
         let s = (rect.width() / dw).min(rect.height() / dh);
         Vec2::new(dw * s, dh * s)
     }
@@ -500,6 +501,8 @@ pub(crate) const HELP: &[(&str, &str)] = &[
     ("Ctrl + V", "貼上網址或檔案路徑直接開啟"),
     ("Ctrl + C", "複製畫面到剪貼簿"),
     ("A", "A-B 循環(設 A → 設 B → 取消)"),
+    ("R / Shift + R", "順時針 / 逆時針旋轉 90°"),
+    ("X", "裁切黑邊(開 / 關)"),
     ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
     ("G / Shift + G", "略過片段或復原略過 / 跳到精華(YouTube / Bilibili)"),
     ("拖放", "開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕"),
@@ -515,6 +518,7 @@ impl eframe::App for App {
         self.media_tick(&ctx);
         self.poll_thumbs(&ctx);
         self.poll_bg_messages();
+        self.poll_crop();
         self.poll_scan();
         self.poll_ipc(&ctx);
         self.poll_yt();
@@ -905,6 +909,26 @@ impl App {
                         self.toggle_sub_visibility();
                     } else if *act == "mini" {
                         self.toggle_mini(ctx);
+                    } else if *act == "rot" {
+                        self.rotate_by(90);
+                    } else if *act == "crop" {
+                        self.toggle_autocrop();
+                    } else if let Some(a) = act.strip_prefix("aspect:") {
+                        self.set_aspect(a);
+                    } else if *act == "dims" {
+                        let g = |k: &str| self.mpv.get_i64(k).unwrap_or(-1);
+                        eprintln!(
+                            "dims dw={} dh={} rotate={} crop={:?} aspect={} out={}x{} out_rot={} params_rot={}",
+                            self.st.dw,
+                            self.st.dh,
+                            self.rotate,
+                            self.crop,
+                            self.aspect,
+                            g("video-out-params/dw"),
+                            g("video-out-params/dh"),
+                            g("video-out-params/rotate"),
+                            g("video-params/rotate")
+                        );
                     } else if *act == "next" {
                         self.next_file()
                     } else {

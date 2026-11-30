@@ -177,6 +177,7 @@ impl App {
                             ("speed", mpv::FMT_DOUBLE) => self.st.speed = *(ev.data as *const f64),
                             ("dwidth", mpv::FMT_INT64) => self.st.dw = *(ev.data as *const i64),
                             ("dheight", mpv::FMT_INT64) => self.st.dh = *(ev.data as *const i64),
+                            ("video-params/rotate", mpv::FMT_INT64) => self.st.rot = *(ev.data as *const i64),
                             ("paused-for-cache", mpv::FMT_FLAG) => self.st.buffering = *(ev.data as *const i32) != 0,
                             ("chapter", mpv::FMT_INT64) => {
                                 let c = *(ev.data as *const i64);

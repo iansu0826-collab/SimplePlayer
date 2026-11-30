@@ -93,7 +93,12 @@ SimplePlayer.exe [影片或資料夾...]
   - **下一部先開好**:清單播到最後 60 秒、下一部也解析好了,就把它排進 mpv 的播放清單(`prefetch-playlist`),mpv 會在這部播完前先開好下一部的串流;播完自動接上,或按「下一部」直接切過去,實測約 0.8~1.5 秒。只在「播完時:下一部」時這樣做;排入後才發生的串流中斷會直接接到下一部(不會自動重連),所以不提早排。
   - 結果超過 3 小時、改了畫質設定、或還沒解析完時,照一般方式解析;用結果開啟失敗、或串流中斷要重連時,會改用一般方式重新解析。跳著點清單中較遠的影片時沒有預先解析的效果。
   - 部分自動合輯 yt-dlp 讀不到清單,這時只播放網址指向的那部影片。
-- **畫質**(控制列「畫質」選單):渲染品質「流暢 / 標準 / 高品質」、去色帶、串流畫質上限(最佳 / 4K / 1440p / 1080p / 720p / 480p / 僅音訊)、AV1 編碼(自動 / 一律避開 / 不避開),以及亮度 / 對比 / 飽和度 / Gamma 調整。串流中改變畫質會從目前位置重新載入。
+- **旋轉 / 畫面比例 / 裁切黑邊**(控制列「畫面」選單):
+  - 旋轉:R 順時針 90°、Shift+R 逆時針(和檔案本身的旋轉資訊相加,手機直拍影片照常轉正)。
+  - 畫面比例:原始、16:9、4:3、21:9、2.35:1、1.85:1、1:1、9:16;可勾選「固定套用到之後的影片」,否則換影片時回到原始比例。
+  - 裁切黑邊(X):在背景取目前畫面(原始解析度、不含字幕),從四邊往內找出整列 / 整欄幾乎全黑的範圍並裁掉(容許零星雜訊與浮水印);畫面太暗時會提示換到較亮的畫面再試。再按一次 X 取消。
+  - 旋轉與裁切只套用在目前的影片;縮放 / 平移、迷你模式、彈幕與字幕位置都依旋轉、裁切後的畫面計算。
+- **畫質**(控制列「畫面」選單):渲染品質「流暢 / 標準 / 高品質」、去色帶、串流畫質上限(最佳 / 4K / 1440p / 1080p / 720p / 480p / 僅音訊)、AV1 編碼(自動 / 一律避開 / 不避開),以及亮度 / 對比 / 飽和度 / Gamma 調整。串流中改變畫質會從目前位置重新載入。
   - **AV1 自動**(預設):第一次播放 AV1 串流時,記下這張顯示卡實際用什麼解碼。不能硬體解碼、或只能交給另一張顯示卡解碼(例如 AMD 內顯繪圖、AV1 卻交給 NVIDIA 獨顯的 NVDEC,會喚醒獨顯)時,之後的串流自動改用 VP9 / H.264;換了顯示卡會重新偵測。選單會顯示偵測結果。舊版勾了「避開 AV1」的會變成「一律避開」。
 - **串流中斷自動重連**:網址播放在還沒播完的地方就停住時(例如 YouTube 回 HTTP 403、網址過期、網路斷線),自動從中斷的位置重新載入(重新執行 yt-dlp 取得新網址),最多重試 2 次;仍失敗時顯示錯誤與原因,播放清單中的 YouTube 影片則跳到下一部。短暫斷線(連線被切斷)mpv 本身就會從斷點續傳。
 - **聲音串流開不起來時自動重連**:YouTube 有時只拒絕聲音的網址(HTTP 403),mpv 會只播畫面、完全沒有聲音。播放中畫面往前走了 2 秒以上卻一直沒有聲音時,自動從目前位置重新解析並重新連線(和串流中斷共用 2 次重試)。另外 yt-dlp 不使用 YouTube 的電視版用戶端(`player_client=default,-tv_samsung`):實測它給的串流網址常常被拒絕,是這個問題的主要來源;拿掉後格式、配音、字幕都一樣,解析還快約 1 秒。
@@ -158,6 +163,8 @@ SimplePlayer.exe [影片或資料夾...]
 | 貼上網址或路徑直接開啟 | Ctrl+V |
 | 複製畫面到剪貼簿 | Ctrl+C |
 | A-B 循環 | A |
+| 旋轉 90° / 逆時針 | R / Shift+R |
+| 裁切黑邊(開 / 關) | X |
 | 切換音軌 / 字幕 / 顯示字幕 | K / J / V |
 | 移動字幕 / 調整雙語間距 | 在字幕上長按左鍵約 0.4 秒,再上下拖曳:拖下排(或單一字幕)改位置,拖上排繁中改與原文的間距 |
 
@@ -217,7 +224,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_DEBUG_LOG=1` 輸出縮放與章節的偵錯訊息,以及啟動各階段的計時(載入 libmpv、建立視窗、mpv 初始化、第一個影片畫面等)與播放中每 5 秒的畫面統計。release 版沒有主控台,要把 stderr 導向檔案才看得到。
 - `SP_DEBUG_QUIT_SECS=N`:第一個影片畫面出現 N 秒後自動關閉(沒開檔案時從啟動起算),搭配 `SP_DEBUG_LOG` 做重複量測。
 - `SP_DEBUG_SORT=modified,reverse,name,...`:清單建好後依序執行排序並印出結果(name / created / modified / random / reverse),測試排序用。
-- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)/ `suboff`(關閉字幕)/ `subvis`(切換字幕顯示)、`--native-host`(從 stdin 讀 Native Messaging 訊息,測試瀏覽器橋接)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
+- 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)/ `suboff`(關閉字幕)/ `subvis`(切換字幕顯示)/ `mini`(迷你模式)/ `rot`(旋轉)/ `crop`(裁黑邊)/ `aspect:16:9`(比例)/ `dims`(印出畫面尺寸與旋轉)、`--native-host`(從 stdin 讀 Native Messaging 訊息,測試瀏覽器橋接)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。

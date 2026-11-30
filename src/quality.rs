@@ -162,8 +162,10 @@ impl App {
     }
 
     pub(crate) fn quality_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("畫質", |ui| {
+        ui.menu_button("畫面", |ui| {
             ui.set_min_width(240.0);
+            self.transform_menu(ui);
+            ui.separator();
             ui.label(RichText::new("渲染品質").strong());
             let mut q = self.settings.render_quality.clone();
             ui.radio_value(&mut q, "fast".to_string(), "流暢(低耗電,適合弱顯示卡)");

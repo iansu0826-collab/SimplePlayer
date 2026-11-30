@@ -255,8 +255,8 @@ impl App {
         };
         let win = lerp_rect(from, to, t);
         // 只搬移「真正有影像的部分」,避免黑邊參與縮放造成變形
-        let (src, dst) = if self.zoom <= 1.0001 && self.st.dw > 0 && self.st.dh > 0 {
-            let aspect = self.st.dw as f32 / self.st.dh as f32;
+        let (src, dst) = if self.zoom <= 1.0001 && self.st.shown().0 > 0 && self.st.shown().1 > 0 {
+            let aspect = self.st.shown().0 as f32 / self.st.shown().1 as f32;
             (fit_in(rect, aspect), fit_in(win, aspect))
         } else {
             (rect, win)

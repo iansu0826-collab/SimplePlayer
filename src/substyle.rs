@@ -311,7 +311,7 @@ impl App {
         if self.secondary_sid == "no" || text.trim().is_empty() {
             return;
         }
-        let aspect = if self.st.dw > 0 && self.st.dh > 0 { self.st.dw as f32 / self.st.dh as f32 } else { 16.0 / 9.0 };
+        let aspect = if self.st.shown().0 > 0 && self.st.shown().1 > 0 { self.st.shown().0 as f32 / self.st.shown().1 as f32 } else { 16.0 / 9.0 };
         let n = estimate_lines(text, &self.settings.sub_style, self.settings.sub_style.secondary_scale, aspect);
         if n != self.bil_lines {
             self.bil_lines = n;
@@ -324,14 +324,14 @@ impl App {
         self.sub_lines = if text.trim().is_empty() {
             0
         } else {
-            let aspect = if self.st.dw > 0 && self.st.dh > 0 { self.st.dw as f32 / self.st.dh as f32 } else { 16.0 / 9.0 };
+            let aspect = if self.st.shown().0 > 0 && self.st.shown().1 > 0 { self.st.shown().0 as f32 / self.st.shown().1 as f32 } else { 16.0 / 9.0 };
             estimate_lines(text, &self.settings.sub_style, 1.0, aspect)
         };
     }
 
     /// 1 個字幕座標單位 = 畫面上幾點(mpv 依影片顯示高度縮放字幕)
     fn sub_unit(&self, rect: Rect) -> f32 {
-        let vh = if self.st.dw > 0 && self.st.dh > 0 { rect.height().min(rect.width() * self.st.dh as f32 / self.st.dw as f32) } else { rect.height() };
+        let vh = if self.st.shown().0 > 0 && self.st.shown().1 > 0 { rect.height().min(rect.width() * self.st.shown().1 as f32 / self.st.shown().0 as f32) } else { rect.height() };
         (vh / SCRIPT_H).max(0.05)
     }
 

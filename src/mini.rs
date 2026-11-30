@@ -72,7 +72,7 @@ impl App {
         let vp = ctx.input(|i| i.viewport().clone());
         let Some(inner) = vp.inner_rect else { return };
         self.mini = Some(MiniSaved { pos: vp.outer_rect.map(|r| r.min), size: inner.size(), maximized: vp.maximized.unwrap_or(false) });
-        let size = mini_size(self.settings.mini_w, self.st.dw, self.st.dh);
+        let size = mini_size(self.settings.mini_w, self.st.shown().0, self.st.shown().1);
         let ppp = ctx.pixels_per_point();
         // 記住的位置還在某個螢幕上就用它,否則放在目前螢幕工作區的右下角
         let saved = match (self.settings.mini_x, self.settings.mini_y) {
