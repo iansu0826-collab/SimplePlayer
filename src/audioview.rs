@@ -1043,7 +1043,9 @@ impl App {
             let e = emph(i);
             // 字級也連續變化(版面不會在換句時突然跳動);「放大」動畫放得更大一些
             let top_size = if anim == "zoom" { big * 1.15 } else { big };
-            let size = base + (top_size - base) * e;
+            // 取到 0.5 pt:egui 每個不同字級都會重新點陣化字形放進字型圖集,連續字級會讓圖集
+            // 一路長到 16K×16K(約 1 GB,GPU 端再一份),記憶體衝到 3 GB 左右
+            let size = ((base + (top_size - base) * e) * 2.0).round() / 2.0;
             let txt = if text.is_empty() { "…" } else { text.as_str() };
             // PLACEHOLDER:畫的時候才決定顏色(painter.galley 的顏色只套用在 PLACEHOLDER 的文字上)
             let main = layout(txt, size, Color32::PLACEHOLDER);
