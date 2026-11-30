@@ -47,6 +47,7 @@ mod transform;
 mod videoopts;
 mod audio;
 mod m3u;
+mod bookmarks;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -458,6 +459,10 @@ struct App {
     crop: Option<transform::Crop>,
     crop_job: Option<std::sync::mpsc::Receiver<transform::CropResult>>,
     aspect: String,
+    /// 書籤、新增書籤的輸入框、書籤視窗
+    bookmarks: bookmarks::BookmarkDb,
+    bm_prompt: Option<bookmarks::Prompt>,
+    show_bookmarks: bool,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -911,6 +916,9 @@ impl App {
             crop: None,
             crop_job: None,
             aspect: "-1".into(),
+            bookmarks: bookmarks::BookmarkDb::load(),
+            bm_prompt: None,
+            show_bookmarks: false,
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,

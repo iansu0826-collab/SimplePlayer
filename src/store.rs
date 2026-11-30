@@ -18,7 +18,7 @@ pub fn data_dir() -> PathBuf {
 /// 設定檔 / 續播記錄的大小上限:超過一律視為損毀
 const FILE_MAX: u64 = 2 * 1024 * 1024;
 
-fn read_limited(path: &PathBuf) -> Option<String> {
+pub(crate) fn read_limited(path: &PathBuf) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.len() > FILE_MAX {
         return None;

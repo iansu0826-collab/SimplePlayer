@@ -503,6 +503,8 @@ pub(crate) const HELP: &[(&str, &str)] = &[
     ("A", "A-B 循環(設 A → 設 B → 取消)"),
     ("R / Shift + R", "順時針 / 逆時針旋轉 90°"),
     ("X", "裁切黑邊(開 / 關)"),
+    ("B / Shift + B", "加書籤 / 書籤清單"),
+    ("Ctrl + B / Ctrl + Shift + B", "下一個 / 上一個書籤"),
     ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
     ("G / Shift + G", "略過片段或復原略過 / 跳到精華(YouTube / Bilibili)"),
     ("拖放", "開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕"),
@@ -646,6 +648,8 @@ impl eframe::App for App {
         self.sponsor_skip_ui(&ctx);
         self.windows_ui(&ctx);
         self.playlist_window(&ctx);
+        self.bookmarks_window(&ctx);
+        self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
         self.danmaku_settings_window(&ctx);
@@ -926,6 +930,15 @@ impl App {
                         for d in &self.audio_devices {
                             eprintln!("device {:?} = {:?}", d.name, d.desc);
                         }
+                    } else if let Some((t, note)) = act.strip_prefix("bm:").and_then(|v| v.split_once(':')) {
+                        if let Ok(t) = t.parse::<f64>() {
+                            self.bookmark_add(t, note);
+                        }
+                    } else if *act == "bmnext" {
+                        self.bookmark_step(1);
+                        eprintln!("bmnext -> pos {:.1}", self.st.pos);
+                    } else if *act == "bmwin" {
+                        self.show_bookmarks = !self.show_bookmarks;
                     } else if *act == "list" {
                         self.toggle_playlist();
                         eprintln!("playlist idx={} items={:?}", self.idx, self.playlist);

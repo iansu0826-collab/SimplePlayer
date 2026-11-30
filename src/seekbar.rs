@@ -53,6 +53,19 @@ impl App {
                 Color32::from_rgb(28, 30, 36),
             );
         }
+        // 書籤:軌道上方的青色小三角形
+        if dur > 0.0 {
+            let color = Color32::from_rgb(80, 210, 230);
+            for m in self.bookmarks_here() {
+                let x = x_of(m.t);
+                let y = track.min.y - 2.0;
+                p.add(egui::Shape::convex_polygon(
+                    vec![Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y - 5.0), Pos2::new(x, y)],
+                    color,
+                    egui::Stroke::NONE,
+                ));
+            }
+        }
         if hovered {
             p.circle_filled(Pos2::new(px, cy), 6.5, Color32::WHITE);
         }
@@ -90,7 +103,11 @@ impl App {
             self.last_drag_sent = -1.0;
         } else if resp.clicked() {
             if let Some(pp) = resp.interact_pointer_pos() {
-                if let Some(i) = snap(pp.x, &self.chapters) {
+                // 點在書籤附近:跳到書籤的時間
+                let px_secs = dur / (x1 - x0).max(1.0) as f64;
+                if let Some(m) = self.bookmark_near(t_of(pp.x), 6.0 * px_secs) {
+                    self.seek_abs(m.t, true);
+                } else if let Some(i) = snap(pp.x, &self.chapters) {
                     self.chapter_jump(i);
                 } else {
                     self.seek_abs(t_of(pp.x), true);
@@ -111,6 +128,14 @@ impl App {
                 let title = snapped
                     .map(|i| self.chapters[i].title.clone())
                     .or_else(|| self.chapters.iter().rposition(|c| c.time <= t + 0.05).map(|i| self.chapters[i].title.clone()));
+                // 游標在書籤附近:預覽顯示書籤備註
+                let px_secs = dur / (x1 - x0).max(1.0) as f64;
+                let bm = self.bookmark_near(t_of(pp.x), 6.0 * px_secs).map(|m| if m.note.is_empty() { "書籤".to_string() } else { format!("書籤:{}", m.note) });
+                let title = match (bm, title) {
+                    (Some(b), Some(c)) => Some(format!("{b} · {c}")),
+                    (Some(b), None) => Some(b),
+                    (None, c) => c,
+                };
                 let title = match (title, self.sponsor_label_at(t)) {
                     (Some(c), Some(s)) => Some(format!("{c} · {s}")),
                     (None, Some(s)) => Some(s.to_string()),

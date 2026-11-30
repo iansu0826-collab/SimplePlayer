@@ -78,6 +78,7 @@ SimplePlayer.exe [影片或資料夾...]
 - **雙語字幕**:主字幕是中文、而且有對應的原文時(翻譯 / 轉換產生的字幕、YouTube 字幕),兩種字幕都顯示在畫面下方:上排繁中、下排原文。繁中會依原文的行數自動往上移,緊貼在原文上方、不會重疊;原文大小、繁中與原文的間距可以在字幕樣式視窗調整。在「音軌 / 字幕」選單或字幕樣式視窗開關。
 - **字幕樣式**(「音軌 / 字幕 → 字幕樣式…」,即時套用):字型(列出系統安裝的字型)、大小、字距、粗體、文字顏色、外框粗細與顏色、底框(每行 / 整段)與底框顏色(含透明度)、陰影距離與顏色、與畫面底部的距離,以及是否也套用到 ASS 特效字幕。
 - **A-B 循環**:按 A 設定 A 點、再按一次設定 B 點,之後在兩點之間反覆播放;第三次按 A 取消。進度條上會標出循環區段。
+- **書籤**:按 B 在目前時間加書籤(可以寫備註;Enter 儲存、Esc 不寫備註直接儲存),Shift+B 或「設定 → 書籤…」開啟書籤清單,可以跳轉、修改備註、刪除;Ctrl+B / Ctrl+Shift+B 跳到下一個 / 上一個書籤。書籤在進度條上方畫成青色小三角形,滑過時預覽顯示備註、點一下跳過去。每部影片最多 200 個,存在 `%APPDATA%\SimplePlayer\bookmarks.json`(多個播放器同時開著時合併寫入)。
 - **複製畫面到剪貼簿**:Ctrl+C,以影片原始解析度複製(不含字幕與 OSD),可直接貼到小畫家、Word、聊天軟體。
 - **網址串流**:Ctrl+U 輸入網址,或直接 Ctrl+V 貼上網址。支援直接的影片連結,以及 YouTube 等 yt-dlp 支援的網站(需要 `yt-dlp` 資料夾與 `deno.exe`)。YouTube 的章節、標題會一起帶入。網路串流也有進度條縮圖預覽。YouTube 改版導致無法播放時,用「設定 → 更新 yt-dlp」。YouTube 顯示「Sign in to confirm you're not a bot」(IP 被 YouTube 當成機器人,常伴隨 HTTP 429)時,可在設定視窗的「進階 → YouTube 登入」選擇讀取 Firefox / Edge / Chrome 的登入狀態或指定 cookies.txt(預設關閉,只用在 YouTube 網址:一般播放、預先解析與播放清單匯入);讀取失敗時自動改用未登入。yt-dlp 官方提醒帳號有可能被 YouTube 標記,建議用不重要的帳號。
 - **Chromium 瀏覽器擴充功能**(`browser-extension\`):適用於 Chrome / Edge / Brave / Vivaldi 等 Chromium 瀏覽器(Manifest V3)。
@@ -168,6 +169,8 @@ SimplePlayer.exe [影片或資料夾...]
 | 貼上網址或路徑直接開啟 | Ctrl+V |
 | 複製畫面到剪貼簿 | Ctrl+C |
 | A-B 循環 | A |
+| 加書籤 / 書籤清單 | B / Shift+B |
+| 下一個 / 上一個書籤 | Ctrl+B / Ctrl+Shift+B |
 | 旋轉 90° / 逆時針 | R / Shift+R |
 | 裁切黑邊(開 / 關) | X |
 | 切換音軌 / 字幕 / 顯示字幕 | K / J / V |
@@ -191,7 +194,7 @@ SimplePlayer.exe [影片或資料夾...]
 
 ## 設定與資料
 
-設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
+設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`、`bookmarks.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
 
 mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(省下每次開檔約 140 ms 的 shader 編譯),可以隨時刪除,下次播放會重新建立。
 

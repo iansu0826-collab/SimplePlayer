@@ -91,6 +91,21 @@ impl App {
         if key(ctx, n, Key::X) {
             self.toggle_autocrop();
         }
+        // 書籤:Ctrl+Shift+B / Shift+B 要先判斷(egui 沒指定 Shift 時會忽略 Shift)
+        if key(ctx, ct | sh, Key::B) {
+            self.bookmark_step(-1);
+        }
+        if key(ctx, ct, Key::B) {
+            self.bookmark_step(1);
+        }
+        if key(ctx, sh, Key::B) {
+            self.show_bookmarks = !self.show_bookmarks;
+        }
+        if key(ctx, n, Key::B) {
+            // 這一幀的文字輸入「b」不要打進馬上出現的備註欄
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("b"))));
+            self.bookmark_prompt();
+        }
         if key(ctx, ct, Key::M) || (self.is_mini() && key(ctx, n, Key::Escape)) {
             self.toggle_mini(ctx);
         }
