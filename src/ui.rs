@@ -526,6 +526,7 @@ impl eframe::App for App {
             self.settings_dirty = None;
         }
         self.tabs_tick();
+        self.promote_tick(&ctx);
         self.agc_tick();
         self.sleep_tick(&ctx);
         self.remote_tick(&ctx);

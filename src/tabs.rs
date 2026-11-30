@@ -207,6 +207,52 @@ impl App {
         (self.playlist.len(), self.idx, self.yt_titles.len())
     }
 
+    /// 不是第一個視窗時,每 1.5 秒檢查一次第一個視窗是否已關閉;是的話接手
+    pub(crate) fn promote_tick(&mut self, ctx: &egui::Context) {
+        if crate::is_primary() {
+            return;
+        }
+        if self.promote_check.elapsed() < Duration::from_millis(1500) {
+            // 閒置時也要醒來檢查(eframe 沒有重繪就不會呼叫 logic)
+            ctx.request_repaint_after(Duration::from_millis(1600));
+            return;
+        }
+        self.promote_check = Instant::now();
+        ctx.request_repaint_after(Duration::from_millis(1600));
+        if crate::try_promote() {
+            self.on_promoted();
+        }
+    }
+
+    /// 成為第一個視窗:把 playlists.json 保存的分頁併進來(不遺失任何已保存的清單),開始手機遙控
+    pub(crate) fn on_promoted(&mut self) {
+        self.sync_play_tab();
+        let (loaded, _) = load();
+        let n = loaded.len();
+        // 只有一個空白、沒保存的分頁:直接換掉,不留一個多餘的空分頁
+        let only_empty = self.tabs.len() == 1 && self.tabs[0].items.is_empty() && !self.tabs[0].saved && self.playlist.is_empty();
+        if only_empty && !loaded.is_empty() {
+            self.tabs = loaded;
+            self.play_tab = 0;
+            self.view_tab = 0;
+            let t = &self.tabs[0];
+            self.playlist = t.items.clone();
+            self.idx = t.idx;
+            self.yt_titles = t.titles.clone();
+        } else {
+            let room = MAX_TABS.saturating_sub(self.tabs.len());
+            self.tabs.extend(loaded.into_iter().take(room));
+        }
+        self.pl_dirty = true;
+        self.tabs_sig = self.tab_signature();
+        self.save_tabs();
+        if crate::dbg_on() {
+            eprintln!("[dbg] promoted to primary window (merged {n} saved tabs, now {} tabs)", self.tabs.len());
+        }
+        self.remote_init();
+        self.osd(t!("此視窗已成為主視窗,可以保存播放清單", "This window is now the main window and can save playlists"));
+    }
+
     /// 每幀呼叫:保存的分頁有變動時,停止變動 2 秒後寫檔
     pub(crate) fn tabs_tick(&mut self) {
         let sig = self.tab_signature();

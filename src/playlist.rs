@@ -430,14 +430,14 @@ impl App {
             TabAction::Export => self.export_m3u_dialog(),
             TabAction::StartRename(i) => {
                 let name = self.tabs.get(i).map(|t| t.name.clone()).unwrap_or_default();
-                self.tab_rename = Some((i, name));
+                self.tab_rename = Some((i, name, false));
             }
         }
     }
 
     /// 重新命名分頁的小視窗
     fn rename_window(&mut self, ctx: &egui::Context) {
-        let Some((i, mut text)) = self.tab_rename.take() else { return };
+        let Some((i, mut text, mut focused)) = self.tab_rename.take() else { return };
         let mut done = None;
         let mut open = true;
         egui::Window::new(t!("重新命名播放清單", "Rename playlist"))
@@ -447,7 +447,14 @@ impl App {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let r = ui.add(TextEdit::singleline(&mut text).desired_width(260.0).char_limit(100));
-                r.request_focus();
+                // 只在第一個畫面要求焦點:每個畫面都 request_focus 會中斷輸入法組字(egui 會送出 interrupt_ime)
+                if !focused {
+                    r.request_focus();
+                    focused = true;
+                    if crate::dbg_on() {
+                        eprintln!("[dbg] rename: focus requested");
+                    }
+                }
                 if r.lost_focus() && ui.input(|inp| inp.key_pressed(Key::Enter)) {
                     done = Some(true);
                 }
@@ -463,7 +470,7 @@ impl App {
         match done {
             Some(true) => self.rename_tab(i, &text),
             Some(false) => {}
-            None if open => self.tab_rename = Some((i, text)),
+            None if open => self.tab_rename = Some((i, text, focused)),
             None => {}
         }
     }

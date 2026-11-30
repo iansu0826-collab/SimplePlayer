@@ -122,47 +122,83 @@ static IPC_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 /// 這個程式是同時執行的第幾個播放器(0 = 第一個)。
 /// 只有 0 號負責保存播放清單分頁與視窗位置,其他的視窗位置往右下錯開。
-static INSTANCE_SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+/// 0 號視窗關閉後,其他視窗會在 `try_promote` 接手成為 0 號(1.3.0)。
+static INSTANCE_SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// 佔著號碼的具名 Mutex handle(升格時關閉舊的)
+#[cfg(windows)]
+static SLOT_HANDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub(crate) fn instance_slot() -> usize {
-    INSTANCE_SLOT.get().copied().unwrap_or(0)
+    INSTANCE_SLOT.load(std::sync::atomic::Ordering::Relaxed)
 }
 pub(crate) fn is_primary() -> bool {
     instance_slot() == 0
+}
+
+/// 嘗試佔用號碼 n;成功傳回 Mutex handle(刻意不關閉,整個程式執行期間都佔著這個號碼)
+#[cfg(windows)]
+fn try_slot(n: usize) -> Option<usize> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = format!("Local\\SimplePlayer-slot-{n}").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(h as usize)
+    }
 }
 
 /// 取得最小的空號碼。用具名 Mutex(本工作階段內)佔號,程式結束時系統自動釋放。
 /// `want`:重新啟動時沿用舊程式的號碼,等它結束後接手。
 #[cfg(windows)]
 fn acquire_slot(want: Option<usize>) -> usize {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
-    use windows_sys::Win32::System::Threading::CreateMutexW;
-    let try_slot = |n: usize| -> bool {
-        let name: Vec<u16> = format!("Local\\SimplePlayer-slot-{n}").encode_utf16().chain(Some(0)).collect();
-        unsafe {
-            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-            if h.is_null() {
-                return false;
-            }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(h);
-                return false;
-            }
-            true // handle 刻意不關閉,整個程式執行期間都佔著這個號碼
-        }
+    let set = |n: usize, h: usize| {
+        SLOT_HANDLE.store(h, std::sync::atomic::Ordering::Relaxed);
+        n
     };
     if let Some(n) = want {
         for _ in 0..50 {
-            if try_slot(n) {
-                return n;
+            if let Some(h) = try_slot(n) {
+                return set(n, h);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    (0..64).find(|&n| try_slot(n)).unwrap_or(64)
+    for n in 0..64 {
+        if let Some(h) = try_slot(n) {
+            return set(n, h);
+        }
+    }
+    64
 }
 #[cfg(not(windows))]
 fn acquire_slot(want: Option<usize>) -> usize {
     want.unwrap_or(0)
+}
+
+/// 不是 0 號的視窗:0 號空出來(第一個視窗關閉)就接手。成功傳回 true。
+#[cfg(windows)]
+pub(crate) fn try_promote() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if is_primary() {
+        return false;
+    }
+    let Some(h) = try_slot(0) else { return false };
+    let old = SLOT_HANDLE.swap(h, Relaxed);
+    if old != 0 {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(old as _) };
+    }
+    INSTANCE_SLOT.store(0, Relaxed);
+    true
+}
+#[cfg(not(windows))]
+pub(crate) fn try_promote() -> bool {
+    false
 }
 
 /// 除錯計時(SP_DEBUG_LOG 開啟時輸出「距程式啟動幾毫秒」)。
@@ -695,8 +731,10 @@ struct App {
     /// 保存的分頁有變動,等這個時間後寫檔
     tabs_dirty: Option<Instant>,
     tabs_sig: (usize, usize, usize),
+    /// 不是第一個視窗時:上次檢查能不能接手成為第一個視窗的時間
+    promote_check: Instant,
     /// 重新命名中的分頁與輸入框內容
-    tab_rename: Option<(usize, String)>,
+    tab_rename: Option<(usize, String, bool)>,
     // 播放清單排序(見 sort.rs)
     sort_tx: std::sync::mpsc::Sender<tabs::SortDone>,
     sort_rx: std::sync::mpsc::Receiver<tabs::SortDone>,
@@ -1113,6 +1151,7 @@ impl App {
             view_tab: 0,
             tabs_dirty: None,
             tabs_sig: (0, 0, 0),
+            promote_check: Instant::now(),
             tab_rename: None,
             sort_tx,
             sort_rx,
@@ -1418,7 +1457,7 @@ fn main() {
     // 轉交出去的程式在上面就結束了,只有真的要開視窗的才佔號碼
     let want_slot = std::env::var("SP_SLOT").ok().and_then(|s| s.parse().ok());
     let slot = acquire_slot(want_slot);
-    let _ = INSTANCE_SLOT.set(slot);
+    INSTANCE_SLOT.store(slot, std::sync::atomic::Ordering::Relaxed);
     dbg_t(&format!("single-instance check done (slot {slot})"));
     // 上次下載好的新版 libmpv:載入之前換上
     mpvupdate::apply_pending();
