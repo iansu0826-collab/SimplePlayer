@@ -35,9 +35,19 @@ const HOSTS: &[&str] = &["youtube.com", "www.youtube.com", "m.youtube.com", "mus
 pub struct ListRef {
     pub list: String,
     pub video: Option<String>,
+    /// 來自 music.youtube.com:清單裡的歌曲也用 YouTube Music 的網址(播放時用音樂畫面)
+    pub music: bool,
 }
 
 impl ListRef {
+    /// 清單裡某部影片的播放網址
+    pub fn watch(&self, id: &str) -> String {
+        if self.music {
+            music_watch_url(id)
+        } else {
+            watch_url(id)
+        }
+    }
     pub fn is_mix(&self) -> bool {
         self.list.starts_with("RD")
     }
@@ -97,6 +107,10 @@ pub fn watch_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}")
 }
 
+pub fn music_watch_url(id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={id}")
+}
+
 /// 判斷網址是不是 YouTube 播放清單。只認白名單網域,`list` / `v` 必須符合 ID 格式。
 pub fn parse_url(s: &str) -> Option<ListRef> {
     let s = s.trim();
@@ -137,7 +151,7 @@ pub fn parse_url(s: &str) -> Option<ListRef> {
     }
     let list = list.filter(|l| valid_list_id(l))?.to_string();
     let video = video.filter(|v| valid_video_id(v)).map(str::to_string);
-    Some(ListRef { list, video })
+    Some(ListRef { list, video, music: host == "music.youtube.com" })
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -648,7 +662,7 @@ mod tests {
     #[test]
     fn parses_playlist_urls() {
         let r = parse_url("https://www.youtube.com/playlist?list=PLabcDEF_123-x").unwrap();
-        assert_eq!(r, ListRef { list: "PLabcDEF_123-x".into(), video: None });
+        assert_eq!(r, ListRef { list: "PLabcDEF_123-x".into(), video: None, music: false });
         let r = parse_url("https://youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=3").unwrap();
         assert_eq!(r.video.as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(r.list, "PL123");
@@ -678,11 +692,15 @@ mod tests {
 
     #[test]
     fn builds_urls_from_ids_only() {
-        let r = ListRef { list: "RDabc".into(), video: Some("dQw4w9WgXcQ".into()) };
+        let r = ListRef { list: "RDabc".into(), video: Some("dQw4w9WgXcQ".into()), music: false };
         assert_eq!(r.source_url(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDabc");
-        let r = ListRef { list: "PLx".into(), video: Some("dQw4w9WgXcQ".into()) };
+        let r = ListRef { list: "PLx".into(), video: Some("dQw4w9WgXcQ".into()), music: false };
         assert_eq!(r.source_url(), "https://www.youtube.com/playlist?list=PLx");
         assert_eq!(watch_url("dQw4w9WgXcQ"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        let m = parse_url("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ").unwrap();
+        assert!(m.music);
+        assert_eq!(m.watch("lYBUbBu4W08"), "https://music.youtube.com/watch?v=lYBUbBu4W08");
+        assert!(!parse_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1").unwrap().music);
     }
 
     #[test]

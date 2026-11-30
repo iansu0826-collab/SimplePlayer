@@ -57,19 +57,141 @@ fn strip_track_no(s: &str) -> &str {
     }
 }
 
+/// 影片標題裡和歌名無關的字(括號內含這些字的整段拿掉;標題結尾的這些字也拿掉)
+const NOISE: &[&str] = &[
+    "official", "video", "mv", "m/v", "audio", "lyric", "visualizer", "remaster", "4k", "hd", "hq", "1080p", "720p", "music video", "官方", "歌詞", "字幕", "中字", "完整版", "高音質", "高畫質", "高画質", "公式", "ミュージックビデオ", "뮤직비디오", "動態",
+];
+
+fn is_noise(s: &str) -> bool {
+    let l = s.to_lowercase();
+    NOISE.iter().any(|k| {
+        // 英文字要整個字相符(避免 "Videotape"、"Hdmi" 之類)
+        if k.is_ascii() {
+            l.split(|c: char| !(c.is_alphanumeric() || c == '/')).any(|w| w == *k || (*k == "lyric" && w == "lyrics") || (*k == "remaster" && w == "remastered") || (*k == "video" && w == "videos"))
+                || (k.contains(' ') && l.contains(k))
+        } else {
+            l.contains(k)
+        }
+    })
+}
+
+/// 成對的括號:(開, 關)
+const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('【', '】'), ('（', '）'), ('「', '」'), ('『', '』'), ('〔', '〕')];
+
+/// 標題裡的括號段落:(開始位置, 結束位置(含關括號), 內容)
+fn bracket_groups(s: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i..].chars().next().unwrap_or(' ');
+        if let Some(&(_, close)) = BRACKETS.iter().find(|(o, _)| *o == c) {
+            if let Some(j) = s[i + c.len_utf8()..].find(close) {
+                let inner_start = i + c.len_utf8();
+                let end = inner_start + j + close.len_utf8();
+                out.push((i, end, s[inner_start..inner_start + j].trim().to_string()));
+                i = end;
+                continue;
+            }
+        }
+        i += c.len_utf8();
+    }
+    out
+}
+
+fn tidy(s: &str) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '|' | '/' | ':' | '·' | '~')).to_string()
+}
+
+/// 影片 / 檔案標題 → 歌名:拿掉「(Official Video)」「[MV]」「【歌詞】」之類的段落與結尾的「Official MV」;
+/// 開頭是「演出者 - 」時也拿掉。「演出者【歌名】Official MV」這種寫法取括號裡的歌名。
+pub fn clean_title(title: &str, artist: &str) -> String {
+    let mut t = title.to_string();
+    let groups = bracket_groups(&t);
+    // 「周杰倫 Jay Chou【告白氣球 Love Confession】Official MV」:歌名在括號裡
+    let wide: Vec<&(usize, usize, String)> = groups.iter().filter(|(st, _, inner)| !inner.is_empty() && !is_noise(inner) && !t[*st..].starts_with('(') && !t[*st..].starts_with('[')).collect();
+    if let [g] = wide.as_slice() {
+        let outside = format!("{} {}", &t[..g.0], &t[g.1..]);
+        if !tidy(&strip_noise_words(&outside)).is_empty() && !t[..g.0].trim().is_empty() {
+            return tidy(&strip_noise_words(&g.2));
+        }
+    }
+    for (st, end, inner) in groups.iter().rev() {
+        if inner.is_empty() || is_noise(inner) {
+            t.replace_range(*st..*end, " ");
+        }
+    }
+    // " | Official Video" 之類
+    for sep in [" | ", " / "] {
+        if let Some((a, b)) = t.split_once(sep) {
+            if is_noise(b) && !a.trim().is_empty() {
+                t = a.to_string();
+            }
+        }
+    }
+    let mut t = tidy(&strip_noise_words(&t));
+    let a = artist.trim();
+    if !a.is_empty() {
+        let lower = t.to_lowercase();
+        let al = a.to_lowercase();
+        if let Some(rest) = lower.strip_prefix(&al) {
+            let rest_t = rest.trim_start();
+            if rest_t.starts_with(['-', '–', '—', ':', '|']) {
+                let cut = t.len() - rest_t.len() + rest_t.chars().next().map(char::len_utf8).unwrap_or(0);
+                let candidate = tidy(&t[cut..]);
+                if !candidate.is_empty() {
+                    t = candidate;
+                }
+            }
+        }
+    }
+    t
+}
+
+/// 結尾的「Official MV」「Music Video」之類的字拿掉
+fn strip_noise_words(s: &str) -> String {
+    let mut words: Vec<&str> = s.split_whitespace().collect();
+    while words.len() > 1 && words.last().is_some_and(|w| is_noise(w) || w.eq_ignore_ascii_case("music")) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+/// YouTube 頻道名稱 → 演出者:「Rick Astley - Topic」「RickAstleyVEVO」「XXX Official」
+pub fn clean_uploader(u: &str) -> String {
+    let mut s = u.trim();
+    for suf in [" - Topic", "VEVO", " Official Channel", " Official YouTube Channel", " Official", " 官方頻道", "官方頻道"] {
+        if let Some(r) = s.strip_suffix(suf) {
+            s = r.trim();
+        }
+    }
+    s.to_string()
+}
+
 impl Query {
-    /// 由歌曲資訊建立;沒有標籤時用檔名(或 mpv 的 media-title)猜。連歌名都沒有回傳 None
+    /// 由歌曲資訊建立;沒有標籤時用影片標題 / 頻道名稱或檔名猜。連歌名都沒有回傳 None
     pub fn build(meta: &Meta, media_title: &str, path: Option<&Path>, dur: f64) -> Option<Query> {
         let mut q = if !meta.icy.is_empty() {
             // 網路電台:icy-title 通常是「演出者 - 歌名」,長度不準
             let (artist, title) = split_artist_title(&meta.icy);
             Query { title, artist, album: String::new(), dur: 0.0 }
+        } else if !meta.title.is_empty() && !meta.artist.is_empty() {
+            // 有演出者標籤(音樂檔、YouTube Music 的歌曲)
+            Query { title: clean_title(&meta.title, &meta.artist), artist: meta.artist.clone(), album: meta.album.clone(), dur }
         } else if !meta.title.is_empty() {
-            Query { title: meta.title.clone(), artist: meta.artist.clone(), album: meta.album.clone(), dur }
+            // 只有標題(YouTube 的 MV):「演出者 - 歌名 (Official Video)」,沒寫演出者時用頻道名稱
+            let uploader = clean_uploader(&meta.uploader);
+            let t = clean_title(&meta.title, &uploader);
+            let (artist, title) = split_artist_title(&t);
+            if artist.is_empty() {
+                Query { title, artist: uploader, album: meta.album.clone(), dur }
+            } else {
+                Query { title: clean_title(&title, ""), artist, album: meta.album.clone(), dur }
+            }
         } else {
             let stem = path.filter(|p| !crate::features::is_url_path(p)).and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
             let name = stem.unwrap_or_else(|| media_title.to_string());
-            let (artist, title) = split_artist_title(strip_track_no(name.trim()));
+            let (artist, title) = split_artist_title(&clean_title(strip_track_no(name.trim()), ""));
             Query { title, artist: if artist.is_empty() { meta.artist.clone() } else { artist }, album: meta.album.clone(), dur }
         };
         if !(q.dur.is_finite() && q.dur > 0.0) {
@@ -166,7 +288,35 @@ mod tests {
     use super::*;
 
     fn meta(t: &str, a: &str, icy: &str) -> Meta {
-        Meta { title: t.into(), artist: a.into(), album: String::new(), icy: icy.into() }
+        Meta { title: t.into(), artist: a.into(), album: String::new(), icy: icy.into(), uploader: String::new() }
+    }
+
+    #[test]
+    fn youtube_titles() {
+        let c = |t: &str, a: &str| clean_title(t, a);
+        assert_eq!(c("Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)", "Rick Astley"), "Never Gonna Give You Up");
+        assert_eq!(c("Never Gonna Give You Up", "Rick Astley"), "Never Gonna Give You Up");
+        assert_eq!(c("周杰倫 Jay Chou【告白氣球 Love Confession】Official MV", ""), "告白氣球 Love Confession");
+        assert_eq!(c("米津玄師 MV「Lemon」", ""), "Lemon");
+        assert_eq!(c("【MV】Song Name - Artist", ""), "Song Name - Artist");
+        assert_eq!(c("Artist - Song [Official Music Video]", ""), "Artist - Song");
+        assert_eq!(c("Artist - Song (Lyrics) | Official Audio", ""), "Artist - Song");
+        assert_eq!(c("Song (feat. Someone)", ""), "Song (feat. Someone)");
+        assert_eq!(c("Video Killed the Radio Star", ""), "Video Killed the Radio Star");
+        assert_eq!(c("Song (Live at Wembley)", ""), "Song (Live at Wembley)");
+        assert_eq!(clean_uploader("Rick Astley - Topic"), "Rick Astley");
+        assert_eq!(clean_uploader("RickAstleyVEVO"), "RickAstley");
+        assert_eq!(clean_uploader("五月天 官方頻道"), "五月天");
+        // MV:標題有「演出者 - 」→ 用標題裡的演出者;沒有 → 用頻道名稱
+        let mv = Meta { title: "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)".into(), uploader: "Rick Astley".into(), ..Meta::default() };
+        let q = Query::build(&mv, "", None, 213.0).unwrap();
+        assert_eq!((q.title.as_str(), q.artist.as_str()), ("Never Gonna Give You Up", "Rick Astley"));
+        let mv = Meta { title: "Universal - Song X (Official MV)".into(), uploader: "Label Records".into(), ..Meta::default() };
+        let q = Query::build(&mv, "", None, 1.0).unwrap();
+        assert_eq!((q.title.as_str(), q.artist.as_str()), ("Song X", "Universal"));
+        let mv = Meta { title: "告白氣球 (Official MV)".into(), uploader: "周杰倫 Jay Chou".into(), ..Meta::default() };
+        let q = Query::build(&mv, "", None, 1.0).unwrap();
+        assert_eq!((q.title.as_str(), q.artist.as_str()), ("告白氣球", "周杰倫 Jay Chou"));
     }
 
     #[test]

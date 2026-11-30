@@ -215,6 +215,13 @@ impl App {
             self.settings.save();
         }
         note(ui, t!("歌詞:和音樂檔同資料夾、同檔名的 .lrc 檔。", "Lyrics: a .lrc file with the same name in the same folder as the music file."));
+        let mut ym = self.settings.ytmusic_view;
+        if ui.checkbox(&mut ym, t!("YouTube Music 的網址也使用音樂畫面", "Use the music view for YouTube Music links")).changed() {
+            self.settings.ytmusic_view = ym;
+            self.settings.save();
+            self.redraw.store(true, Ordering::Release);
+        }
+        note(ui, t!("music.youtube.com 的歌曲顯示封面、歌曲資訊與歌詞;MV 的影像縮小在封面的位置。", "Songs from music.youtube.com show the cover, song info and lyrics; music videos play small in the cover box."));
         let mut la = self.settings.lrclib_auto;
         if ui.checkbox(&mut la, t!("沒有 .lrc 時,從 LRCLIB 線上找歌詞", "Find lyrics on LRCLIB when there's no .lrc file")).changed() {
             self.settings.lrclib_auto = la;

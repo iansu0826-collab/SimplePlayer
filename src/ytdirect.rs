@@ -142,6 +142,24 @@ fn sub_codec(ext: &str) -> Option<&'static str> {
     }
 }
 
+/// 歌曲資訊(和 ytdl hook 一樣放進 mpv 的 metadata):`!global_tags,title=…,artist=…;`。沒有資訊時空字串
+fn global_tags(v: &Value) -> String {
+    let clean = |t: &str| -> String { t.chars().filter(|c| !c.is_control()).take(300).collect::<String>().trim().to_string() };
+    let artists = v.get("artists").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).take(10).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let artist = [s(v, "artist"), artists.as_str(), s(v, "creator")].into_iter().map(clean).find(|a| !a.is_empty()).unwrap_or_default();
+    let uploader = [s(v, "uploader"), s(v, "channel")].into_iter().map(clean).find(|a| !a.is_empty()).unwrap_or_default();
+    let tags: Vec<String> = [("title", clean(s(v, "title"))), ("artist", artist), ("album", clean(s(v, "album"))), ("uploader", uploader)]
+        .into_iter()
+        .filter(|(_, val)| !val.is_empty())
+        .map(|(k, val)| format!("{k}={}", mpv_escape(&val)))
+        .collect();
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!("!global_tags,{};", tags.join(","))
+    }
+}
+
 /// yt-dlp -J 的結果 → 開啟方式。無法直接開(直播、分段格式等)回傳 None。
 pub fn build(json: &[u8]) -> Option<Direct> {
     let v: Value = serde_json::from_slice(json).ok()?;
@@ -160,7 +178,7 @@ pub fn build(json: &[u8]) -> Option<Direct> {
         if let Some(d) = duration {
             seg += &format!(",length={d}");
         }
-        (format!("edl://{seg}"), &v)
+        (format!("edl://{}{seg}", global_tags(&v)), &v)
     } else {
         if requested.len() > 2 || !requested.iter().all(|fmt| plain_stream(fmt)) {
             return None;
@@ -195,7 +213,7 @@ pub fn build(json: &[u8]) -> Option<Direct> {
         if parts.is_empty() {
             return None;
         }
-        (format!("edl://{}", parts.join(";")), video.or(audio)?)
+        (format!("edl://{}{}", global_tags(&v), parts.join(";")), video.or(audio)?)
     };
     // 不設 per-file 的 ytdl=no:mpv 會因此卸載 ytdl hook,這部播完才重新載入;
     // 剛好接著用 yt-dlp 開下一部時 hook 還沒載入,網址會被當成一般檔案開而失敗(實測)。
@@ -263,7 +281,7 @@ mod tests {
     #[test]
     fn builds_edl_with_dubbed_audio_and_subtitles() {
         let d = build(sample().to_string().as_bytes()).unwrap();
-        assert!(d.url.starts_with("edl://!new_stream;!no_clip;!no_chapters;!delay_open,media_type=video,codec=%13%av01.0.08M.08,w=1920,h=1080,fps=24;"));
+        assert!(d.url.starts_with("edl://!global_tags,title=%11%Test, video;!new_stream;!no_clip;!no_chapters;!delay_open,media_type=video,codec=%13%av01.0.08M.08,w=1920,h=1080,fps=24;"));
         let u = "https://rr1.googlevideo.com/videoplayback?a=1";
         assert!(d.url.contains(&format!(";!track_meta,title=%23%399 - 1920x1080 (1080p),byterate=95250,flags=default;%{}%{u},length=68;", u.len())), "{}", d.url);
         // 選中的音軌(預設)+ 俄語配音一條(最高位元率);DRC、不同格式的義大利語不列入
@@ -293,6 +311,10 @@ mod tests {
         assert_eq!(build(b"not json"), None);
         // 單一格式(只有聲音):直接用串流網址
         let single = serde_json::json!({"title": "a", "protocol": "https", "url": "https://rr1.googlevideo.com/x", "vcodec": "none", "acodec": "opus"});
-        assert_eq!(build(single.to_string().as_bytes()).unwrap().url, "edl://%29%https://rr1.googlevideo.com/x");
+        assert_eq!(build(single.to_string().as_bytes()).unwrap().url, "edl://!global_tags,title=%1%a;%29%https://rr1.googlevideo.com/x");
+        // YouTube Music 的歌曲:演出者 / 專輯 / 上傳者進 metadata
+        let song = serde_json::json!({"title": "Song", "track": "Song", "artists": ["A", "B"], "album": "Al
+bum", "uploader": "A - Topic", "protocol": "https", "url": "https://rr1.googlevideo.com/x", "vcodec": "none", "acodec": "opus"});
+        assert!(build(song.to_string().as_bytes()).unwrap().url.starts_with("edl://!global_tags,title=%4%Song,artist=%4%A, B,album=%5%Album,uploader=%9%A - Topic;"));
     }
 }

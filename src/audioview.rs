@@ -99,6 +99,8 @@ pub struct Meta {
     pub album: String,
     /// 網路電台目前的歌名(icy-title)
     pub icy: String,
+    /// 上傳者 / 頻道(YouTube)
+    pub uploader: String,
 }
 
 impl Meta {
@@ -114,6 +116,7 @@ impl Meta {
                     "album_artist" | "album artist" | "albumartist" if m.artist.is_empty() => m.artist = s,
                     "album" => m.album = s,
                     "icy-title" => m.icy = s,
+                    "uploader" => m.uploader = s,
                     _ => {}
                 }
             }
@@ -213,6 +216,10 @@ impl App {
             return Some(false);
         }
         let has_audio = self.tracks.iter().any(|t| t.kind == "audio");
+        // YouTube Music:歌曲的影像是靜止的封面(MV 則是影片),都縮在封面方框裡
+        if has_audio && self.settings.ytmusic_view && self.cur_path.as_deref().is_some_and(is_ytmusic) {
+            return Some(self.tracks.iter().any(|t| t.kind == "video" && t.selected));
+        }
         let real_video = self.tracks.iter().any(|t| t.kind == "video" && !t.albumart);
         if has_audio && !real_video {
             Some(self.tracks.iter().any(|t| t.kind == "video" && t.albumart && t.selected))
@@ -404,8 +411,14 @@ impl App {
         }
         // 文字
         let m = &self.audio.meta;
+        // YouTube 的 MV(只有影片標題與頻道):顯示整理過的歌名與演出者
+        let yt_guess = (m.artist.is_empty() && m.icy.is_empty() && !m.title.is_empty() && !m.uploader.is_empty())
+            .then(|| crate::lrclib::Query::build(m, "", None, 0.0))
+            .flatten();
         let title = if !m.icy.is_empty() {
             m.icy.clone()
+        } else if let Some(q) = &yt_guess {
+            q.title.clone()
         } else if !m.title.is_empty() {
             m.title.clone()
         } else {
@@ -417,7 +430,13 @@ impl App {
         let gh = g.size().y;
         p.galley(Pos2::new(text.min.x, y), g, Color32::WHITE);
         y += gh + 6.0;
-        let sub: Vec<&str> = [m.artist.as_str(), m.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        // 沒有演出者標籤(YouTube 的 MV)時顯示頻道名稱
+        let up = match &yt_guess {
+            Some(q) => q.artist.clone(),
+            None if m.artist.is_empty() => crate::lrclib::clean_uploader(&m.uploader),
+            None => String::new(),
+        };
+        let sub: Vec<&str> = [m.artist.as_str(), up.as_str(), m.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
         if !sub.is_empty() {
             let g = wrap(&sub.join("  ·  "), 16.0, Color32::from_gray(170));
             let gh = g.size().y;
@@ -487,6 +506,13 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
+}
+
+/// music.youtube.com 的網址
+pub fn is_ytmusic(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let l = s.to_ascii_lowercase();
+    l.strip_prefix("https://").or_else(|| l.strip_prefix("http://")).is_some_and(|r| r.split(['/', '?', '#']).next() == Some("music.youtube.com"))
 }
 
 /// 封面方框與文字區(寬的視窗左右並排,窄的上下排)
@@ -571,6 +597,15 @@ mod tests {
         ]);
         let m = Meta::from_node(&v);
         assert_eq!((m.title.as_str(), m.artist.as_str(), m.album.as_str(), m.icy.as_str()), ("歌", "AA", "專輯", "Now"));
+    }
+
+    #[test]
+    fn ytmusic_urls() {
+        assert!(is_ytmusic(Path::new("https://music.youtube.com/watch?v=lYBUbBu4W08")));
+        assert!(is_ytmusic(Path::new("HTTPS://Music.YouTube.com/watch?v=x")));
+        assert!(!is_ytmusic(Path::new("https://www.youtube.com/watch?v=lYBUbBu4W08")));
+        assert!(!is_ytmusic(Path::new("https://music.youtube.com.evil.example/x")));
+        assert!(!is_ytmusic(Path::new(r"C:\music.youtube.com\a.mp3")));
     }
 
     #[test]

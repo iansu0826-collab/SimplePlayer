@@ -65,7 +65,7 @@ impl App {
         self.yt_cancel = Some(cancel.clone());
         dbg_t(&format!("yt playlist import: list={} video={:?}", list.list, list.video));
         if let Some(v) = &list.video {
-            self.open_playlist(vec![PathBuf::from(crate::ytlist::watch_url(v))], 0);
+            self.open_playlist(vec![PathBuf::from(list.watch(v))], 0);
             self.osd(t!("正在讀取播放清單…", "Reading the playlist…"));
         } else {
             self.osd(t!("正在讀取 YouTube 播放清單…", "Reading the YouTube playlist…"));
@@ -121,12 +121,12 @@ impl App {
             let mut list: Vec<PathBuf> = Vec::with_capacity(r.entries.len() + 1);
             self.yt_titles.clear();
             for e in &r.entries {
-                let p = PathBuf::from(crate::ytlist::watch_url(&e.id));
+                let p = PathBuf::from(r.list.watch(&e.id));
                 self.yt_titles.insert(p.clone(), e.title.clone());
                 list.push(p);
             }
             let n = list.len();
-            match r.list.video.as_deref().map(|v| PathBuf::from(crate::ytlist::watch_url(v))) {
+            match r.list.video.as_deref().map(|v| PathBuf::from(r.list.watch(v))) {
                 Some(cur) => {
                     // 正在播的那部:在清單裡就定位到它,不在(例如超過上限)就放在最前面
                     let idx = match list.iter().position(|p| *p == cur) {
@@ -206,7 +206,12 @@ impl App {
                 continue;
             }
             // 只接受從清單匯入時驗證過的 watch 網址,影片 ID 再驗證一次
-            let Some(id) = url.to_str().and_then(|s| s.strip_prefix("https://www.youtube.com/watch?v=")).filter(|i| crate::ytlist::valid_video_id(i)).map(str::to_string) else {
+            let Some(id) = url
+                .to_str()
+                .and_then(|s| s.strip_prefix("https://www.youtube.com/watch?v=").or_else(|| s.strip_prefix("https://music.youtube.com/watch?v=")))
+                .filter(|i| crate::ytlist::valid_video_id(i))
+                .map(str::to_string)
+            else {
                 continue;
             };
             let file = crate::ytlist::prefetch_file(&dir, &id);

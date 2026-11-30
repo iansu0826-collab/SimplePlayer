@@ -217,6 +217,9 @@ pub struct Settings {
     /// 沒有同名 .lrc 時從 LRCLIB 線上找歌詞(會把歌名等資訊送到 lrclib.net,預設關閉)
     #[serde(default)]
     pub lrclib_auto: bool,
+    /// YouTube Music(music.youtube.com)的網址也用音樂畫面
+    #[serde(default = "default_true")]
+    pub ytmusic_view: bool,
     /// 手機遙控:開啟、連接埠、網址裡的存取碼
     #[serde(default)]
     pub remote_enabled: bool,
@@ -320,6 +323,7 @@ impl Default for Settings {
             sleep_fade: true,
             audio_view: true,
             lrclib_auto: false,
+            ytmusic_view: true,
             remote_enabled: false,
             remote_port: default_remote_port(),
             remote_token: String::new(),

@@ -100,6 +100,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
             // 標題只保留給清單裡、而且是 YouTube watch 網址的項目
             let is_watch = u
                 .strip_prefix("https://www.youtube.com/watch?v=")
+                .or_else(|| u.strip_prefix("https://music.youtube.com/watch?v="))
                 .map(ytlist::valid_video_id)
                 .unwrap_or(false);
             let p = PathBuf::from(&u);
@@ -467,8 +468,9 @@ mod tests {
     fn parse_drops_bad_entries_and_clamps() {
         let json = r#"{"version":1,"active":9,"tabs":[
             {"name":"My list\u0007","custom_name":true,
-             "items":["C:\\v\\a.mp4","lavfi://x","https://www.youtube.com/watch?v=dQw4w9WgXcQ","rel.mp4"],
+             "items":["C:\\v\\a.mp4","lavfi://x","https://www.youtube.com/watch?v=dQw4w9WgXcQ","https://music.youtube.com/watch?v=lYBUbBu4W08","rel.mp4"],
              "titles":[["https://www.youtube.com/watch?v=dQw4w9WgXcQ","Song"],
+                       ["https://music.youtube.com/watch?v=lYBUbBu4W08","Music"],
                        ["https://evil.example/watch?v=dQw4w9WgXcQ","Bad"],
                        ["https://www.youtube.com/watch?v=aaaaaaaaaaa","Not in list"]],
              "idx":99},
@@ -480,9 +482,9 @@ mod tests {
         let t = &tabs[0];
         assert_eq!(t.name, "My list"); // 控制字元移除
         assert!(t.custom_name && t.saved);
-        assert_eq!(t.items.len(), 2); // lavfi:// 與相對路徑丟棄
-        assert_eq!(t.idx, 1); // 夾到範圍內
-        assert_eq!(t.titles.len(), 1); // 只留清單裡的 YouTube 標題
+        assert_eq!(t.items.len(), 3); // lavfi:// 與相對路徑丟棄
+        assert_eq!(t.idx, 2); // 夾到範圍內
+        assert_eq!(t.titles.len(), 2); // 只留清單裡的 YouTube / YouTube Music 標題
         assert_eq!(tabs[1].name, "播放清單"); // 空名稱補預設
         // 壞檔、BOM
         assert!(parse_file("not json").0.is_empty());
