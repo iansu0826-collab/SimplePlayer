@@ -1117,6 +1117,19 @@ impl App {
                         self.lyrics_debug_use(i);
                     } else if let Some(d) = act.strip_prefix("lyrnudge:").and_then(|v| v.parse::<f64>().ok()) {
                         self.lyrics_nudge(d);
+                    } else if let Some(id) = act.strip_prefix("act:") {
+                        // 任何快捷鍵動作(依 keymap 的 id)
+                        if let Some(d) = crate::keymap::ACTIONS.iter().find(|d| d.id == id) {
+                            self.run_action(d.act, ctx);
+                        }
+                    } else if *act == "coverdbg" {
+                        let g = |k: &str| self.mpv.get_string(k);
+                        eprintln!(
+                            "coverdbg margins={:?} osd={:?}x{:?} dwidth={:?} dheight={:?} align={:?}/{:?} pan={:?}/{:?} zoom={:?} panscan={:?} aspect={:?} keepaspect={:?} vf={:?}",
+                            [g("video-margin-ratio-left"), g("video-margin-ratio-right"), g("video-margin-ratio-top"), g("video-margin-ratio-bottom")],
+                            g("osd-width"), g("osd-height"), g("dwidth"), g("dheight"), g("video-align-x"), g("video-align-y"),
+                            g("video-pan-x"), g("video-pan-y"), g("video-zoom"), g("panscan"), g("video-aspect-override"), g("keepaspect"), g("vf")
+                        );
                     } else if *act == "wtleave" {
                         self.wt_leave();
                     } else if *act == "wtinfo" {

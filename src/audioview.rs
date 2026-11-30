@@ -1131,10 +1131,12 @@ pub fn audio_layout(r: Rect) -> (Rect, Rect) {
     if w >= h * 1.25 {
         let side = (h * 0.62).min(w * 0.40).max(40.0);
         let text_w = (w * 0.45).clamp(120.0, 560.0);
-        let gap = 36.0;
-        let x0 = r.center().x - (side + gap + text_w) / 2.0;
-        let cover = Rect::from_min_size(Pos2::new(x0, r.center().y - side / 2.0), Vec2::splat(side));
-        let text = Rect::from_min_max(Pos2::new(cover.max.x + gap, cover.min.y), Pos2::new(cover.max.x + gap + text_w, r.max.y - 12.0));
+        // 文字的位置不變(封面 + 36 px + 文字置中時的位置);封面往左移,和歌詞之間留寬一點的間距
+        // (視窗寬的 8%,36~160 px;左邊至少留 16 px)
+        let text_x = r.center().x + (side + 36.0 - text_w) / 2.0;
+        let gap = (w * 0.08).clamp(36.0, 160.0).min(text_x - side - (r.min.x + 16.0)).max(36.0);
+        let cover = Rect::from_min_size(Pos2::new(text_x - gap - side, r.center().y - side / 2.0), Vec2::splat(side));
+        let text = Rect::from_min_max(Pos2::new(text_x, cover.min.y), Pos2::new(text_x + text_w, r.max.y - 12.0));
         (cover, text)
     } else {
         let side = (w * 0.6).min(h * 0.42).max(40.0);
@@ -1240,6 +1242,20 @@ mod tests {
         assert!(!is_ytmusic(Path::new("https://www.youtube.com/watch?v=lYBUbBu4W08")));
         assert!(!is_ytmusic(Path::new("https://music.youtube.com.evil.example/x")));
         assert!(!is_ytmusic(Path::new(r"C:\music.youtube.com\a.mp3")));
+    }
+
+    #[test]
+    fn layout_cover_gap() {
+        // 1920×1080:文字仍從 1033 開始,封面往左移到約 209(間距約 154 px)
+        let (c, t) = audio_layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
+        assert!((t.min.x - 1033.0).abs() < 1.0, "{t:?}");
+        assert!((c.min.x - 209.4).abs() < 1.0 && (t.min.x - c.max.x - 153.6).abs() < 0.5, "{c:?}");
+        // 小視窗:間距不小於 36,封面不超出左邊
+        for w in [500.0, 760.0, 1100.0, 2560.0, 3840.0] {
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, w * 0.55));
+            let (c, t) = audio_layout(r);
+            assert!(t.min.x - c.max.x >= 36.0 - 1e-3 && c.min.x >= 0.0, "{w}: {c:?} {t:?}");
+        }
     }
 
     #[test]
