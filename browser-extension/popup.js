@@ -60,7 +60,7 @@ async function detectActiveTab() {
     videoHint.textContent = tab.title || info.url;
   } else {
     videoBadge.classList.add("hidden");
-    videoHint.textContent = "目前分頁不是 YouTube 或 Bilibili 影片頁面。";
+    videoHint.textContent = "目前分頁不是支援的影片頁面(YouTube、Bilibili、Twitch、Niconico)。";
   }
   updateButtons();
 }

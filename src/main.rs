@@ -53,6 +53,7 @@ mod opensubs;
 mod subsync;
 mod mpvupdate;
 mod export;
+mod sites;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,

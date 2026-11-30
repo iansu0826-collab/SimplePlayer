@@ -1,10 +1,10 @@
 //! Chromium 瀏覽器擴充功能橋接(Native Messaging Host)。
 //!
 //! 讓 Chrome / Edge / Brave / Vivaldi 等 Chromium 瀏覽器擴充功能透過官方的
-//! Native Messaging 協定(stdin / stdout 長度前綴 JSON)將 YouTube / Bilibili 影片網址
+//! Native Messaging 協定(stdin / stdout 長度前綴 JSON)將 YouTube / Bilibili / Twitch / Niconico 影片網址
 //! 交給簡易播放器開啟:
 //! - 不必經過自訂 URL 協定,不會跳出瀏覽器確認視窗,也不會被任意網站濫用
-//! - 只接受固定擴充功能 ID(`EXT_ID`)的連線與白名單網站(YouTube / Bilibili)的 http(s) 網址
+//! - 只接受固定擴充功能 ID(`EXT_ID`)的連線與白名單網站(`sites::SITES`)的 http(s) 網址
 //! - 若播放器已經開啟(且設定為「在目前視窗播放」),直接透過現有的 IPC 具名管道轉交,不必再開新行程
 
 use serde_json::{json, Value};
@@ -19,20 +19,6 @@ pub const EXT_ID: &str = "dijopmjppfpaaplmhegipncbblloejph";
 const MAX_MSG_LEN: usize = 16 * 1024;
 const MAX_URL_LEN: usize = 2048;
 
-const ALLOWED_HOSTS: &[&str] = &[
-    "youtube.com",
-    "www.youtube.com",
-    "m.youtube.com",
-    "music.youtube.com",
-    "youtu.be",
-    "youtube-nocookie.com",
-    "www.youtube-nocookie.com",
-    "bilibili.com",
-    "www.bilibili.com",
-    "m.bilibili.com",
-    "b23.tv",
-    "live.bilibili.com",
-];
 
 /// 啟動參數是否為瀏覽器 Native Messaging 呼叫(或測試用的 `--native-host`)。
 pub fn is_native_host_invocation(args: &[std::ffi::OsString]) -> bool {
@@ -42,7 +28,7 @@ pub fn is_native_host_invocation(args: &[std::ffi::OsString]) -> bool {
     first == "--native-host" || first == format!("chrome-extension://{EXT_ID}/")
 }
 
-/// 驗證並清理來自瀏覽器擴充功能的網址:只接受 YouTube / Bilibili 的 http(s) 網址。
+/// 驗證並清理來自瀏覽器擴充功能的網址:只接受支援網站(`sites::SITES`)的 http(s) 網址。
 pub fn validate_url(raw: &str) -> Result<String, &'static str> {
     let s = raw.trim();
     if s.is_empty() || s.len() > MAX_URL_LEN {
@@ -61,8 +47,8 @@ pub fn validate_url(raw: &str) -> Result<String, &'static str> {
     if host.is_empty() || host.contains('@') || host.contains(':') {
         return Err("不支援的網址格式");
     }
-    if !ALLOWED_HOSTS.contains(&host) {
-        return Err("只允許開啟 YouTube 與 Bilibili 網址");
+    if crate::sites::site_of_host(host).is_none() {
+        return Err("只允許開啟支援的網站(YouTube、Bilibili、Twitch、Niconico)");
     }
     if !crate::features::is_url(s) {
         return Err("不支援的網址格式");
@@ -437,6 +423,11 @@ mod tests {
         assert!(validate_url("https://www.youtube.com/shorts/abcdefghijk").is_ok());
         assert!(validate_url("https://www.bilibili.com/video/BV1xx411c7mD?p=2").is_ok());
         assert!(validate_url("https://www.bilibili.com/bangumi/play/ep12345").is_ok());
+        assert!(validate_url("https://www.twitch.tv/videos/123456789").is_ok());
+        assert!(validate_url("https://clips.twitch.tv/SomeSlug-abc").is_ok());
+        assert!(validate_url("https://www.nicovideo.jp/watch/sm9").is_ok());
+        assert!(validate_url("https://nico.ms/sm9").is_ok());
+        assert!(validate_url("https://twitch.tv.evil.com/videos/1").is_err());
         assert!(validate_url("https://b23.tv/abc1234").is_ok());
     }
 

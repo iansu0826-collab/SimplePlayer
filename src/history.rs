@@ -148,7 +148,10 @@ impl App {
         }
         let Some(p) = self.cur_path.as_ref() else { return };
         let title = if self.st.title.is_empty() { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { self.st.title.clone() };
-        let item = Item { path: p.to_string_lossy().into_owned(), title: features::clip_text(&title, 200), at: now(), pos: self.st.pos, dur: self.st.dur };
+        let path = p.to_string_lossy().into_owned();
+        // 直播沒有固定的時間軸:不記位置
+        let (pos, dur) = if crate::sites::is_live_url(&path) { (0.0, 0.0) } else { (self.st.pos, self.st.dur) };
+        let item = Item { path, title: features::clip_text(&title, 200), at: now(), pos, dur };
         self.history.push(Op::Upsert(item));
     }
 

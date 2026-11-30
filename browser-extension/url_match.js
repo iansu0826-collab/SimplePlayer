@@ -1,4 +1,5 @@
-// YouTube 與 Bilibili 影片網址比對與清理工具
+// 支援網站(YouTube、Bilibili、Twitch、Niconico)的影片網址比對與清理工具
+// 加網站時也要同步播放器的 src/sites.rs(Native Messaging 白名單)
 
 export const LINK_URL_PATTERNS = [
   "*://*.youtube.com/watch*",
@@ -13,7 +14,11 @@ export const LINK_URL_PATTERNS = [
   "*://*.bilibili.com/bangumi/play/*",
   "*://*.bilibili.com/list/*",
   "*://b23.tv/*",
-  "*://live.bilibili.com/*"
+  "*://live.bilibili.com/*",
+  "*://*.twitch.tv/*",
+  "*://twitch.tv/*",
+  "*://*.nicovideo.jp/watch/*",
+  "*://nico.ms/*"
 ];
 
 export const PAGE_URL_PATTERNS = [
@@ -25,7 +30,10 @@ export const PAGE_URL_PATTERNS = [
   "*://*.bilibili.com/video/*",
   "*://*.bilibili.com/bangumi/play/*",
   "*://*.bilibili.com/list/*",
-  "*://live.bilibili.com/*"
+  "*://live.bilibili.com/*",
+  "*://*.twitch.tv/*",
+  "*://twitch.tv/*",
+  "*://*.nicovideo.jp/watch/*"
 ];
 
 const YT_HOSTS = new Set([
@@ -42,6 +50,19 @@ const BILI_HOSTS = new Set([
   "www.bilibili.com",
   "m.bilibili.com"
 ]);
+
+const TWITCH_HOSTS = new Set(["twitch.tv", "www.twitch.tv", "m.twitch.tv"]);
+// twitch.tv/<第一層> 不是頻道名稱的路徑
+const TWITCH_RESERVED = new Set([
+  "videos", "directory", "settings", "search", "downloads", "jobs", "turbo", "p", "subscriptions", "inventory", "wallet", "friends",
+  "messages", "payments", "prime", "store", "drops", "login", "signup", "u", "moderator", "popout", "embed"
+]);
+const TWITCH_CHANNEL_RE = /^[A-Za-z0-9_]{3,25}$/;
+const TWITCH_VOD_RE = /^\d{1,12}$/;
+const TWITCH_CLIP_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const NICO_HOSTS = new Set(["nicovideo.jp", "www.nicovideo.jp", "sp.nicovideo.jp"]);
+const NICO_ID_RE = /^(?:sm|so|nm)\d{1,12}$/;
+const NICO_LIVE_RE = /^lv\d{1,12}$/;
 
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const YT_LIST_RE = /^[A-Za-z0-9_-]{2,64}$/;
@@ -65,7 +86,7 @@ function parseSafeHttpUrl(raw) {
 }
 
 /**
- * 解析並清理 YouTube / Bilibili 網址。
+ * 解析並清理支援網站的網址。
  * 回傳 `{ url, site, kind }`，不支援時回傳 `null`。
  */
 export function extractSupportedUrl(raw) {
@@ -158,6 +179,55 @@ export function extractSupportedUrl(raw) {
     const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
     if (!/^\d+$/.test(seg)) return null;
     return { url: `https://live.bilibili.com/${seg}`, site: "Bilibili 直播", kind: "video" };
+  }
+
+  // clips.twitch.tv/<slug>
+  if (hostLower === "clips.twitch.tv") {
+    const slug = u.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+    if (!TWITCH_CLIP_RE.test(slug)) return null;
+    return { url: `https://clips.twitch.tv/${slug}`, site: "Twitch 剪輯", kind: "video" };
+  }
+
+  // twitch.tv/videos/<id>、/<頻道>/clip/<slug>、/<頻道>(直播)
+  if (TWITCH_HOSTS.has(hostLower)) {
+    const seg = u.pathname.replace(/^\/+|\/+$/g, "").split("/");
+    if (seg[0] === "videos" && TWITCH_VOD_RE.test(seg[1] || "")) {
+      const out = new URL(`https://www.twitch.tv/videos/${seg[1]}`);
+      const t = u.searchParams.get("t");
+      if (t && /^[0-9hms]+$/i.test(t)) out.searchParams.set("t", t);
+      return { url: out.toString(), site: "Twitch", kind: "video" };
+    }
+    if (TWITCH_CHANNEL_RE.test(seg[0] || "") && !TWITCH_RESERVED.has(seg[0].toLowerCase())) {
+      if (seg[1] === "clip" && TWITCH_CLIP_RE.test(seg[2] || "")) {
+        return { url: `https://clips.twitch.tv/${seg[2]}`, site: "Twitch 剪輯", kind: "video" };
+      }
+      if (seg.length === 1) {
+        return { url: `https://www.twitch.tv/${seg[0].toLowerCase()}`, site: "Twitch 直播", kind: "live" };
+      }
+    }
+    return null;
+  }
+
+  // nico.ms/<id>
+  if (hostLower === "nico.ms") {
+    const id = u.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+    if (NICO_ID_RE.test(id)) return { url: `https://www.nicovideo.jp/watch/${id}`, site: "Niconico", kind: "video" };
+    if (NICO_LIVE_RE.test(id)) return { url: `https://live.nicovideo.jp/watch/${id}`, site: "Niconico 直播", kind: "live" };
+    return null;
+  }
+
+  // nicovideo.jp/watch/<id>、live.nicovideo.jp/watch/lv<id>
+  if (NICO_HOSTS.has(hostLower) || hostLower === "live.nicovideo.jp") {
+    const m = u.pathname.match(/^\/watch\/([A-Za-z0-9]+)\/?$/);
+    if (!m) return null;
+    if (hostLower === "live.nicovideo.jp") {
+      return NICO_LIVE_RE.test(m[1]) ? { url: `https://live.nicovideo.jp/watch/${m[1]}`, site: "Niconico 直播", kind: "live" } : null;
+    }
+    if (!NICO_ID_RE.test(m[1])) return null;
+    const out = new URL(`https://www.nicovideo.jp/watch/${m[1]}`);
+    const from = u.searchParams.get("from");
+    if (from && /^\d{1,6}$/.test(from)) out.searchParams.set("from", from);
+    return { url: out.toString(), site: "Niconico", kind: "video" };
   }
 
   // bilibili.com

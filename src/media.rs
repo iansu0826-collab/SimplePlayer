@@ -71,12 +71,9 @@ impl MediaState {
 pub(crate) fn media_subtitle(path: &Path) -> String {
     if is_url_path(path) {
         let s = path.to_string_lossy();
-        let host = s.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
-        let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
-        return match host.trim_start_matches("www.").trim_start_matches("m.") {
-            h if h.ends_with("youtube.com") || h == "youtu.be" => "YouTube".into(),
-            h if h.ends_with("bilibili.com") || h == "b23.tv" => "Bilibili".into(),
-            h => h.to_string(),
+        return match crate::sites::site_of(&s) {
+            Some(site) => site.name.into(),
+            None => crate::sites::host_of(&s).unwrap_or_default().trim_start_matches("www.").to_string(),
         };
     }
     path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -309,7 +306,9 @@ mod tests {
         assert_eq!(media_subtitle(Path::new("https://www.youtube.com/watch?v=abc")), "YouTube");
         assert_eq!(media_subtitle(Path::new("https://youtu.be/abc")), "YouTube");
         assert_eq!(media_subtitle(Path::new("https://m.bilibili.com/video/BV1")), "Bilibili");
-        assert_eq!(media_subtitle(Path::new("https://user@cdn.example.com:8080/a.mp4")), "cdn.example.com:8080");
+        assert_eq!(media_subtitle(Path::new("https://user@cdn.example.com:8080/a.mp4")), "cdn.example.com");
+        assert_eq!(media_subtitle(Path::new("https://www.twitch.tv/videos/1")), "Twitch");
+        assert_eq!(media_subtitle(Path::new("https://nico.ms/sm9")), "Niconico");
         assert_eq!(media_subtitle(Path::new("/movies/Series A/ep1.mkv")), "Series A");
     }
 }

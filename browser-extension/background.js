@@ -71,7 +71,7 @@ function sendNative(payload) {
 async function openUrlInSimplePlayer(rawUrl, { newWindow = false, tabId = -1, showSuccessToast = false } = {}) {
   const matched = extractSupportedUrl(rawUrl);
   if (!matched) {
-    const msg = "這不是支援的 YouTube 或 Bilibili 影片網址";
+    const msg = "這不是支援的影片網址(YouTube、Bilibili、Twitch、Niconico)";
     notifyTabToast(tabId, msg, true);
     return { ok: false, error: msg };
   }
