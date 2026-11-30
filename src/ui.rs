@@ -926,6 +926,9 @@ impl App {
                         for d in &self.audio_devices {
                             eprintln!("device {:?} = {:?}", d.name, d.desc);
                         }
+                    } else if *act == "list" {
+                        self.toggle_playlist();
+                        eprintln!("playlist idx={} items={:?}", self.idx, self.playlist);
                     } else if *act == "info" {
                         self.toggle_info();
                     } else if *act == "props" {

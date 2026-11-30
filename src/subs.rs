@@ -90,20 +90,25 @@ pub fn read_sub_text(path: &Path) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
+    Some(decode_text(&bytes))
+}
+
+/// 文字檔解碼:BOM(UTF-8 / UTF-16)→ UTF-8 → 舊式編碼(GBK、Big5、Shift_JIS、EUC-KR…)
+pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
         let (t, _) = enc.decode_without_bom_handling(&bytes[bom_len..]);
-        return Some(t.into_owned());
+        return t.into_owned();
     }
-    if let Ok(s) = std::str::from_utf8(&bytes) {
-        return Some(s.to_string());
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
     }
-    // 舊式編碼(GBK、Big5、Shift_JIS、EUC-KR…):用 chardetng 判斷。
-    // 不能用「哪個解碼沒錯誤」來猜:GBK 的位元組用 Big5 解碼也常常不會出錯,只是變成亂碼
+    // 用 chardetng 判斷。不能用「哪個解碼沒錯誤」來猜:
+    // GBK 的位元組用 Big5 解碼也常常不會出錯,只是變成亂碼
     let mut det = chardetng::EncodingDetector::new();
-    det.feed(&bytes, true);
+    det.feed(bytes, true);
     let enc = det.guess(None, true);
-    let (t, _, _) = enc.decode(&bytes);
-    Some(t.into_owned())
+    let (t, _, _) = enc.decode(bytes);
+    t.into_owned()
 }
 
 fn ext_of(p: &Path) -> String {

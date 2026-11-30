@@ -203,7 +203,8 @@ impl App {
         #[cfg(windows)]
         {
             if let Some(files) = rfd::FileDialog::new()
-                .add_filter("影片", VIDEO_EXTS)
+                .add_filter("影片與播放清單", &[VIDEO_EXTS, &["m3u", "m3u8"]].concat())
+                .add_filter("播放清單", &["m3u", "m3u8"])
                 .add_filter("所有檔案", &["*"])
                 .pick_files()
             {

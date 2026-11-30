@@ -48,6 +48,9 @@ pub(crate) enum TabAction {
     StartRename(usize),
     /// 排序正在看的分頁
     Sort(crate::sort::SortKey),
+    /// 匯入 / 匯出 M3U
+    Import,
+    Export,
 }
 
 /// IPC 連續收到檔案的間隔在這時間內,視為同一批(檔案總管多選開啟)
@@ -102,6 +105,28 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        // 播放清單檔(.m3u / .m3u8)由播放器自己解析,不交給 mpv
+        if paths.len() == 1 && crate::m3u::is_playlist_file(&paths[0]) && !is_url_path(&paths[0]) {
+            self.open_m3u(&paths[0], append);
+            return;
+        }
+        let paths = if paths.iter().any(|p| crate::m3u::is_playlist_file(p) && !is_url_path(p)) {
+            // 和其他檔案一起選取:把清單展開成裡面的項目
+            let mut out = Vec::new();
+            for p in paths {
+                if crate::m3u::is_playlist_file(&p) && !is_url_path(&p) {
+                    if let Ok(parsed) = crate::m3u::read(&p) {
+                        self.yt_titles.extend(parsed.titles);
+                        out.extend(parsed.items);
+                    }
+                } else {
+                    out.push(p);
+                }
+            }
+            out
+        } else {
+            paths
+        };
         if !append && paths.len() == 1 {
             if let Some(u) = paths[0].to_str().filter(|_| is_url_path(&paths[0])) {
                 // 命令列、轉交、拖放進來的 YouTube 播放清單網址也一樣匯入
@@ -401,6 +426,8 @@ impl App {
             TabAction::Close(i) => self.close_tab(i),
             TabAction::Save(i, s) => self.set_tab_saved(i, s),
             TabAction::Sort(k) => self.sort_view_tab(k),
+            TabAction::Import => self.import_m3u_dialog(),
+            TabAction::Export => self.export_m3u_dialog(),
             TabAction::StartRename(i) => {
                 let name = self.tabs.get(i).map(|t| t.name.clone()).unwrap_or_default();
                 self.tab_rename = Some((i, name));
@@ -495,6 +522,16 @@ impl App {
                         ui.separator();
                         if ui.button("反轉目前順序").on_hover_text("例如時間排序後反轉,就變成新 → 舊").clicked() {
                             tab_act = Some(TabAction::Sort(SortKey::Reverse));
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("清單", |ui| {
+                        if ui.button("匯入 M3U…").on_hover_text("開成一個新分頁").clicked() {
+                            tab_act = Some(TabAction::Import);
+                            ui.close();
+                        }
+                        if ui.button("匯出 M3U…").on_hover_text("匯出正在看的分頁(UTF-8 的 .m3u8)").clicked() {
+                            tab_act = Some(TabAction::Export);
                             ui.close();
                         }
                     });

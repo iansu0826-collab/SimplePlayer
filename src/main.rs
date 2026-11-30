@@ -46,6 +46,7 @@ mod mini;
 mod transform;
 mod videoopts;
 mod audio;
+mod m3u;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
