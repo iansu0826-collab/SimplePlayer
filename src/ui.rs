@@ -1098,7 +1098,7 @@ impl App {
                         }
                         eprintln!("mbg effect={} reactive={} af={:?}", self.settings.mbg_effect, self.settings.mbg_reactive, self.mpv.get_string("af"));
                     } else if *act == "mbginfo" {
-                        eprintln!("mbg {}", self.audio.bg.debug());
+                        eprintln!("mbg {} af={:?} viz={:?}", self.audio.bg.debug(), self.mpv.get_string("af"), self.mpv.get_string("af-metadata/viz"));
                     } else if let Some((k, v)) = act.strip_prefix("lyr:").and_then(|v| v.split_once('=')) {
                         match k {
                             "anim" => self.settings.lyr_anim = v.into(),
@@ -1117,6 +1117,8 @@ impl App {
                         self.lyrics_debug_use(i);
                     } else if let Some(d) = act.strip_prefix("lyrnudge:").and_then(|v| v.parse::<f64>().ok()) {
                         self.lyrics_nudge(d);
+                    } else if *act == "wtleave" {
+                        self.wt_leave();
                     } else if *act == "wtinfo" {
                         eprintln!("wt: {}", self.wt_debug());
                     } else if *act == "pause" {

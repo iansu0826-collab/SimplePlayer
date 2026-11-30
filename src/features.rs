@@ -332,9 +332,21 @@ pub enum LoadPlan {
 /// 讀取響度量測值的非同步請求代號
 pub const AGC_UD: u64 = 7001;
 /// 音樂畫面背景的音量量測(af-metadata/viz)
-pub const VIZ_UD: u64 = 7002;
+pub const VIZ_UD: u64 = 7003;
 /// 讀取 AV1 影片實際解碼方式的非同步請求代號
 pub const AV1_UD: u64 = 7002;
+
+#[cfg(test)]
+mod ud_tests {
+    /// 非同步讀取的 userdata 不能重複(回覆會交錯處理)
+    #[test]
+    fn userdata_ids_are_unique() {
+        let ids = [super::AGC_UD, super::VIZ_UD, super::AV1_UD];
+        for (i, a) in ids.iter().enumerate() {
+            assert!(!ids[i + 1..].contains(a), "duplicate userdata {a}");
+        }
+    }
+}
 pub(crate) const TARGET_LUFS: f64 = -14.0;
 /// 最多放大多少。太大會把壓縮雜訊一起放大,大聲段落也得靠限幅器硬壓
 pub(crate) const MAX_BOOST_DB: f64 = 8.0;

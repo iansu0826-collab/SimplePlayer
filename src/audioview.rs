@@ -247,8 +247,9 @@ impl AudioView {
         };
         let trans = self.lyrics.as_ref().map(|(_, l)| l.trans.iter().filter(|t| !t.is_empty()).count());
         let cands: Vec<String> = self.picker.cands.iter().take(12).map(|(c, s)| format!("{}:{}-{}({:.0}s,{s:.0})", c.src().id(), c.title, c.artist, c.dur)).collect();
+        let first = self.lyrics.as_ref().and_then(|(_, l)| l.lines.iter().map(|(_, s)| s.clone()).find(|s| !s.is_empty()));
         format!(
-            "src={:?} lines={:?} trans={trans:?} offset={} online={online} cands={} {:?} errors={:?}",
+            "src={:?} lines={:?} trans={trans:?} offset={} online={online} cands={} {:?} errors={:?} first={first:?}",
             self.lyrics.as_ref().map(|(s, _)| s),
             self.lyrics_len(),
             self.offset,
@@ -976,8 +977,9 @@ impl App {
             let e = emph(i);
             let size = if anim == "zoom" { base + (big - base) * e } else if e > 0.5 { big } else { base };
             let txt = if text.is_empty() { "…" } else { text.as_str() };
-            let main = layout(txt, size, Color32::WHITE);
-            let tr = lyr.trans.get(i).filter(|t| show_tr && !t.is_empty()).map(|t| layout(t, (base * 0.82).max(9.0), Color32::WHITE));
+            // PLACEHOLDER:畫的時候才決定顏色(painter.galley 的顏色只套用在 PLACEHOLDER 的文字上)
+            let main = layout(txt, size, Color32::PLACEHOLDER);
+            let tr = lyr.trans.get(i).filter(|t| show_tr && !t.is_empty()).map(|t| layout(t, (base * 0.82).max(9.0), Color32::PLACEHOLDER));
             let h = main.size().y + tr.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0) + gap;
             rows.push(Row { main, tr, h, e });
         }
