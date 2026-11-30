@@ -54,6 +54,19 @@ try {
     if (-not $dll) { throw 'libmpv-2.dll was not found inside the archive' }
     Copy-Item -Force $dll.FullName (Join-Path $OutDir 'libmpv-2.dll')
     Write-Host "  installed libmpv-2.dll ($([math]::Round($dll.Length / 1MB)) MB)"
+
+    # 4. record where this build came from (GPL: lets every release name its corresponding source)
+    $dllHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $OutDir 'libmpv-2.dll')).Hash.ToLower()
+    @(
+        'libmpv-2.dll source record (written by get-libmpv.ps1)'
+        "build repo:      https://github.com/$r"
+        "release tag:     $($rel.tag_name)"
+        "release page:    $($rel.html_url)"
+        "archive:         $($asset.name)"
+        "archive sha256:  $($asset.digest)"
+        "libmpv-2.dll sha256: $dllHash"
+        "mpv / FFmpeg source: see the release page (mpv commit is in the archive name after 'git-')"
+    ) | Set-Content -Encoding ascii -Path (Join-Path $OutDir 'libmpv-source.txt')
 } catch {
     Write-Host "  ERROR: $($_.Exception.Message)"
     exit 1

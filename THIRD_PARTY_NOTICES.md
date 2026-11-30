@@ -13,8 +13,18 @@ SimplePlayer itself is licensed under [GPL-3.0-or-later](LICENSE). The component
 | yt-dlp | 網站影片解析 / site extraction | [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) | [Unlicense](https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE) |
 | Deno (`deno.exe`) | yt-dlp 需要的 JavaScript 執行環境 | [denoland/deno](https://github.com/denoland/deno) | [MIT](https://github.com/denoland/deno/blob/main/LICENSE.md) |
 
-GPL 元件的對應原始碼可在上述各專案的發行頁取得。
-Corresponding source for the GPL components is available from each project's release page listed above.
+### libmpv 的對應原始碼 / Corresponding source for libmpv
+
+各發行版附帶的 `libmpv-2.dll` 是哪一份組建,記錄在發行檔內的 `libmpv-source.txt`(v1.3.2 起)與下表。依 GPL 第 6 條,對應原始碼由下列上游專案提供:mpv 與 FFmpeg 的原始碼位於表中的 commit,組建腳本與各相依函式庫的版本見 mpv-winbuild-cmake 該次發行。
+
+The exact `libmpv-2.dll` build shipped in each release is recorded in `libmpv-source.txt` inside the release (from v1.3.2) and in the table below. Corresponding source (GPL section 6) is the upstream source at the listed commits; the build scripts and dependency versions are in the listed mpv-winbuild-cmake release.
+
+| SimplePlayer 版本 | libmpv 組建 Build | mpv | FFmpeg | `libmpv-2.dll` SHA-256 |
+|---|---|---|---|---|
+| v1.0.0 – v1.3.1 | [shinchiro/mpv-winbuild-cmake `20261111`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111)(`mpv-dev-x86_64-20261111-git-bcde6b93cc.7z`) | [`bcde6b93cc`](https://github.com/mpv-player/mpv/commit/bcde6b93cc)(v0.42.0-38) | [`N-128766-gcd4e96eb3`](https://github.com/FFmpeg/FFmpeg/commit/cd4e96eb3) | `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b` |
+
+若上游連結失效,可在本專案的 [Issues](https://github.com/iansu0826-collab/SimplePlayer/issues) 索取對應原始碼。
+If an upstream link stops working, request the corresponding source through this project's Issues.
 
 ## 原始碼中包含 / Included in this repository
 

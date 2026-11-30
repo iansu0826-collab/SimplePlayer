@@ -126,6 +126,7 @@ mkdir dist\SimplePlayer
 copy /y target\release\simpleplayer.exe dist\SimplePlayer\SimplePlayer.exe >nul
 if not %errorlevel%==0 goto fail_copy
 if exist libs\libmpv-2.dll copy /y libs\libmpv-2.dll dist\SimplePlayer\ >nul
+if exist libs\libmpv-source.txt copy /y libs\libmpv-source.txt dist\SimplePlayer\ >nul
 if exist libs\yt-dlp\yt-dlp.exe (
     xcopy /e /i /q /y libs\yt-dlp dist\SimplePlayer\yt-dlp >nul
 ) else if exist libs\yt-dlp.exe (
