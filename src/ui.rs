@@ -1046,6 +1046,10 @@ impl App {
                         self.sleep_set(Some(crate::sleep::SleepMode::EndOfFile));
                     } else if *act == "audioonly" {
                         self.toggle_audio_only();
+                    } else if *act == "lyrics_online" {
+                        self.audio_online_lyrics(true);
+                    } else if *act == "lyricsrc" {
+                        eprintln!("lyricsrc {}", self.audio.lyrics_debug());
                     } else if *act == "audiostate" {
                         eprintln!("audio mode={:?} forced={} lyrics={:?} meta={:?} vid={:?} margins_left={:?} subvis={:?}", self.audio_mode(), self.audio.forced, self.audio.lyrics_len(), self.audio.meta, self.mpv.get_string("vid"), self.mpv.get_f64("video-margin-ratio-left"), self.mpv.get_string("sub-visibility"));
                     } else if *act == "state" {

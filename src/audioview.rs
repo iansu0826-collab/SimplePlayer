@@ -5,6 +5,7 @@
 //!   沒有封面時畫一個音符圖示。
 //! - 歌詞:同資料夾、同檔名的 `.lrc`(掃描資料夾時已當成外部字幕加入 mpv),在背景讀取並解析,
 //!   目前這句以強調色顯示並平滑捲動。
+//! - 線上歌詞:沒有 .lrc 時可從 LRCLIB 查詢(`lrclib.rs`;自動查詢預設關閉)。
 //! - 「只播放聲音」:影片也能把畫面關掉(mpv 的 vid=no),省下解碼與繪圖的資源。
 
 use super::*;
@@ -121,13 +122,44 @@ impl Meta {
     }
 }
 
+/// 歌詞從哪裡來
+#[derive(Debug, Clone, PartialEq)]
+pub enum LyricSrc {
+    File(PathBuf),
+    /// LRCLIB(查詢鍵)
+    Online(String),
+}
+
+/// 線上歌詞的查詢狀態
+#[derive(Default)]
+pub enum Online {
+    #[default]
+    Idle,
+    /// 查詢中(查詢鍵, 是否手動, 結果)
+    Searching(String, bool, Receiver<Result<crate::lrclib::Found, String>>),
+    /// 查過了(查詢鍵, 結果):找不到 / 純音樂 / 失敗都不再自動重查
+    Done(String, OnlineResult),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OnlineResult {
+    Found,
+    Nothing,
+    Instrumental,
+    Failed,
+}
+
 #[derive(Default)]
 pub struct AudioView {
     /// 使用者按了「只播放聲音」(vid=no)
     pub forced: bool,
     pub meta: Meta,
     /// 目前載入的歌詞(來源檔案, 內容)
-    lyrics: Option<(PathBuf, Arc<Lyrics>)>,
+    lyrics: Option<(LyricSrc, Arc<Lyrics>)>,
+    /// LRCLIB 查詢
+    online: Online,
+    /// 這一首開始顯示純音訊畫面的時間(等歌曲資訊與長度到齊再自動查詢)
+    since: Option<Instant>,
     /// 正在背景讀取的歌詞檔
     loading: Option<(PathBuf, Receiver<Option<Lyrics>>)>,
     /// 設給 mpv 的 video-margin-ratio(左, 右, 上, 下)
@@ -143,10 +175,22 @@ impl AudioView {
         self.lyrics.as_ref().map(|(_, l)| l.lines.len())
     }
 
+    /// 測試用:歌詞來源與行數、線上查詢狀態
+    pub fn lyrics_debug(&self) -> String {
+        let online = match &self.online {
+            Online::Idle => "idle".to_string(),
+            Online::Searching(k, ..) => format!("searching({k})"),
+            Online::Done(k, r) => format!("done({k}, {r:?})"),
+        };
+        format!("src={:?} lines={:?} online={online}", self.lyrics.as_ref().map(|(s, _)| s), self.lyrics_len())
+    }
+
     pub fn reset(&mut self) {
         self.meta = Meta::default();
         self.lyrics = None;
         self.loading = None;
+        self.online = Online::Idle;
+        self.since = None;
     }
 }
 
@@ -193,7 +237,7 @@ impl App {
         let is_lrc = |t: &features::Track| t.kind == "sub" && t.external && t.external_filename.to_ascii_lowercase().ends_with(".lrc");
         let pick = self.tracks.iter().filter(|t| is_lrc(t)).max_by_key(|t| t.selected).map(|t| PathBuf::from(&t.external_filename));
         let Some(p) = pick else { return };
-        if self.audio.lyrics.as_ref().is_some_and(|(lp, _)| *lp == p) || self.audio.loading.as_ref().is_some_and(|(lp, _)| *lp == p) {
+        if self.audio.lyrics.as_ref().is_some_and(|(src, _)| matches!(src, LyricSrc::File(lp) if *lp == p)) || self.audio.loading.as_ref().is_some_and(|(lp, _)| *lp == p) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -207,11 +251,97 @@ impl App {
             Ok(res) => {
                 let p = p.clone();
                 self.audio.loading = None;
-                self.audio.lyrics = res.map(|l| (p, Arc::new(l)));
+                // 本機 .lrc 讀不到時保留已有的線上歌詞
+                if let Some(l) = res {
+                    self.audio.lyrics = Some((LyricSrc::File(p), Arc::new(l)));
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.audio.loading = None,
             Err(_) => {}
         }
+    }
+
+    fn has_local_lyrics(&self) -> bool {
+        self.audio.loading.is_some() || matches!(self.audio.lyrics, Some((LyricSrc::File(_), _)))
+    }
+
+    /// 從 LRCLIB 找歌詞。manual = 使用者手動(不看設定、查過也重查、結果顯示在 OSD)
+    pub(crate) fn audio_online_lyrics(&mut self, manual: bool) {
+        if self.audio_mode().is_none() {
+            if manual {
+                self.osd(t!("只有播放音樂時能找歌詞", "Lyrics search only works while playing music"));
+            }
+            return;
+        }
+        if self.has_local_lyrics() {
+            if manual {
+                self.osd(t!("已經有同名的 .lrc 歌詞", "A matching .lrc file is already loaded"));
+            }
+            return;
+        }
+        if !manual && !self.settings.lrclib_auto {
+            return;
+        }
+        let path = self.cur_path.clone();
+        let Some(q) = crate::lrclib::Query::build(&self.audio.meta, &self.st.title, path.as_deref(), self.st.dur) else {
+            if manual {
+                self.osd(t!("不知道歌名,無法找歌詞", "No song title to search for"));
+            }
+            return;
+        };
+        let key = q.key();
+        match &self.audio.online {
+            Online::Searching(k, ..) if *k == key => return,
+            Online::Done(k, _) if *k == key && !manual => return,
+            _ => {}
+        }
+        if !manual && matches!(&self.audio.lyrics, Some((LyricSrc::Online(k), _)) if *k == key) {
+            return;
+        }
+        if manual {
+            self.osd(t!("正在從 LRCLIB 找歌詞…", "Searching LRCLIB for lyrics…"));
+        }
+        dbg_t(&format!("lrclib query {q:?}"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        let _ = std::thread::Builder::new().name("lrclib".into()).spawn(move || {
+            let _ = tx.send(crate::lrclib::fetch(&q));
+            wake();
+        });
+        self.audio.online = Online::Searching(key, manual, rx);
+    }
+
+    fn poll_online(&mut self) {
+        let Online::Searching(key, manual, rx) = &self.audio.online else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(t!("查詢中斷", "Search interrupted").to_string()),
+        };
+        let (key, manual) = (key.clone(), *manual);
+        use crate::lrclib::Found;
+        let not_found = || t!("LRCLIB 找不到這首歌的同步歌詞", "LRCLIB has no synced lyrics for this song").to_string();
+        let (result, msg) = match res {
+            Ok(Found::Synced(text)) => match parse_lrc(&text) {
+                // 查詢期間讀到本機 .lrc 時以本機為準
+                Some(l) if !self.has_local_lyrics() => {
+                    let n = l.lines.len();
+                    self.audio.lyrics = Some((LyricSrc::Online(key.clone()), Arc::new(l)));
+                    (OnlineResult::Found, tf!("已從 LRCLIB 載入歌詞({n} 行)", "Loaded lyrics from LRCLIB ({n} lines)"))
+                }
+                Some(_) => (OnlineResult::Found, String::new()),
+                None => (OnlineResult::Nothing, not_found()),
+            },
+            Ok(Found::Instrumental) => (OnlineResult::Instrumental, t!("LRCLIB:這是純音樂", "LRCLIB: this is an instrumental").to_string()),
+            Ok(Found::Nothing) => (OnlineResult::Nothing, not_found()),
+            Err(e) => (OnlineResult::Failed, tf!("LRCLIB 查詢失敗:{e}", "LRCLIB search failed: {e}")),
+        };
+        dbg_t(&format!("lrclib result {result:?}"));
+        self.audio.online = Online::Done(key, result);
+        if manual && !msg.is_empty() {
+            self.osd(msg);
+        }
+        self.redraw.store(true, Ordering::Release);
     }
 
     fn set_subs_hidden(&mut self, hide: bool) {
@@ -238,13 +368,23 @@ impl App {
     /// 在影片區域上畫純音訊畫面(不是純音訊時把封面的邊界還原)
     pub(crate) fn audio_view_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
         self.poll_lyrics();
+        self.poll_online();
         let Some(has_cover) = self.audio_mode().filter(|_| self.settings.audio_view) else {
             self.set_margins([0.0; 4]);
             self.set_subs_hidden(false);
             return;
         };
+        // 自動查詢:等歌曲資訊與長度到齊(或 1.5 秒後)
+        let since = *self.audio.since.get_or_insert_with(Instant::now);
+        if self.settings.lrclib_auto {
+            if self.st.dur > 0.0 || since.elapsed() > Duration::from_millis(1500) {
+                self.audio_online_lyrics(false);
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(300));
+            }
+        }
         // 歌詞畫在這裡:mpv 不要再把同一個 .lrc 當字幕疊在封面上
-        self.set_subs_hidden(self.audio.lyrics.is_some());
+        self.set_subs_hidden(matches!(self.audio.lyrics, Some((LyricSrc::File(_), _))));
         let (cover, text) = audio_layout(rect);
         if has_cover {
             let (w, h) = (rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
@@ -293,11 +433,31 @@ impl App {
             y += 22.0;
         }
         y += 14.0;
-        let Some((_, lyr)) = self.audio.lyrics.clone() else { return };
+        if self.audio.lyrics.is_none() {
+            let status = match &self.audio.online {
+                Online::Searching(..) => Some(t!("正在從 LRCLIB 找歌詞…", "Searching LRCLIB for lyrics…")),
+                Online::Done(_, OnlineResult::Nothing) => Some(t!("找不到歌詞", "No lyrics found")),
+                Online::Done(_, OnlineResult::Instrumental) => Some(t!("純音樂", "Instrumental")),
+                Online::Done(_, OnlineResult::Failed) => Some(t!("無法連線到 LRCLIB", "Couldn't reach LRCLIB")),
+                _ => None,
+            };
+            if let Some(s) = status {
+                p.text(Pos2::new(text.min.x, y), Align2::LEFT_TOP, s, FontId::proportional(14.0), Color32::from_gray(130));
+            }
+            return;
+        }
+        let Some((src, lyr)) = self.audio.lyrics.clone() else { return };
         let area = Rect::from_min_max(Pos2::new(text.min.x, y), Pos2::new(text.max.x, text.max.y.max(y + 60.0).min(rect.max.y - 8.0)));
         if area.height() < 30.0 {
             return;
         }
+        // 線上歌詞:最下面標示來源(歌詞區少一行)
+        let area = if matches!(src, LyricSrc::Online(_)) {
+            p.text(Pos2::new(area.min.x, area.max.y), Align2::LEFT_BOTTOM, t!("歌詞來源:LRCLIB", "Lyrics: LRCLIB"), FontId::proportional(12.0), Color32::from_gray(110));
+            Rect::from_min_max(area.min, Pos2::new(area.max.x, area.max.y - 20.0))
+        } else {
+            area
+        };
         let pos = self.st.pos + self.pos_at.elapsed().as_secs_f64().min(0.5) * if self.st.paused { 0.0 } else { self.st.speed };
         let cur = lyr.current(pos);
         let line_h = 30.0f32;

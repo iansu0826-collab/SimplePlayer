@@ -283,6 +283,10 @@ impl App {
                 if ui.checkbox(&mut ao, self.with_key(t!("只播放聲音", "Audio only"), Act::AudioOnly)).on_hover_text(t!("關閉畫面、只播放聲音(省電;網址仍會下載影像)", "Turn the picture off and only play sound (saves power; URLs still download the video)")).changed() {
                     self.toggle_audio_only();
                 }
+                if self.audio_mode().is_some() && ui.button(self.with_key(t!("從 LRCLIB 找歌詞", "Find lyrics on LRCLIB"), Act::FindLyrics)).on_hover_text(t!("用歌名、演出者與長度到 lrclib.net 找同步歌詞", "Look up synced lyrics on lrclib.net by title, artist and length")).clicked() {
+                    ui.close();
+                    self.audio_online_lyrics(true);
+                }
                 let remote = if self.remote_ui.running() { t!("手機遙控…(已開啟)", "Phone remote… (on)") } else { t!("手機遙控…", "Phone remote…") };
                 if ui.button(remote).on_hover_text(t!("用手機的瀏覽器控制播放(同一個 Wi-Fi)", "Control playback from your phone's browser (same Wi-Fi)")).clicked() {
                     ui.close();

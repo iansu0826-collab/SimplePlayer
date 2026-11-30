@@ -183,6 +183,7 @@ pub enum Act {
     Help,
     SleepTimer,
     AudioOnly,
+    FindLyrics,
     Remote,
     WatchTogether,
 }
@@ -262,6 +263,7 @@ acts! {
     Help, "help", "快捷鍵說明", "Keyboard shortcuts", ["F1"];
     SleepTimer, "sleep_timer", "睡眠定時(切換時間)", "Sleep timer (cycle)", [];
     AudioOnly, "audio_only", "只播放聲音(關閉畫面)", "Audio only (turn off video)", [];
+    FindLyrics, "find_lyrics", "從 LRCLIB 找歌詞", "Find lyrics on LRCLIB", [];
     Remote, "remote", "手機遙控視窗", "Phone remote window", [];
     WatchTogether, "watch_together", "一起看視窗", "Watch together window", [];
 }
@@ -501,6 +503,7 @@ impl App {
             Act::Help => self.show_help = !self.show_help,
             Act::SleepTimer => self.sleep_cycle(),
             Act::AudioOnly => self.toggle_audio_only(),
+            Act::FindLyrics => self.audio_online_lyrics(true),
             Act::Remote => self.remote_ui.open = !self.remote_ui.open,
             Act::WatchTogether => self.wt.open = !self.wt.open,
         }

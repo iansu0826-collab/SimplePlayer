@@ -214,6 +214,9 @@ pub struct Settings {
     /// 播放音樂檔時顯示封面 / 歌曲資訊 / 歌詞的畫面
     #[serde(default = "default_true")]
     pub audio_view: bool,
+    /// 沒有同名 .lrc 時從 LRCLIB 線上找歌詞(會把歌名等資訊送到 lrclib.net,預設關閉)
+    #[serde(default)]
+    pub lrclib_auto: bool,
     /// 手機遙控:開啟、連接埠、網址裡的存取碼
     #[serde(default)]
     pub remote_enabled: bool,
@@ -316,6 +319,7 @@ impl Default for Settings {
             sleep_action: default_pause(),
             sleep_fade: true,
             audio_view: true,
+            lrclib_auto: false,
             remote_enabled: false,
             remote_port: default_remote_port(),
             remote_token: String::new(),

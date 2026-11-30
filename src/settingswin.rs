@@ -215,6 +215,12 @@ impl App {
             self.settings.save();
         }
         note(ui, t!("歌詞:和音樂檔同資料夾、同檔名的 .lrc 檔。", "Lyrics: a .lrc file with the same name in the same folder as the music file."));
+        let mut la = self.settings.lrclib_auto;
+        if ui.checkbox(&mut la, t!("沒有 .lrc 時,從 LRCLIB 線上找歌詞", "Find lyrics on LRCLIB when there's no .lrc file")).changed() {
+            self.settings.lrclib_auto = la;
+            self.settings.save();
+        }
+        note(ui, t!("會把歌名、演出者、專輯與長度傳給 lrclib.net(免費的歌詞資料庫)。找到的歌詞不會存檔。沒勾選時也能從「設定 → 從 LRCLIB 找歌詞」手動找。", "Sends the title, artist, album and length to lrclib.net (a free lyrics database). Found lyrics aren't saved. When off, you can still search by hand from 'Settings → Find lyrics on LRCLIB'."));
 
         section(ui, t!("章節", "Chapters"));
         let mut co = self.settings.chapter_osd;

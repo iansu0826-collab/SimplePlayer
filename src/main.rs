@@ -59,6 +59,7 @@ mod sites;
 mod keymap;
 mod sleep;
 mod audioview;
+mod lrclib;
 mod net;
 mod remote;
 mod together;
