@@ -20,6 +20,8 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
+# 解開 mpv-winbuild 的 .7z(程式內更新 libmpv;只需要 LZMA / LZMA2 解碼)
+sevenz-rust2 = { version = "0.27", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false }

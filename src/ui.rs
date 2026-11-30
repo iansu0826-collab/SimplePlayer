@@ -525,6 +525,7 @@ impl eframe::App for App {
         self.poll_bg_messages();
         self.poll_crop();
         self.poll_opensubs();
+        self.poll_mpv_update();
         self.poll_scan();
         self.poll_ipc(&ctx);
         self.poll_yt();
@@ -965,6 +966,15 @@ impl App {
                             self.mpv.get_f64("secondary-sub-delay"),
                             self.sync.points
                         );
+                    } else if *act == "mpvcheck" {
+                        self.mpv_check_update();
+                    } else if *act == "mpvforce" {
+                        // 測試用:把目前版本當成舊版,下載最新版
+                        if let Ok(rel) = crate::mpvupdate::fetch_latest() {
+                            eprintln!("mpvupdate: latest {} sha256={:?} size={}", rel.asset_name, rel.sha256, rel.size);
+                            self.upd.release = Some(rel);
+                            self.mpv_download_update();
+                        }
                     } else if *act == "os" {
                         self.open_subs_search();
                     } else if let Some(k) = act.strip_prefix("oskey:") {
@@ -981,6 +991,8 @@ impl App {
                     } else if *act == "list" {
                         self.toggle_playlist();
                         eprintln!("playlist idx={} items={:?}", self.idx, self.playlist);
+                    } else if *act == "updstatus" {
+                        eprintln!("mpvupdate status: {} ready={} version={:?}", self.upd.status, self.upd.ready, self.mpv.get_string("mpv-version"));
                     } else if *act == "info" {
                         self.toggle_info();
                     } else if *act == "props" {

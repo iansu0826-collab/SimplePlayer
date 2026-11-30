@@ -138,6 +138,11 @@ pub struct Settings {
     pub opensubs_key: String,
     #[serde(default = "default_opensubs_langs")]
     pub opensubs_langs: Vec<String>,
+    /// 每週自動檢查 libmpv 新版本(預設關閉)、上次檢查時間(UNIX 秒)
+    #[serde(default)]
+    pub mpv_update_weekly: bool,
+    #[serde(default)]
+    pub mpv_update_last: u64,
     /// 記錄播放記錄(「最近播放」視窗)
     #[serde(default = "default_true")]
     pub history_enabled: bool,
@@ -239,6 +244,8 @@ impl Default for Settings {
             sponsor_modes: Default::default(),
             opensubs_key: String::new(),
             opensubs_langs: default_opensubs_langs(),
+            mpv_update_weekly: false,
+            mpv_update_last: 0,
             history_enabled: true,
             media_controls: true,
             taskbar_progress: true,

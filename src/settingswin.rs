@@ -417,6 +417,8 @@ impl App {
             self.restart_app(&ctx);
         }
 
+        self.mpv_update_ui(ui);
+
         section(ui, "Bilibili 登入");
         let (mut m, mut f) = (self.settings.bili_cookies.clone(), self.settings.bili_cookies_file.clone());
         if cookie_choice(ui, "bili", "不使用(最高 720p、沒有 CC 字幕)", &mut m, &mut f) {

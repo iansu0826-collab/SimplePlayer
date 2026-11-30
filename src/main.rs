@@ -51,6 +51,7 @@ mod bookmarks;
 mod history;
 mod opensubs;
 mod subsync;
+mod mpvupdate;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -475,6 +476,8 @@ struct App {
     os: opensubs::OsState,
     /// 字幕時間調整視窗與兩點校正
     sync: subsync::SyncState,
+    /// libmpv 更新
+    upd: mpvupdate::UpdState,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -937,6 +940,7 @@ impl App {
             history_missing: Default::default(),
             os: Default::default(),
             sync: Default::default(),
+            upd: Default::default(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,
@@ -1362,6 +1366,8 @@ fn main() {
     let slot = acquire_slot(want_slot);
     let _ = INSTANCE_SLOT.set(slot);
     dbg_t(&format!("single-instance check done (slot {slot})"));
+    // 上次下載好的新版 libmpv:載入之前換上
+    mpvupdate::apply_pending();
     let api = match mpv::load_api() {
         Ok(a) => a,
         Err(e) => {
