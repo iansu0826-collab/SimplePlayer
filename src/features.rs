@@ -154,6 +154,8 @@ pub struct Track {
     /// 外部字幕檔的路徑(內嵌字幕為空)
     pub external_filename: String,
     pub selected: bool,
+    /// 音樂檔內嵌的封面(mpv 把它當成影像軌)
+    pub albumart: bool,
     /// YouTube 字幕的來源(人工 / 語音辨識 / 機器翻譯);不是 YouTube 字幕是 None
     pub yt: YtSub,
 }

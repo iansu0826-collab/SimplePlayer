@@ -48,6 +48,7 @@ impl App {
         self.st.dw = 0;
         self.st.dh = 0;
         self.chapters.clear();
+        self.audio.reset();
         self.chap_osd = None;
         self.reset_zoom();
         self.thumb_cache.clear();
@@ -209,7 +210,8 @@ impl App {
         #[cfg(windows)]
         {
             if let Some(files) = rfd::FileDialog::new()
-                .add_filter(t!("影片與播放清單", "Videos and playlists"), &[VIDEO_EXTS, &["m3u", "m3u8"]].concat())
+                .add_filter(t!("影片、音樂與播放清單", "Videos, music and playlists"), &[VIDEO_EXTS, AUDIO_EXTS, &["m3u", "m3u8"]].concat())
+                .add_filter(t!("音樂", "Music"), AUDIO_EXTS)
                 .add_filter(t!("播放清單", "Playlist"), &["m3u", "m3u8"])
                 .add_filter(t!("所有檔案", "All files"), &["*"])
                 .pick_files()
@@ -363,6 +365,14 @@ impl App {
                 msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
             }
             self.error = Some(msg);
+            return;
+        }
+        // 睡眠定時「播完這部」:暫停或關閉,不接著播下一部
+        if self.sleep_on_eof() {
+            return;
+        }
+        // 一起看(加入的人):不自己接下一部,跟著主持人
+        if self.wt_on_eof() {
             return;
         }
         if self.settings.end_action == "next" && self.idx + 1 < self.playlist.len() {

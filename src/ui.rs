@@ -168,6 +168,10 @@ impl App {
         self.mpv.set_f64("volume", v);
         self.st.volume = v;
         self.settings.volume = v;
+        // 睡眠定時正在淡出:以新的音量為準繼續淡出
+        if self.sleep.fade_from.is_some() {
+            self.sleep.fade_from = Some(v);
+        }
         if self.st.mute && v > 0.0 {
             self.mpv.set_flag("mute", false);
             self.st.mute = false;
@@ -419,6 +423,8 @@ impl App {
                 ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
         }
+        // 純音訊:封面 / 歌曲資訊 / 歌詞
+        self.audio_view_ui(ui, rect);
     }
 
     // -----------------------------------------------------------------------
@@ -428,15 +434,27 @@ impl App {
     pub(crate) fn windows_ui(&mut self, ctx: &egui::Context) {
         if self.show_help {
             let mut open = true;
+            let rows = help(&self.keymap);
+            let mut edit = false;
             egui::Window::new(t!("快捷鍵說明", "Keyboard shortcuts")).open(&mut open).resizable(false).show(ctx, |ui| {
-                egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                    for (k, v) in help() {
-                        ui.label(RichText::new(k).monospace());
-                        ui.label(v);
-                        ui.end_row();
-                    }
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 140.0).max(160.0)).show(ui, |ui| {
+                    egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).striped(true).show(ui, |ui| {
+                        for (k, v) in rows {
+                            ui.label(RichText::new(k).monospace());
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
                 });
+                ui.add_space(4.0);
+                if ui.button(t!("自訂快捷鍵…", "Customize shortcuts…")).clicked() {
+                    edit = true;
+                }
             });
+            if edit {
+                self.show_settings = true;
+                self.settings_tab = crate::settingswin::SettingsTab::Keys;
+            }
             self.show_help = open;
         }
         if let Some(msg) = self.error.clone() {
@@ -460,39 +478,28 @@ impl App {
     }
 }
 
-pub(crate) fn help() -> Vec<(&'static str, &'static str)> {
-    vec![
-    (t!("空白鍵 / 單擊畫面", "Space / click the video"), t!("播放 / 暫停", "Play / pause")),
-    ("← →", t!("跳轉 ±5 秒", "Seek ±5 s")),
-    ("Shift + ← →", t!("跳轉 ±10 秒", "Seek ±10 s")),
-    ("Ctrl + ← →", t!("跳轉 ±30 秒", "Seek ±30 s")),
-    (t!("↑ ↓ / 滾輪 / M", "↑ ↓ / wheel / M"), t!("音量 / 靜音", "Volume / mute")),
-    ("[  ]  Backspace", t!("速度 / 還原", "Speed / reset")),
-    (",  .", t!("逐格", "Frame step")),
-    ("PageUp / PageDown", t!("上一個 / 下一個檔案", "Previous / next file")),
-    ("Ctrl + PageUp / PageDown", t!("上一章 / 下一章", "Previous / next chapter")),
-    ("L", t!("播放清單", "Playlist")),
-    ("S", t!("截圖", "Screenshot")),
-    (t!("F / F11 / 雙擊 / Esc", "F / F11 / double-click / Esc"), t!("全螢幕", "Fullscreen")),
-    ("Ctrl + M", t!("迷你模式(雙擊或 Esc 離開)", "Mini mode (double-click or Esc to leave)")),
-    (t!("觸控板捏合 / Ctrl+滾輪 / + -", "Touchpad pinch / Ctrl+wheel / + -"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)")),
-    (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
-    (t!("Z / Ctrl+0 / 滑鼠中鍵", "Z / Ctrl+0 / middle click"), t!("重置縮放", "Reset zoom")),
-    ("Ctrl + O / Ctrl + U", t!("開啟檔案 / 開啟網址", "Open file / open URL")),
-    ("Ctrl + N", t!("開新播放器視窗(獨立播放)", "New player window (independent)")),
-    ("Ctrl + V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
-    ("Ctrl + C", t!("複製畫面到剪貼簿", "Copy the frame to the clipboard")),
-    ("A", t!("A-B 循環(設 A → 設 B → 取消)", "A-B loop (set A → set B → clear)")),
-    ("R / Shift + R", t!("順時針 / 逆時針旋轉 90°", "Rotate 90° clockwise / counter-clockwise")),
-    ("X", t!("裁切黑邊(開 / 關)", "Crop black bars (on / off)")),
-    ("Ctrl + H", t!("最近播放(播放記錄)", "Recently played (history)")),
-    ("Ctrl + Shift + ← →", t!("字幕對齊:上一句 / 下一句在現在出現", "Subtitle alignment: previous / next line appears now")),
-    ("B / Shift + B", t!("加書籤 / 書籤清單", "Add bookmark / bookmark list")),
-    ("Ctrl + B / Ctrl + Shift + B", t!("下一個 / 上一個書籤", "Next / previous bookmark")),
-    ("K / J / V", t!("切換音軌 / 切換字幕 / 顯示隱藏字幕", "Cycle audio / cycle subtitles / show-hide subtitles")),
-    ("G / Shift + G", t!("略過片段或復原略過 / 跳到精華(YouTube / Bilibili)", "Skip segment or undo skip / jump to highlight (YouTube / Bilibili)")),
-    (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),
-]
+/// 快捷鍵說明:目前設定的按鍵(含自訂),加上滑鼠操作等固定的項目
+pub(crate) fn help(km: &crate::keymap::Keymap) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = crate::keymap::ACTIONS
+        .iter()
+        .filter_map(|d| {
+            let k = km.label(d.act);
+            (!k.is_empty()).then(|| (k, d.label().to_string()))
+        })
+        .collect();
+    for (k, v) in [
+        (t!("單擊畫面", "Click the video"), t!("播放 / 暫停", "Play / pause")),
+        (t!("雙擊畫面 / Esc", "Double-click / Esc"), t!("全螢幕 / 離開全螢幕或迷你模式", "Fullscreen / leave fullscreen or mini mode")),
+        (t!("滾輪", "Wheel"), t!("音量", "Volume")),
+        (t!("觸控板捏合 / Ctrl+滾輪", "Touchpad pinch / Ctrl+wheel"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)")),
+        (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
+        (t!("滑鼠中鍵", "Middle click"), t!("重置縮放", "Reset zoom")),
+        ("Ctrl+V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
+        (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),
+    ] {
+        out.push((k.to_string(), v.to_string()));
+    }
+    out
 }
 
 impl eframe::App for App {
@@ -520,6 +527,9 @@ impl eframe::App for App {
         }
         self.tabs_tick();
         self.agc_tick();
+        self.sleep_tick(&ctx);
+        self.remote_tick(&ctx);
+        self.wt_tick(&ctx);
         // 每秒:預先解析上一部 / 下一部、把下一部排進 mpv 的清單
         if self.prefetch_tick.elapsed() >= Duration::from_secs(1) {
             self.prefetch_tick = Instant::now();
@@ -643,6 +653,8 @@ impl eframe::App for App {
         self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
+        self.remote_window(&ctx);
+        self.wt_window(&ctx);
         self.danmaku_settings_window(&ctx);
         self.apply_on_top(&ctx);
         self.apply_ui_scale(&ctx);
@@ -1027,6 +1039,30 @@ impl App {
                             g("video-out-params/rotate"),
                             g("video-params/rotate")
                         );
+                    } else if let Some(n) = act.strip_prefix("sleepsec:").and_then(|v| v.parse::<u64>().ok()) {
+                        // 睡眠定時測試:N 秒後
+                        self.sleep_set(Some(crate::sleep::SleepMode::At { deadline: Instant::now() + Duration::from_secs(n), minutes: 1 }));
+                    } else if *act == "sleepeof" {
+                        self.sleep_set(Some(crate::sleep::SleepMode::EndOfFile));
+                    } else if *act == "audioonly" {
+                        self.toggle_audio_only();
+                    } else if *act == "audiostate" {
+                        eprintln!("audio mode={:?} forced={} lyrics={:?} meta={:?} vid={:?} margins_left={:?} subvis={:?}", self.audio_mode(), self.audio.forced, self.audio.lyrics_len(), self.audio.meta, self.mpv.get_string("vid"), self.mpv.get_f64("video-margin-ratio-left"), self.mpv.get_string("sub-visibility"));
+                    } else if *act == "state" {
+                        eprintln!("state pos={:.2} paused={} speed={} vol={} title={:?} idx={}/{}", self.st.pos, self.st.paused, self.st.speed, self.st.volume, self.st.title, self.idx, self.playlist.len());
+                    } else if *act == "wthost" {
+                        self.wt_host();
+                        self.wt.open = true;
+                        eprintln!("wt: {}", self.wt_debug());
+                    } else if let Some(v) = act.strip_prefix("wtjoin:") {
+                        // wtjoin:位址:連接埠:代碼
+                        if let Some((addr, code)) = v.rsplit_once(':') {
+                            self.wt_debug_join(addr, code);
+                        }
+                    } else if *act == "wtinfo" {
+                        eprintln!("wt: {}", self.wt_debug());
+                    } else if *act == "pause" {
+                        self.toggle_pause();
                     } else if *act == "next" {
                         self.next_file()
                     } else {

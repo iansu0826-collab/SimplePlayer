@@ -202,7 +202,12 @@ impl App {
                             ("track-list", mpv::FMT_NODE) => {
                                 let v = mpv::node_from_ptr(ev.data);
                                 self.apply_tracks(&v);
+                                self.audio_find_lyrics();
                                 dbg_t(&format!("track-list event: {} tracks", self.tracks.len()));
+                            }
+                            ("metadata", mpv::FMT_NODE) => {
+                                let v = mpv::node_from_ptr(ev.data);
+                                self.on_metadata(&v);
                             }
                             ("audio-device-list", mpv::FMT_NODE) => {
                                 let v = mpv::node_from_ptr(ev.data);

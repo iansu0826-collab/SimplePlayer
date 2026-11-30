@@ -143,7 +143,7 @@ impl App {
             let p = &paths[0];
             let name = if is_url_path(p) {
                 Some(t!("網址", "URLs").to_string())
-            } else if paths.len() == 1 && !is_video(p) && p.is_dir() {
+            } else if paths.len() == 1 && !is_media(p) && p.is_dir() {
                 p.file_name().map(|n| n.to_string_lossy().into_owned())
             } else {
                 p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned())
@@ -162,14 +162,14 @@ impl App {
             }
             // 只對這一個檔案查詢一次類型(網路磁碟上也只是一次往返),
             // 避免把名稱像影片的資料夾直接交給 mpv
-            if is_video(&p) && p.is_file() {
+            if is_media(&p) && p.is_file() {
                 self.playlist = vec![p];
                 self.idx = 0;
                 self.pl_dirty = true;
                 self.load_current();
             }
         }
-        if self.playlist.is_empty() || append || paths.len() > 1 || !is_video(&paths[0]) {
+        if self.playlist.is_empty() || append || paths.len() > 1 || !is_media(&paths[0]) {
             self.osd(t!("正在讀取資料夾…", "Reading folder…"));
         }
         self.scanning = true;

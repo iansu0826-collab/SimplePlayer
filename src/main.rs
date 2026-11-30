@@ -56,6 +56,12 @@ mod subsync;
 mod mpvupdate;
 mod export;
 mod sites;
+mod keymap;
+mod sleep;
+mod audioview;
+mod net;
+mod remote;
+mod together;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -209,6 +215,10 @@ const VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg",
     "3gp", "ogv", "vob", "rmvb",
 ];
+/// 音樂檔(純音訊模式)
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "wma", "ape", "wv", "aif", "aiff", "alac", "dsf", "mka", "mpc", "tta",
+];
 const SPEEDS: &[f64] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 const ACCENT: Color32 = Color32::from_rgb(0xff, 0x45, 0x45);
 
@@ -231,6 +241,18 @@ fn is_video(p: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+fn is_audio(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| AUDIO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 影片或音樂檔
+fn is_media(p: &Path) -> bool {
+    is_video(p) || is_audio(p)
 }
 
 fn natural_key(s: &str) -> Vec<(u8, String, u64)> {
@@ -731,6 +753,17 @@ struct App {
     sub_press: Option<substyle::SubPress>,
     /// 設定有變動,稍後存檔(拖動滑桿時不要每一格都寫檔)
     settings_dirty: Option<Instant>,
+    /// 快捷鍵(設定檔的自訂值套用後)與「按鍵」設定分頁
+    keymap: keymap::Keymap,
+    key_editor: keymap::KeyEditor,
+    /// 睡眠定時
+    sleep: sleep::SleepState,
+    /// 純音訊模式(封面、歌詞、只播放聲音)
+    audio: audioview::AudioView,
+    /// 手機遙控
+    remote_ui: remote::RemoteUi,
+    /// 一起看
+    wt: together::WtState,
     // SP_DEBUG_SORT 測試用
     dbg_sort_step: usize,
     dbg_sort_logged: usize,
@@ -894,6 +927,8 @@ impl App {
             // 總旋轉角度(檔案的旋轉資訊 + video-rotate);dwidth / dheight 是旋轉前的大小
             (24, "video-params/rotate", mpv::FMT_INT64),
             (25, "audio-device-list", mpv::FMT_NODE),
+            // 歌曲資訊(純音訊模式顯示標題、演出者、專輯;網路電台的目前歌名)
+            (26, "metadata", mpv::FMT_NODE),
         ] {
             mpv.observe(id, name, fmt);
         }
@@ -915,6 +950,7 @@ impl App {
         native_host::refresh_if_registered();
         let show_default_prompt = settings.default_prompt == "ask" && !assoc::is_default();
         dbg_t("registry checks done");
+        let settings_keymap = settings.keymap.clone();
         let mut app = App {
             mpv: Arc::new(mpv),
             gl: gl_state,
@@ -1109,6 +1145,12 @@ impl App {
             sub_lines: 0,
             sub_press: None,
             settings_dirty: None,
+            keymap: keymap::Keymap::build(&settings_keymap),
+            key_editor: Default::default(),
+            sleep: Default::default(),
+            audio: Default::default(),
+            remote_ui: Default::default(),
+            wt: Default::default(),
             dbg_sort_step: 0,
             dbg_sort_logged: 0,
             dbg_sort_done: false,
@@ -1124,6 +1166,7 @@ impl App {
             app.aspect = app.settings.aspect.clone();
         }
         app.init_playlist_support();
+        app.remote_init();
         app.apply_interpolation();
         app.apply_loop();
         dbg_t("init_after / playlist support / interpolation done");

@@ -306,6 +306,7 @@ impl App {
     pub(crate) fn queue_next_tick(&mut self) {
         let next = self.playlist.get(self.idx + 1).cloned();
         let want = self.settings.end_action == "next"
+            && !self.sleep.end_of_file()
             && self.st.loaded
             && self.st.dur > 0.0
             && self.cur_path.as_ref().is_some_and(|c| self.yt_titles.contains_key(c))

@@ -8,7 +8,7 @@
 //! - 順便記下資料夾裡的字幕檔,讓播放網路檔案時不必再叫 mpv 重新掃描整個資料夾。
 
 use crate::features::{is_sub, is_url_path};
-use crate::{is_video, natural_key};
+use crate::{is_audio, is_media, is_video, natural_key};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -45,8 +45,15 @@ fn is_file_entry(e: &std::fs::DirEntry) -> bool {
 }
 
 /// 列出資料夾中的影片(已自然排序)與字幕檔。只列一次目錄。
+/// 沒有影片的資料夾改列音樂檔(音樂資料夾)。
 pub fn list_dir(dir: &Path, subs: &mut HashMap<PathBuf, Vec<PathBuf>>) -> Vec<PathBuf> {
+    list_dir_kind(dir, subs, None)
+}
+
+/// 同上;`audio`:Some(true) = 只列音樂、Some(false) = 只列影片、None = 有影片列影片,否則列音樂
+pub fn list_dir_kind(dir: &Path, subs: &mut HashMap<PathBuf, Vec<PathBuf>>, audio: Option<bool>) -> Vec<PathBuf> {
     let mut videos = Vec::new();
+    let mut audios = Vec::new();
     let mut found_subs = Vec::new();
     let mut sub_dirs = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -55,6 +62,10 @@ pub fn list_dir(dir: &Path, subs: &mut HashMap<PathBuf, Vec<PathBuf>>) -> Vec<Pa
             if is_video(&p) {
                 if is_file_entry(&e) {
                     videos.push(p);
+                }
+            } else if is_audio(&p) {
+                if is_file_entry(&e) {
+                    audios.push(p);
                 }
             } else if is_sub(&p) {
                 if is_file_entry(&e) {
@@ -83,8 +94,14 @@ pub fn list_dir(dir: &Path, subs: &mut HashMap<PathBuf, Vec<PathBuf>>) -> Vec<Pa
         }
     }
     subs.insert(dir.to_path_buf(), found_subs);
-    sort_natural(&mut videos);
-    videos
+    let mut list = match audio {
+        Some(true) => audios,
+        Some(false) => videos,
+        None if videos.is_empty() => audios,
+        None => videos,
+    };
+    sort_natural(&mut list);
+    list
 }
 
 pub fn sort_natural(v: &mut [PathBuf]) {
@@ -102,8 +119,10 @@ pub fn build(inputs: &[PathBuf], subs: &mut HashMap<PathBuf, Vec<PathBuf>>) -> (
             return (vec![p.clone()], Some(p.clone()));
         }
         // 有影片副檔名就當成檔案,不必先查詢(省一次網路往返)
-        if is_video(p) || p.is_file() {
-            let mut list = p.parent().map(|d| list_dir(d, subs)).unwrap_or_default();
+        if is_media(p) || p.is_file() {
+            // 開音樂檔 → 同資料夾的音樂;開影片 → 同資料夾的影片
+            let kind = if is_audio(p) { Some(true) } else if is_video(p) { Some(false) } else { None };
+            let mut list = p.parent().map(|d| list_dir_kind(d, subs, kind)).unwrap_or_default();
             if !list.iter().any(|x| x == p) {
                 if !p.is_file() {
                     // 例如名稱是 xxx.mp4 的資料夾
@@ -121,7 +140,7 @@ pub fn build(inputs: &[PathBuf], subs: &mut HashMap<PathBuf, Vec<PathBuf>>) -> (
     let mut list = Vec::new();
     let mut seen = HashSet::new();
     for p in inputs {
-        if is_url_path(p) || is_video(p) {
+        if is_url_path(p) || is_media(p) {
             if seen.insert(p.clone()) {
                 list.push(p.clone());
             }

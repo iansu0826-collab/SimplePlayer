@@ -50,6 +50,7 @@ impl App {
                 // 內容直接放在網址裡的字幕(Bilibili 的 CC / AI 字幕:edl://...;%長度%data://text/plain,<SRT>)整段保留,翻譯時要用
                 external_filename: if ext_file.len() <= 4096 || (ext_file.len() <= 8 * 1024 * 1024 && (ext_file.starts_with("data:") || (ext_file.starts_with("edl://") && ext_file.contains("%data:")))) { ext_file.to_string() } else { String::new() },
                 selected: b("selected"),
+                albumart: b("albumart"),
                 yt: YtSub::classify(ext_file),
             };
             if crate::dbg_on() {

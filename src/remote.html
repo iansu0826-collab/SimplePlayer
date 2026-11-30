@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16181d">
+<meta name="referrer" content="no-referrer">
+<title>SimplePlayer</title>
+<style>
+:root{--bg:#16181d;--panel:#22252e;--fg:#e8e8ea;--dim:#9a9ca5;--acc:#ff4545}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI","Microsoft JhengHei",sans-serif;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-width:560px;margin:auto}
+header{margin:4px 0 14px}
+#title{font-size:19px;font-weight:600;overflow-wrap:anywhere}
+#sub{color:var(--dim);font-size:14px;margin-top:2px;min-height:1.2em}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.times{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.main{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0;align-items:center}
+button,select{background:var(--panel);color:var(--fg);border:0;border-radius:12px;font:inherit;padding:12px 6px;min-height:48px;touch-action:manipulation}
+button:active{filter:brightness(1.4)}
+button.big{background:var(--acc);color:#fff;font-size:26px;min-height:64px;border-radius:50%;aspect-ratio:1}
+button.on{outline:2px solid var(--acc)}
+.vol{display:flex;gap:10px;align-items:center;margin:6px 0 14px}
+.vol button{flex:0 0 56px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+label{color:var(--dim);font-size:13px;display:block;margin:0 0 4px 4px}
+select{width:100%;padding:10px}
+details{margin-top:12px;background:var(--panel);border-radius:12px;padding:10px 12px}
+summary{cursor:pointer;color:var(--dim)}
+ol{margin:8px 0 0;padding-left:28px;max-height:50vh;overflow:auto}
+li{padding:8px 0;border-bottom:1px solid #2e313b;overflow-wrap:anywhere}
+li.cur{color:var(--acc);font-weight:600}
+#err{position:fixed;left:16px;right:16px;bottom:16px;background:#5a1d1d;color:#fff;padding:12px;border-radius:12px;display:none;text-align:center}
+</style>
+</head>
+<body>
+<header><div id="title">…</div><div id="sub"></div></header>
+<input type="range" id="pos" min="0" max="1000" value="0" aria-label="position">
+<div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+<div class="main">
+  <button data-a="prev_file" aria-label="prev">⏮</button>
+  <button data-a="seek_back_10">−10</button>
+  <button id="pp" class="big" data-a="play_pause" aria-label="play">▶</button>
+  <button data-a="seek_fwd_10">+10</button>
+  <button data-a="next_file" aria-label="next">⏭</button>
+</div>
+<div class="vol"><button id="mute" data-a="mute" aria-label="mute">🔊</button><input type="range" id="vol" min="0" max="100" aria-label="volume"></div>
+<div class="row">
+  <div><label id="l_speed"></label><select id="speed"></select></div>
+  <div><label id="l_sleep"></label><select id="sleep"></select></div>
+</div>
+<div class="row">
+  <button id="fs" data-a="fullscreen"></button>
+  <button id="ao" data-a="audio_only"></button>
+  <button id="cs" data-a="cycle_sub"></button>
+  <button id="ca" data-a="cycle_audio"></button>
+</div>
+<details id="det"><summary id="l_list"></summary><ol id="list"></ol></details>
+<div id="err"></div>
+<script>
+"use strict";
+const T = "{{TOKEN}}", L = {{STRINGS}};
+const $ = id => document.getElementById(id);
+const api = p => "/api/" + T + "/" + p;
+let st = null, dragging = false, volDrag = false, listVer = -1;
+const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+async function cmd(o) {
+  try { await fetch(api("cmd"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) }); }
+  catch (e) {}
+  setTimeout(poll, 150);
+}
+document.querySelectorAll("[data-a]").forEach(b => b.addEventListener("click", () => cmd({ a: b.dataset.a })));
+$("l_speed").textContent = L.speed; $("l_sleep").textContent = L.sleep; $("l_list").textContent = L.list;
+$("fs").textContent = L.fs; $("ao").textContent = L.ao; $("cs").textContent = L.sub; $("ca").textContent = L.aud;
+for (const s of [0.5, 0.75, 1, 1.25, 1.5, 2, 3]) { const o = document.createElement("option"); o.value = s; o.textContent = s.toFixed(2) + "x"; $("speed").append(o); }
+for (const [v, t] of [[0, L.off], [15, "15 " + L.min], [30, "30 " + L.min], [60, "60 " + L.min], [90, "90 " + L.min], [120, "120 " + L.min], [-1, L.eof]]) {
+  const o = document.createElement("option"); o.value = v; o.textContent = t; $("sleep").append(o); }
+$("speed").addEventListener("change", e => cmd({ speed: parseFloat(e.target.value) }));
+$("sleep").addEventListener("change", e => cmd({ sleep: parseInt(e.target.value, 10) }));
+const pos = $("pos");
+pos.addEventListener("input", () => { dragging = true; if (st) $("cur").textContent = fmt(pos.value / 1000 * st.dur); });
+pos.addEventListener("change", () => { dragging = false; if (st && st.dur > 0) cmd({ seek: pos.value / 1000 * st.dur }); });
+const vol = $("vol");
+vol.addEventListener("input", () => { volDrag = true; });
+vol.addEventListener("change", () => { volDrag = false; cmd({ vol: parseFloat(vol.value) }); });
+async function loadList() {
+  try {
+    const r = await fetch(api("list")); const names = await r.json(); const ol = $("list"); ol.textContent = "";
+    names.forEach((n, i) => { const li = document.createElement("li"); li.textContent = n; li.addEventListener("click", () => cmd({ play: i })); ol.append(li); });
+    markCur();
+  } catch (e) {}
+}
+function markCur() { const items = $("list").children; for (let i = 0; i < items.length; i++) items[i].className = (st && i === st.idx) ? "cur" : ""; }
+async function poll() {
+  try {
+    const r = await fetch(api("state"), { cache: "no-store" });
+    if (!r.ok) throw 0;
+    st = await r.json();
+    $("err").style.display = "none";
+  } catch (e) { $("err").textContent = L.lost; $("err").style.display = "block"; return; }
+  $("title").textContent = st.title || L.nothing;
+  $("sub").textContent = [st.artist, st.sleep].filter(Boolean).join("  ·  ");
+  if (!dragging) { pos.value = st.dur > 0 ? Math.round(st.pos / st.dur * 1000) : 0; $("cur").textContent = fmt(st.pos); }
+  $("dur").textContent = fmt(st.dur);
+  $("pp").textContent = st.paused ? "▶" : "⏸";
+  $("mute").textContent = st.mute ? "🔇" : "🔊";
+  if (!volDrag) vol.value = st.vol;
+  const sp = $("speed"); if (document.activeElement !== sp) sp.value = [0.5, 0.75, 1, 1.25, 1.5, 2, 3].includes(st.speed) ? st.speed : 1;
+  $("fs").className = st.fs ? "on" : ""; $("ao").className = st.ao ? "on" : "";
+  if (st.lv !== listVer) { listVer = st.lv; if ($("det").open) loadList(); }
+  markCur();
+}
+$("det").addEventListener("toggle", () => { if ($("det").open) loadList(); });
+poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+</script>
+</body>
+</html>

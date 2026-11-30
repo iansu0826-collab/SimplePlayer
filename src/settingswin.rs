@@ -11,6 +11,7 @@ pub enum SettingsTab {
     Video,
     Audio,
     Window,
+    Keys,
     Advanced,
 }
 
@@ -19,7 +20,7 @@ impl SettingsTab {
         Self::ALL.get(n).copied().unwrap_or_default()
     }
 
-    const ALL: [SettingsTab; 5] = [SettingsTab::Play, SettingsTab::Video, SettingsTab::Audio, SettingsTab::Window, SettingsTab::Advanced];
+    const ALL: [SettingsTab; 6] = [SettingsTab::Play, SettingsTab::Video, SettingsTab::Audio, SettingsTab::Window, SettingsTab::Keys, SettingsTab::Advanced];
 
     fn label(self) -> &'static str {
         match self {
@@ -27,6 +28,7 @@ impl SettingsTab {
             SettingsTab::Video => t!("畫面", "Video"),
             SettingsTab::Audio => t!("聲音", "Audio"),
             SettingsTab::Window => t!("視窗", "Window"),
+            SettingsTab::Keys => t!("按鍵", "Keys"),
             SettingsTab::Advanced => t!("進階", "Advanced"),
         }
     }
@@ -171,6 +173,7 @@ impl App {
                         SettingsTab::Video => self.settings_video(ui),
                         SettingsTab::Audio => self.settings_audio(ui),
                         SettingsTab::Window => self.settings_windowing(ui),
+                        SettingsTab::Keys => self.settings_keys(ui),
                         SettingsTab::Advanced => self.settings_advanced(ui),
                     }
                     ui.add_space(4.0);
@@ -204,6 +207,14 @@ impl App {
             self.settings.save();
         }
         note(ui, t!("從檔案總管點兩下影片、或「開啟檔案」時,如果已經有播放器開著。切換後立即生效。", "When you double-click a video in File Explorer or use 'Open file' while a player is already open. Takes effect immediately."));
+
+        section(ui, t!("音樂", "Music"));
+        let mut av = self.settings.audio_view;
+        if ui.checkbox(&mut av, t!("播放音樂時顯示封面、歌曲資訊與歌詞", "Show cover, song info and lyrics when playing music")).changed() {
+            self.settings.audio_view = av;
+            self.settings.save();
+        }
+        note(ui, t!("歌詞:和音樂檔同資料夾、同檔名的 .lrc 檔。", "Lyrics: a .lrc file with the same name in the same folder as the music file."));
 
         section(ui, t!("章節", "Chapters"));
         let mut co = self.settings.chapter_osd;

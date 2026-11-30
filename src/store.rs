@@ -203,6 +203,33 @@ pub struct Settings {
     pub mini_x: Option<f32>,
     #[serde(default)]
     pub mini_y: Option<f32>,
+    /// 自訂快捷鍵:動作 ID → 按鍵(只存和預設不同的;空清單 = 不使用快捷鍵)
+    #[serde(default)]
+    pub keymap: std::collections::BTreeMap<String, Vec<String>>,
+    /// 睡眠定時結束時:"pause" | "quit";結束前淡出音量
+    #[serde(default = "default_pause")]
+    pub sleep_action: String,
+    #[serde(default = "default_true")]
+    pub sleep_fade: bool,
+    /// 播放音樂檔時顯示封面 / 歌曲資訊 / 歌詞的畫面
+    #[serde(default = "default_true")]
+    pub audio_view: bool,
+    /// 手機遙控:開啟、連接埠、網址裡的存取碼
+    #[serde(default)]
+    pub remote_enabled: bool,
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    #[serde(default)]
+    pub remote_token: String,
+    /// 一起看:顯示名稱、開房間的連接埠、上次加入的位址、自動開啟主持人的網址
+    #[serde(default)]
+    pub wt_name: String,
+    #[serde(default = "default_wt_port")]
+    pub wt_port: u16,
+    #[serde(default)]
+    pub wt_last_host: String,
+    #[serde(default = "default_true")]
+    pub wt_auto_open: bool,
     /// 上次讀取 / 寫入時磁碟上的內容。存檔時只寫回和它不同的欄位(本視窗改過的),
     /// 其他欄位保留磁碟上的值,多個播放器同時開著時才不會互相覆蓋設定。None = 全部寫回
     #[serde(skip)]
@@ -285,6 +312,17 @@ impl Default for Settings {
             mini_w: default_mini_w(),
             mini_x: None,
             mini_y: None,
+            keymap: Default::default(),
+            sleep_action: default_pause(),
+            sleep_fade: true,
+            audio_view: true,
+            remote_enabled: false,
+            remote_port: default_remote_port(),
+            remote_token: String::new(),
+            wt_name: String::new(),
+            wt_port: default_wt_port(),
+            wt_last_host: String::new(),
+            wt_auto_open: true,
             base: None,
         }
     }
@@ -319,6 +357,23 @@ impl Settings {
         }
         s.avoid_av1 = s.av1_mode == "avoid";
         s.sub_style.sanitize();
+        crate::keymap::sanitize(&mut s.keymap);
+        if !["pause", "quit"].contains(&s.sleep_action.as_str()) {
+            s.sleep_action = default_pause();
+        }
+        if s.remote_port < 1024 {
+            s.remote_port = default_remote_port();
+        }
+        if s.wt_port < 1024 {
+            s.wt_port = default_wt_port();
+        }
+        if s.remote_token.len() > 64 || !s.remote_token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            s.remote_token.clear();
+        }
+        s.wt_name = crate::features::clip_text(s.wt_name.trim(), 40);
+        if s.wt_last_host.len() > 255 || s.wt_last_host.contains(char::is_control) {
+            s.wt_last_host.clear();
+        }
         s.translate_langs.retain(|l| ["en", "ja", "ko"].contains(&l.as_str()));
         s.translate_langs.dedup();
         if !["google", "local"].contains(&s.translate_engine.as_str()) {
@@ -628,6 +683,18 @@ impl ResumeDb {
         });
         self.items = merged;
     }
+}
+
+fn default_pause() -> String {
+    "pause".into()
+}
+
+fn default_remote_port() -> u16 {
+    crate::remote::DEFAULT_PORT
+}
+
+fn default_wt_port() -> u16 {
+    crate::together::DEFAULT_PORT
 }
 
 fn default_on_top() -> String {

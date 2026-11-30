@@ -1149,6 +1149,7 @@ mod tests {
             channels: 0,
             external_filename: ext.into(),
             selected: false,
+            albumart: false,
             yt: features::YtSub::None,
         };
         let empty = std::collections::HashSet::new();

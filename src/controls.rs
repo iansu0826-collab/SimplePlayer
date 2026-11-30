@@ -2,6 +2,7 @@
 
 use super::*;
 use eframe::egui::{Button, Slider};
+use crate::keymap::Act;
 use crate::ui::*;
 
 impl App {
@@ -45,14 +46,17 @@ impl App {
         let overflow = hide_vol || hide_ch || hide_speed || hide_ab || fold_menus;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, Icon::Prev, t!("上一個 (PageUp / P)", "Previous (PageUp / P)")).clicked() {
+            let tip = self.with_key(t!("上一個", "Previous"), Act::PrevFile);
+            if icon_button(ui, Icon::Prev, &tip).clicked() {
                 self.prev_file();
             }
-            let (icon, tip) = if self.st.paused { (Icon::Play, t!("播放 (空白鍵)", "Play (Space)")) } else { (Icon::Pause, t!("暫停 (空白鍵)", "Pause (Space)")) };
-            if icon_button(ui, icon, tip).clicked() {
+            let (icon, tip) = if self.st.paused { (Icon::Play, t!("播放", "Play")) } else { (Icon::Pause, t!("暫停", "Pause")) };
+            let tip = self.with_key(tip, Act::PlayPause);
+            if icon_button(ui, icon, &tip).clicked() {
                 self.toggle_pause();
             }
-            if icon_button(ui, Icon::Next, t!("下一個 (PageDown / N)", "Next (PageDown / N)")).clicked() {
+            let tip = self.with_key(t!("下一個", "Next"), Act::NextFile);
+            if icon_button(ui, Icon::Next, &tip).clicked() {
                 self.next_file();
             }
             ui.add_space(6.0);
@@ -70,12 +74,24 @@ impl App {
             if self.st.buffering && !short_time {
                 ui.label(RichText::new(t!("緩衝中…", "Buffering…")).color(ACCENT));
             }
+            // 睡眠定時剩下的時間(點一下取消)
+            if let Some(b) = self.sleep.badge() {
+                if ui.add(Button::new(RichText::new(b).small().color(ACCENT)).frame(false)).on_hover_text(t!("睡眠定時(點一下取消)", "Sleep timer (click to cancel)")).clicked() {
+                    self.sleep_set(None);
+                }
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
+            // 一起看進行中
+            if self.wt.active() && ui.add(Button::new(RichText::new(t!("一起看", "Together")).small().color(Color32::from_rgb(110, 200, 120))).frame(false)).on_hover_text(t!("開啟「一起看」視窗", "Open the Watch together window")).clicked() {
+                self.wt.open = true;
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let fs_icon = if self.fullscreen { Icon::ExitFullscreen } else { Icon::Fullscreen };
                 let ctx = ui.ctx().clone();
-                if icon_button(ui, fs_icon, t!("全螢幕 (F / F11 / 雙擊畫面)", "Fullscreen (F / F11 / double-click)")).clicked() {
+                let tip = self.with_key(t!("全螢幕(或雙擊畫面)", "Fullscreen (or double-click)"), Act::Fullscreen);
+                if icon_button(ui, fs_icon, &tip).clicked() {
                     self.toggle_fullscreen(&ctx);
                 }
                 if overflow {
@@ -121,7 +137,8 @@ impl App {
                     self.quality_menu(ui);
                     self.tracks_menu(ui);
                 }
-                if icon_button(ui, Icon::List, t!("播放清單 (L)", "Playlist (L)")).clicked() {
+                let tip = self.with_key(t!("播放清單", "Playlist"), Act::Playlist);
+                if icon_button(ui, Icon::List, &tip).clicked() {
                     self.toggle_playlist();
                 }
                 let tip = tf!("最上層顯示:{}(點一下切換:不置頂 → 播放時 → 永遠)", "Always on top: {} (click to cycle: off → while playing → always)", crate::settingswin::on_top_label(&self.settings.on_top));
@@ -165,7 +182,8 @@ impl App {
                     }
                 }
                 let vi = if self.st.mute || self.st.volume <= 0.0 { Icon::VolumeOff } else { Icon::VolumeOn };
-                if icon_button(ui, vi, t!("靜音 (M)", "Mute (M)")).clicked() {
+                let tip = self.with_key(t!("靜音", "Mute"), Act::Mute);
+                if icon_button(ui, vi, &tip).clicked() {
                     self.toggle_mute();
                 }
             });
@@ -199,20 +217,20 @@ impl App {
             // 視窗很矮時也能捲動到每一項
             let max_h = (ui.ctx().content_rect().height() - 120.0).max(120.0);
             egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                if ui.button(RichText::new(t!("偏好設定… (Ctrl+,)", "Preferences… (Ctrl+,)")).strong()).clicked() {
+                if ui.button(RichText::new(self.with_key(t!("偏好設定…", "Preferences…"), Act::Settings)).strong()).clicked() {
                     ui.close();
                     self.show_settings = true;
                 }
                 ui.separator();
-                if ui.button(t!("開啟檔案… (Ctrl+O)", "Open file… (Ctrl+O)")).clicked() {
+                if ui.button(self.with_key(t!("開啟檔案…", "Open file…"), Act::OpenFile)).clicked() {
                     ui.close();
                     self.open_dialog();
                 }
-                if ui.button(t!("開啟網址… (Ctrl+U)", "Open URL… (Ctrl+U)")).clicked() {
+                if ui.button(self.with_key(t!("開啟網址…", "Open URL…"), Act::OpenUrl)).clicked() {
                     ui.close();
                     self.show_url = true;
                 }
-                if ui.button(t!("開新播放器視窗 (Ctrl+N)", "New player window (Ctrl+N)")).on_hover_text(t!("另開一個獨立的播放器,可以同時播放不同的影片", "Open another independent player to play a different video at the same time")).clicked() {
+                if ui.button(self.with_key(t!("開新播放器視窗", "New player window"), Act::NewWindow)).on_hover_text(t!("另開一個獨立的播放器,可以同時播放不同的影片", "Open another independent player to play a different video at the same time")).clicked() {
                     ui.close();
                     self.spawn_new_window();
                 }
@@ -225,11 +243,11 @@ impl App {
                     self.open_sub_dialog();
                 }
                 ui.separator();
-                if ui.button(t!("截圖 (S)", "Screenshot (S)")).clicked() {
+                if ui.button(self.with_key(t!("截圖", "Screenshot"), Act::Screenshot)).clicked() {
                     ui.close();
                     self.screenshot();
                 }
-                if ui.button(t!("複製畫面到剪貼簿 (Ctrl+C)", "Copy frame to clipboard (Ctrl+C)")).clicked() {
+                if ui.button(self.with_key(t!("複製畫面到剪貼簿", "Copy frame to clipboard"), Act::CopyFrame)).clicked() {
                     ui.close();
                     let ctx = ui.ctx().clone();
                     self.copy_frame(&ctx);
@@ -238,29 +256,45 @@ impl App {
                     ui.close();
                     self.open_export();
                 }
-                if ui.button(t!("最近播放… (Ctrl+H)", "Recently played… (Ctrl+H)")).on_hover_text(t!("播放記錄:點兩下從上次的位置繼續", "Playback history: double-click to continue where you left off")).clicked() {
+                if ui.button(self.with_key(t!("最近播放…", "Recently played…"), Act::History)).on_hover_text(t!("播放記錄:點兩下從上次的位置繼續", "Playback history: double-click to continue where you left off")).clicked() {
                     ui.close();
                     self.toggle_history();
                 }
-                if ui.button(t!("書籤… (Shift+B)", "Bookmarks… (Shift+B)")).on_hover_text(t!("在影片裡標記時間點並寫備註;按 B 在目前時間加書籤", "Mark points in the video and add notes; press B to bookmark the current time")).clicked() {
+                if ui.button(self.with_key(t!("書籤…", "Bookmarks…"), Act::BookmarkList)).on_hover_text(t!("在影片裡標記時間點並寫備註;按 B 在目前時間加書籤", "Mark points in the video and add notes; press B to bookmark the current time")).clicked() {
                     ui.close();
                     self.show_bookmarks = true;
                 }
-                if ui.button(t!("A-B 循環 (A)", "A-B loop (A)")).clicked() {
+                if ui.button(self.with_key(t!("A-B 循環", "A-B loop"), Act::AbLoop)).clicked() {
                     ui.close();
                     self.ab_cycle();
                 }
-                if ui.button(t!("播放資訊 (Tab)", "Playback info (Tab)")).clicked() {
+                if ui.button(self.with_key(t!("播放資訊", "Playback info"), Act::Info)).clicked() {
                     ui.close();
                     self.toggle_info();
                 }
-                if ui.button(t!("迷你模式 (Ctrl+M)", "Mini mode (Ctrl+M)")).on_hover_text(t!("無邊框的小視窗,永遠在最上層;拖曳畫面移動、拖邊緣調整大小", "Small borderless window that stays on top; drag the video to move it, drag the edges to resize")).clicked() {
+                if ui.button(self.with_key(t!("迷你模式", "Mini mode"), Act::Mini)).on_hover_text(t!("無邊框的小視窗,永遠在最上層;拖曳畫面移動、拖邊緣調整大小", "Small borderless window that stays on top; drag the video to move it, drag the edges to resize")).clicked() {
                     ui.close();
                     let ctx = ui.ctx().clone();
                     self.toggle_mini(&ctx);
                 }
                 ui.separator();
-                if ui.button(t!("快捷鍵說明 (F1)", "Keyboard shortcuts (F1)")).clicked() {
+                self.sleep_menu(ui);
+                let mut ao = self.audio.forced;
+                if ui.checkbox(&mut ao, self.with_key(t!("只播放聲音", "Audio only"), Act::AudioOnly)).on_hover_text(t!("關閉畫面、只播放聲音(省電;網址仍會下載影像)", "Turn the picture off and only play sound (saves power; URLs still download the video)")).changed() {
+                    self.toggle_audio_only();
+                }
+                let remote = if self.remote_ui.running() { t!("手機遙控…(已開啟)", "Phone remote… (on)") } else { t!("手機遙控…", "Phone remote…") };
+                if ui.button(remote).on_hover_text(t!("用手機的瀏覽器控制播放(同一個 Wi-Fi)", "Control playback from your phone's browser (same Wi-Fi)")).clicked() {
+                    ui.close();
+                    self.remote_ui.open = true;
+                }
+                let wt = if self.wt.active() { t!("一起看…(進行中)", "Watch together… (active)") } else { t!("一起看…", "Watch together…") };
+                if ui.button(wt).on_hover_text(t!("和其他電腦同步播放同一部影片", "Play the same video in sync with other computers")).clicked() {
+                    ui.close();
+                    self.wt.open = true;
+                }
+                ui.separator();
+                if ui.button(self.with_key(t!("快捷鍵說明", "Keyboard shortcuts"), Act::Help)).clicked() {
                     self.show_help = true;
                     ui.close();
                 }

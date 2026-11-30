@@ -2282,6 +2282,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2676,7 +2682,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simpleplayer"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arboard",
  "chardetng",
@@ -2684,6 +2690,7 @@ dependencies = [
  "encoding_rs",
  "ferrous-opencc",
  "libloading 0.9.1",
+ "qrcodegen",
  "raw-window-handle",
  "rfd",
  "serde",
