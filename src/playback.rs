@@ -88,12 +88,12 @@ impl App {
         // 網路串流不做縮圖預覽(每次預覽都要重新連線解析,太慢)
         if is_url_path(&path) {
             self.thumbs.set_source(None);
-            self.osd("正在載入網址…");
+            self.osd(t!("正在載入網址…", "Loading URL…"));
         } else {
             self.thumbs.set_source(Some(thumb::Source::file(&path)));
         }
         if let Some(sec) = resumed {
-            self.osd(format!("從 {} 繼續播放", fmt_time(sec)));
+            self.osd(tf!("從 {} 繼續播放", "Resuming from {}", fmt_time(sec)));
         }
     }
 
@@ -192,7 +192,7 @@ impl App {
         if self.idx + 1 < self.playlist.len() {
             self.play_index(self.idx + 1);
         } else {
-            self.osd("已經是最後一個");
+            self.osd(t!("已經是最後一個", "This is the last one"));
         }
     }
 
@@ -209,16 +209,16 @@ impl App {
         #[cfg(windows)]
         {
             if let Some(files) = rfd::FileDialog::new()
-                .add_filter("影片與播放清單", &[VIDEO_EXTS, &["m3u", "m3u8"]].concat())
-                .add_filter("播放清單", &["m3u", "m3u8"])
-                .add_filter("所有檔案", &["*"])
+                .add_filter(t!("影片與播放清單", "Videos and playlists"), &[VIDEO_EXTS, &["m3u", "m3u8"]].concat())
+                .add_filter(t!("播放清單", "Playlist"), &["m3u", "m3u8"])
+                .add_filter(t!("所有檔案", "All files"), &["*"])
                 .pick_files()
             {
                 self.open_paths(files, false);
             }
         }
         #[cfg(not(windows))]
-        self.osd("此平台沒有檔案對話框,請把檔案拖進視窗");
+        self.osd(t!("此平台沒有檔案對話框,請把檔案拖進視窗", "No file dialog on this platform; drag files onto the window"));
     }
 
     // -----------------------------------------------------------------------
@@ -237,7 +237,7 @@ impl App {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("章節 {}", i + 1));
+                .unwrap_or_else(|| tf!("章節 {}", "Chapter {}", i + 1));
             if crate::dbg_on() {
                 eprintln!("chapter-list[{i}/{n}] time={t} title={title:?}");
             }
@@ -289,12 +289,12 @@ impl App {
     pub(crate) fn apply_hwdec(&mut self) {
         let v = hwdec_value(&self.settings.hwdec);
         self.mpv.set_str("hwdec", v);
-        self.osd(format!("解碼方式: {}", match self.settings.hwdec.as_str() {
+        self.osd(tf!("解碼方式: {}", "Decoding: {}", match self.settings.hwdec.as_str() {
             "nvdec" => "NVIDIA NVDEC",
             "intel" => "Intel Quick Sync",
             "d3d11va" => "D3D11VA",
-            "no" => "軟體解碼",
-            _ => "自動",
+            "no" => t!("軟體解碼", "Software decoding"),
+            _ => t!("自動", "Auto"),
         }));
     }
 
@@ -357,9 +357,9 @@ impl App {
                 return;
             }
             let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            let mut msg = format!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。");
+            let mut msg = tf!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。", "{name}\n\nThe stream was interrupted and reconnecting twice failed.");
             if !self.last_errors.is_empty() {
-                msg += "\n\n詳細訊息:\n";
+                msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
                 msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
             }
             self.error = Some(msg);
@@ -386,9 +386,9 @@ impl App {
             return true;
         }
         let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let mut msg = format!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。");
+        let mut msg = tf!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。", "{name}\n\nThe stream was interrupted and reconnecting twice failed.");
         if !self.last_errors.is_empty() {
-            msg += "\n\n詳細訊息:\n";
+            msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
             msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
         }
         self.error = Some(msg);
@@ -417,7 +417,7 @@ impl App {
         self.audio_dead = None;
         dbg_t(&format!("audio stream not playing at {:.1} s (aid={}): reconnecting", self.st.pos, self.aid));
         if !self.retry_stream() {
-            self.osd("無法載入這部影片的聲音(串流被拒絕)。可按「下一部」或稍後再試");
+            self.osd(t!("無法載入這部影片的聲音(串流被拒絕)。可按「下一部」或稍後再試", "Couldn't load this video's audio (the stream was refused). Press 'Next' or try again later"));
         }
     }
 
@@ -443,7 +443,7 @@ impl App {
         }
         dbg_t(&format!("stream interrupted at {:.1}/{:.1} s, retry {} from {pos:.1} s", self.st.pos, self.st.dur, count + 1));
         self.stream_retry = Some((path.clone(), count + 1, Instant::now(), pos));
-        self.osd(format!("串流中斷,正在重新連線…({}/2)", count + 1));
+        self.osd(tf!("串流中斷,正在重新連線…({}/2)", "Stream interrupted, reconnecting… ({}/2)", count + 1));
         if pos > 1.0 {
             self.load_start = format!("{pos:.3}");
         }
@@ -487,9 +487,9 @@ impl App {
             self.start_prefetch_next();
             if avoiding {
                 self.osd(if other_gpu {
-                    "AV1 只能交給另一張顯示卡解碼(較耗電):之後的串流改用 VP9 / H.264(可在「畫面」選單調整)"
+                    t!("AV1 只能交給另一張顯示卡解碼(較耗電):之後的串流改用 VP9 / H.264(可在「畫面」選單調整)", "AV1 can only be decoded by the other graphics card (uses more power): later streams use VP9 / H.264 (adjustable in the 'Video' menu)")
                 } else {
-                    "這張顯示卡無法硬體解碼 AV1:之後的串流改用 VP9 / H.264(可在「畫面」選單調整)"
+                    t!("這張顯示卡無法硬體解碼 AV1:之後的串流改用 VP9 / H.264(可在「畫面」選單調整)", "This graphics card can't hardware-decode AV1: later streams use VP9 / H.264 (adjustable in the 'Video' menu)")
                 });
             }
         }

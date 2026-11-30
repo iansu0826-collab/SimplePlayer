@@ -8,14 +8,14 @@ impl App {
     pub(crate) fn open_url(&mut self, url: &str) {
         let url = url.trim();
         if !is_url(url) {
-            self.osd("不是有效的網址(需以 http:// 或 https:// 開頭)");
+            self.osd(t!("不是有效的網址(需以 http:// 或 https:// 開頭)", "Not a valid URL (must start with http:// or https://)"));
             return;
         }
         if self.try_import_playlist(url) {
             return;
         }
         self.prepare_target_tab();
-        self.auto_name_play_tab("網址");
+        self.auto_name_play_tab(t!("網址", "URLs"));
         self.cancel_yt_import();
         self.open_playlist(vec![PathBuf::from(url)], 0);
     }
@@ -42,12 +42,12 @@ impl App {
     pub(crate) fn try_import_playlist(&mut self, url: &str) -> bool {
         let Some(list) = crate::ytlist::parse_url(url) else { return false };
         let Some(ytdlp) = self.ytdlp.clone() else {
-            self.error = Some("匯入 YouTube 播放清單需要 yt-dlp。請重新執行 build.bat 下載。".into());
+            self.error = Some(t!("匯入 YouTube 播放清單需要 yt-dlp。請重新執行 build.bat 下載。", "Importing a YouTube playlist needs yt-dlp. Run build.bat again to download it.").into());
             return true;
         };
         // 匯入到播放中的分頁;它是保存的分頁時改開新分頁
         self.prepare_target_tab();
-        self.auto_name_play_tab("YouTube 播放清單");
+        self.auto_name_play_tab(t!("YouTube 播放清單", "YouTube playlist"));
         // 取消上一次還沒完成的匯入,以及資料夾掃描
         if let Some(c) = self.yt_cancel.take() {
             c.store(true, Ordering::Release);
@@ -66,9 +66,9 @@ impl App {
         dbg_t(&format!("yt playlist import: list={} video={:?}", list.list, list.video));
         if let Some(v) = &list.video {
             self.open_playlist(vec![PathBuf::from(crate::ytlist::watch_url(v))], 0);
-            self.osd("正在讀取播放清單…");
+            self.osd(t!("正在讀取播放清單…", "Reading the playlist…"));
         } else {
-            self.osd("正在讀取 YouTube 播放清單…");
+            self.osd(t!("正在讀取 YouTube 播放清單…", "Reading the YouTube playlist…"));
         }
         crate::ytlist::spawn_fetch(
             self.yt_gen,
@@ -102,11 +102,11 @@ impl App {
                 r.error
             ));
             if let Some(e) = r.error {
-                let msg = format!("無法讀取 YouTube 播放清單:\n{e}");
+                let msg = tf!("無法讀取 YouTube 播放清單:\n{e}", "Can't read the YouTube playlist:\n{e}");
                 if !self.yt_titles.is_empty() {
-                    self.osd("無法讀取完整的播放清單,只播放已載入的部分"); // 第一頁已經在播
+                    self.osd(t!("無法讀取完整的播放清單,只播放已載入的部分", "Couldn't read the whole playlist; playing the part that loaded")); // 第一頁已經在播
                 } else if r.list.video.is_some() {
-                    self.osd("無法讀取播放清單,只播放這部影片"); // 影片已經在播
+                    self.osd(t!("無法讀取播放清單,只播放這部影片", "Couldn't read the playlist; playing only this video")); // 影片已經在播
                 } else {
                     self.error = Some(msg);
                 }
@@ -114,7 +114,7 @@ impl App {
             }
             if r.entries.is_empty() {
                 if r.list.video.is_none() {
-                    self.error = Some("這份播放清單裡沒有可以播放的影片(可能是私人或已刪除的影片)".into());
+                    self.error = Some(t!("這份播放清單裡沒有可以播放的影片(可能是私人或已刪除的影片)", "This playlist has no playable videos (they may be private or deleted)").into());
                 }
                 continue;
             }
@@ -158,12 +158,12 @@ impl App {
             if !r.title.is_empty() {
                 self.auto_name_play_tab(&r.title);
             }
-            let name = if r.title.is_empty() { "播放清單".to_string() } else { format!("「{}」", r.title) };
-            let skipped = if r.skipped > 0 { format!(",略過 {} 部無法播放的影片", r.skipped) } else { String::new() };
+            let name = if r.title.is_empty() { t!("播放清單", "Playlist").to_string() } else { tf!("「{}」", "'{}'", r.title) };
+            let skipped = if r.skipped > 0 { tf!(",略過 {} 部無法播放的影片", ", skipped {} unplayable videos", r.skipped) } else { String::new() };
             if r.partial {
-                self.osd(format!("已載入{name}的前 {n} 部,正在讀取其餘…"));
+                self.osd(tf!("已載入{name}的前 {n} 部,正在讀取其餘…", "Loaded the first {n} of {name}, reading the rest…"));
             } else {
-                self.osd(format!("已匯入{name}:{n} 部{skipped}"));
+                self.osd(tf!("已匯入{name}:{n} 部{skipped}", "Imported {name}: {n} videos{skipped}"));
             }
         }
     }
@@ -373,7 +373,7 @@ impl App {
             return false;
         }
         self.yt_fail_streak += 1;
-        self.osd(format!("無法播放,已跳過:{}", clip_text(&title, 60)));
+        self.osd(tf!("無法播放,已跳過:{}", "Can't play, skipped: {}", clip_text(&title, 60)));
         self.play_index(self.idx + 1);
         true
     }
@@ -410,14 +410,14 @@ impl App {
         let mut go = false;
         let mut cancel = false;
         let first = !self.url_focused;
-        egui::Window::new("開啟網址")
+        egui::Window::new(t!("開啟網址", "Open URL"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("貼上影片網址:YouTube 等 yt-dlp 支援的網站,或直接的影片連結。");
-                ui.label(RichText::new("YouTube 播放清單網址(含 list=)會匯入整份清單。").small().weak());
+                ui.label(t!("貼上影片網址:YouTube 等 yt-dlp 支援的網站,或直接的影片連結。", "Paste a video URL: YouTube and other sites yt-dlp supports, or a direct video link."));
+                ui.label(RichText::new(t!("YouTube 播放清單網址(含 list=)會匯入整份清單。", "A YouTube playlist URL (with list=) imports the whole playlist.")).small().weak());
                 let r = ui.add(TextEdit::singleline(&mut self.url_input).desired_width(440.0).hint_text("https://"));
                 if first {
                     r.request_focus();
@@ -428,16 +428,16 @@ impl App {
                 }
                 if self.ytdlp.is_none() {
                     ui.label(
-                        RichText::new("找不到 yt-dlp:只能播放直接的影片連結。要看 YouTube,請重新執行 build.bat 下載 yt-dlp。")
+                        RichText::new(t!("找不到 yt-dlp:只能播放直接的影片連結。要看 YouTube,請重新執行 build.bat 下載 yt-dlp。", "yt-dlp not found: only direct video links can be played. To watch YouTube, run build.bat again to download yt-dlp."))
                             .small()
                             .color(ACCENT),
                     );
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("開啟").clicked() {
+                    if ui.button(t!("開啟", "Open")).clicked() {
                         go = true;
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(t!("取消", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -448,7 +448,7 @@ impl App {
                 open = false;
                 self.open_url(&u);
             } else {
-                self.osd("不是有效的網址");
+                self.osd(t!("不是有效的網址", "Not a valid URL"));
             }
         }
         if cancel || !open {
@@ -459,10 +459,10 @@ impl App {
 
     pub(crate) fn update_ytdlp(&mut self, ctx: &egui::Context) {
         let Some(exe) = self.ytdlp.clone() else {
-            self.osd("找不到 yt-dlp");
+            self.osd(t!("找不到 yt-dlp", "yt-dlp not found"));
             return;
         };
-        self.osd("正在更新 yt-dlp…");
+        self.osd(t!("正在更新 yt-dlp…", "Updating yt-dlp…"));
         let (tx, ctx) = (self.clip_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(exe);
@@ -479,10 +479,10 @@ impl App {
                     if o.status.success() {
                         format!("yt-dlp: {last}")
                     } else {
-                        format!("yt-dlp 更新失敗: {last}")
+                        tf!("yt-dlp 更新失敗: {last}", "yt-dlp update failed: {last}")
                     }
                 }
-                Err(e) => format!("無法執行 yt-dlp: {e}"),
+                Err(e) => tf!("無法執行 yt-dlp: {e}", "Can't run yt-dlp: {e}"),
             };
             let _ = tx.send(ClipMsg(msg));
             ctx.request_repaint();

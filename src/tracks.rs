@@ -95,7 +95,7 @@ impl App {
             self.update_bilingual();
         }
         let label = match id {
-            None => "關閉".to_string(),
+            None => t!("關閉", "Off").to_string(),
             Some(i) => self
                 .tracks
                 .iter()
@@ -103,13 +103,13 @@ impl App {
                 .map(|t| t.label())
                 .unwrap_or_else(|| format!("#{i}")),
         };
-        self.osd(format!("{}: {}", if kind == "audio" { "音軌" } else { "字幕" }, label));
+        self.osd(format!("{}: {}", if kind == "audio" { t!("音軌", "Audio") } else { t!("字幕", "Subtitles") }, label));
     }
 
     pub(crate) fn cycle_track(&mut self, kind: &str) {
         let list = self.tracks_of(kind);
         if list.is_empty() {
-            self.osd(if kind == "audio" { "沒有音軌" } else { "沒有字幕" });
+            self.osd(if kind == "audio" { t!("沒有音軌", "No audio tracks") } else { t!("沒有字幕", "No subtitles") });
             return;
         }
         let cur = if kind == "audio" { &self.aid } else { &self.sid };
@@ -127,33 +127,33 @@ impl App {
         self.sub_visible = !self.sub_visible;
         self.mpv.set_flag("sub-visibility", self.sub_visible);
         self.mpv.set_flag("secondary-sub-visibility", self.sub_visible);
-        self.osd(if self.sub_visible { "顯示字幕" } else { "隱藏字幕" });
+        self.osd(if self.sub_visible { t!("顯示字幕", "Subtitles shown") } else { t!("隱藏字幕", "Subtitles hidden") });
     }
 
     pub(crate) fn add_subtitle(&mut self, p: &Path) {
         if !self.st.loaded {
-            self.osd("請先開啟影片再載入字幕");
+            self.osd(t!("請先開啟影片再載入字幕", "Open a video before loading subtitles"));
             return;
         }
         let ps = p.to_string_lossy().into_owned();
         if self.mpv.command(&["sub-add", &ps, "select"]).is_ok() {
             self.sub_user_off = false;
             self.sub_autoselected_for = self.cur_path.clone();
-            self.osd(format!("已載入字幕: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            self.osd(tf!("已載入字幕: {}", "Subtitles loaded: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         } else {
-            self.osd("無法載入字幕檔");
+            self.osd(t!("無法載入字幕檔", "Can't load the subtitle file"));
         }
     }
 
     pub(crate) fn open_sub_dialog(&mut self) {
         #[cfg(windows)]
         {
-            if let Some(f) = rfd::FileDialog::new().add_filter("字幕", SUB_EXTS).pick_file() {
+            if let Some(f) = rfd::FileDialog::new().add_filter(t!("字幕", "Subtitles"), SUB_EXTS).pick_file() {
                 self.add_subtitle(&f);
             }
         }
         #[cfg(not(windows))]
-        self.osd("此平台沒有檔案對話框,請把字幕檔拖進視窗");
+        self.osd(t!("此平台沒有檔案對話框,請把字幕檔拖進視窗", "No file dialog on this platform; drag the subtitle file onto the window"));
     }
 
     pub(crate) fn adjust_delay(&mut self, prop: &str, d: f64) {
@@ -164,23 +164,23 @@ impl App {
             // 雙語字幕的第二條軌一起移動
             self.mpv.set_f64("secondary-sub-delay", v);
             self.sub_delay = v;
-            self.osd(format!("字幕延遲 {v:+.1} 秒"));
+            self.osd(tf!("字幕延遲 {v:+.1} 秒", "Subtitle delay {v:+.1} s"));
         } else {
             self.audio_delay = v;
-            self.osd(format!("音訊延遲 {v:+.1} 秒"));
+            self.osd(tf!("音訊延遲 {v:+.1} 秒", "Audio delay {v:+.1} s"));
         }
     }
 
     pub(crate) fn tracks_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("音軌 / 字幕", |ui| {
+        ui.menu_button(t!("音軌 / 字幕", "Audio / Subtitles"), |ui| {
             ui.set_min_width(260.0);
             let audio = self.tracks_of("audio");
             let subs = self.tracks_of("sub");
             let mut pick: Option<(&str, Option<i64>)> = None;
 
-            ui.label(RichText::new("音軌 (K 切換)").strong());
+            ui.label(RichText::new(t!("音軌 (K 切換)", "Audio (K to cycle)")).strong());
             if audio.is_empty() {
-                ui.label(RichText::new("(沒有音軌)").weak());
+                ui.label(RichText::new(t!("(沒有音軌)", "(no audio tracks)")).weak());
             }
             for t in &audio {
                 if ui.selectable_label(self.aid == t.id.to_string(), t.label()).clicked() {
@@ -188,7 +188,7 @@ impl App {
                 }
             }
             ui.horizontal(|ui| {
-                ui.label(format!("音訊延遲 {:+.1}s", self.audio_delay));
+                ui.label(tf!("音訊延遲 {:+.1}s", "Audio delay {:+.1}s", self.audio_delay));
                 if ui.small_button("-0.1").clicked() {
                     pick = Some(("adelay-", None));
                 }
@@ -196,14 +196,14 @@ impl App {
                     pick = Some(("adelay+", None));
                 }
             });
-            ui.menu_button("輸出裝置", |ui| {
+            ui.menu_button(t!("輸出裝置", "Output device"), |ui| {
                 ui.set_min_width(240.0);
                 self.audio_device_list_ui(ui);
             });
             ui.separator();
 
-            ui.label(RichText::new("字幕 (J 切換、V 顯示/隱藏)").strong());
-            if ui.selectable_label(self.sid == "no", "關閉").clicked() {
+            ui.label(RichText::new(t!("字幕 (J 切換、V 顯示/隱藏)", "Subtitles (J to cycle, V to show/hide)")).strong());
+            if ui.selectable_label(self.sid == "no", t!("關閉", "Off")).clicked() {
                 pick = Some(("sub", None));
             }
             for t in &subs {
@@ -212,7 +212,7 @@ impl App {
                 }
             }
             ui.horizontal(|ui| {
-                ui.label(format!("字幕延遲 {:+.1}s", self.sub_delay));
+                ui.label(tf!("字幕延遲 {:+.1}s", "Subtitle delay {:+.1}s", self.sub_delay));
                 if ui.small_button("-0.1").clicked() {
                     pick = Some(("sdelay-", None));
                 }
@@ -220,36 +220,36 @@ impl App {
                     pick = Some(("sdelay+", None));
                 }
             });
-            if ui.button("載入字幕檔…").clicked() {
+            if ui.button(t!("載入字幕檔…", "Load subtitle file…")).clicked() {
                 pick = Some(("load", None));
                 ui.close();
             }
-            if ui.button("字幕時間調整…").on_hover_text("對齊字幕與聲音:上一句 / 下一句在現在出現、兩點校正(越後面越不準時)").clicked() {
+            if ui.button(t!("字幕時間調整…", "Subtitle timing…")).on_hover_text(t!("對齊字幕與聲音:上一句 / 下一句在現在出現、兩點校正(越後面越不準時)", "Align subtitles with the audio: previous / next line appears now, two-point correction (when it drifts further later on)")).clicked() {
                 pick = Some(("sync", None));
                 ui.close();
             }
-            if ui.button("線上搜尋字幕…").on_hover_text("在 OpenSubtitles.com 搜尋並下載字幕(需要免費的 API 金鑰)").clicked() {
+            if ui.button(t!("線上搜尋字幕…", "Search subtitles online…")).on_hover_text(t!("在 OpenSubtitles.com 搜尋並下載字幕(需要免費的 API 金鑰)", "Search and download subtitles from OpenSubtitles.com (free API key required)")).clicked() {
                 pick = Some(("search", None));
                 ui.close();
             }
             ui.separator();
             if ui
-                .button("翻譯目前字幕為繁體中文")
-                .on_hover_text("外部字幕檔(SRT / ASS / VTT)以 Google Cloud Translation 翻譯;需要先設定 API 金鑰")
+                .button(t!("翻譯目前字幕為繁體中文", "Translate current subtitles to Traditional Chinese"))
+                .on_hover_text(t!("外部字幕檔(SRT / ASS / VTT)以 Google Cloud Translation 翻譯;需要先設定 API 金鑰", "External subtitle files (SRT / ASS / VTT) are translated with Google Cloud Translation; an API key must be set first"))
                 .clicked()
             {
                 pick = Some(("translate", None));
                 ui.close();
             }
             let mut bil = self.settings.sub_style.bilingual;
-            if ui.checkbox(&mut bil, "雙語字幕(上排繁中、下排原文)").changed() {
+            if ui.checkbox(&mut bil, t!("雙語字幕(上排繁中、下排原文)", "Bilingual subtitles (Chinese on top, original below)")).changed() {
                 pick = Some(("bilingual", None));
             }
-            if ui.button("字幕樣式…").clicked() {
+            if ui.button(t!("字幕樣式…", "Subtitle style…")).clicked() {
                 pick = Some(("style", None));
                 ui.close();
             }
-            if ui.button("字幕翻譯設定…").clicked() {
+            if ui.button(t!("字幕翻譯設定…", "Subtitle translation settings…")).clicked() {
                 pick = Some(("trans_settings", None));
                 ui.close();
             }
@@ -267,7 +267,7 @@ impl App {
                     self.settings.sub_style.bilingual = !self.settings.sub_style.bilingual;
                     self.settings.save();
                     self.update_bilingual();
-                    self.osd(if self.settings.sub_style.bilingual { "雙語字幕:開" } else { "雙語字幕:關" });
+                    self.osd(if self.settings.sub_style.bilingual { t!("雙語字幕:開", "Bilingual subtitles: on") } else { t!("雙語字幕:關", "Bilingual subtitles: off") });
                 }
                 Some(("style", _)) => self.show_sub_style = true,
                 Some(("trans_settings", _)) => self.show_trans_settings = true,

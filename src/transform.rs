@@ -45,7 +45,7 @@ fn line_black(px: impl Iterator<Item = [u8; 3]>, n: usize) -> bool {
 /// 偵測黑邊。回傳要保留的範圍(座標為偶數);沒有黑邊、或畫面太暗無法判斷時回傳 Err(原因)。
 pub fn detect_bars(w: usize, h: usize, rgba: &[u8]) -> Result<Crop, &'static str> {
     if w < 16 || h < 16 || rgba.len() < w * h * 4 {
-        return Err("畫面尺寸異常");
+        return Err(t!("畫面尺寸異常", "Unexpected frame size"));
     }
     let px = |x: usize, y: usize| {
         let i = (y * w + x) * 4;
@@ -58,7 +58,7 @@ pub fn detect_bars(w: usize, h: usize, rgba: &[u8]) -> Result<Crop, &'static str
         top += 1;
     }
     if top == h {
-        return Err("畫面太暗,請在較亮的畫面再試一次");
+        return Err(t!("畫面太暗,請在較亮的畫面再試一次", "The picture is too dark; try again on a brighter frame"));
     }
     let mut bottom = h;
     while bottom > top && row_black(bottom - 1) {
@@ -74,12 +74,12 @@ pub fn detect_bars(w: usize, h: usize, rgba: &[u8]) -> Result<Crop, &'static str
     }
     // 只剩很小一塊:多半是暗場景,不是黑邊
     if (bottom - top) * 10 < h * 3 || (right - left) * 10 < w * 3 {
-        return Err("畫面太暗,請在較亮的畫面再試一次");
+        return Err(t!("畫面太暗,請在較亮的畫面再試一次", "The picture is too dark; try again on a brighter frame"));
     }
     // 黑邊不到 1% 不必裁
     let (bh, bw) = (h - (bottom - top), w - (right - left));
     if bh * 100 < h && bw * 100 < w {
-        return Err("沒有偵測到黑邊");
+        return Err(t!("沒有偵測到黑邊", "No black bars detected"));
     }
     // 對齊到偶數(色度取樣),往內縮,寧可多裁一點點也不留黑線
     let x = (left + 1) & !1;
@@ -126,7 +126,7 @@ impl App {
     pub(crate) fn rotate_by(&mut self, deg: i64) {
         self.rotate = (self.rotate + deg).rem_euclid(360);
         self.apply_transform();
-        self.osd(if self.rotate == 0 { "旋轉:原始方向".to_string() } else { format!("旋轉:順時針 {}°", self.rotate) });
+        self.osd(if self.rotate == 0 { t!("旋轉:原始方向", "Rotation: original").to_string() } else { tf!("旋轉:順時針 {}°", "Rotation: {}° clockwise", self.rotate) });
     }
 
     pub(crate) fn set_aspect(&mut self, v: &str) {
@@ -139,8 +139,8 @@ impl App {
             self.settings.save();
         }
         self.apply_transform();
-        let name = ASPECTS.iter().find(|(_, a)| *a == v).map(|(n, _)| *n).unwrap_or(v);
-        self.osd(format!("畫面比例:{name}"));
+        let name = ASPECTS.iter().find(|(_, a)| *a == v).map(|(n, _)| crate::i18n::tr(n)).unwrap_or(v);
+        self.osd(tf!("畫面比例:{name}", "Aspect ratio: {name}"));
     }
 
     /// X:裁切黑邊 開 / 關
@@ -148,7 +148,7 @@ impl App {
         if self.crop.is_some() {
             self.crop = None;
             self.apply_transform();
-            self.osd("裁切黑邊:關閉");
+            self.osd(t!("裁切黑邊:關閉", "Crop black bars: off"));
             return;
         }
         if !self.st.loaded || self.st.dw <= 0 {
@@ -178,7 +178,7 @@ impl App {
         });
         if spawned.is_ok() {
             self.crop_job = Some(rx);
-            self.osd("正在偵測黑邊…");
+            self.osd(t!("正在偵測黑邊…", "Detecting black bars…"));
         }
     }
 
@@ -190,23 +190,23 @@ impl App {
             Ok(c) => {
                 self.crop = Some(c);
                 self.apply_transform();
-                self.osd(format!("裁切黑邊:{}×{}(X 取消)", c.w, c.h));
+                self.osd(tf!("裁切黑邊:{}×{}(X 取消)", "Crop black bars: {}×{} (X to cancel)", c.w, c.h));
             }
-            Err(e) => self.osd(format!("裁切黑邊:{e}")),
+            Err(e) => self.osd(tf!("裁切黑邊:{e}", "Crop black bars: {e}")),
         }
     }
 
     /// 「畫面」選單裡的旋轉 / 比例 / 裁切
     pub(crate) fn transform_menu(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("旋轉").strong());
+        ui.label(RichText::new(t!("旋轉", "Rotate")).strong());
         ui.horizontal(|ui| {
-            if ui.button("↺ 90°").on_hover_text("逆時針 (Shift+R)").clicked() {
+            if ui.button("↺ 90°").on_hover_text(t!("逆時針 (Shift+R)", "Counter-clockwise (Shift+R)")).clicked() {
                 self.rotate_by(-90);
             }
-            if ui.button("↻ 90°").on_hover_text("順時針 (R)").clicked() {
+            if ui.button("↻ 90°").on_hover_text(t!("順時針 (R)", "Clockwise (R)")).clicked() {
                 self.rotate_by(90);
             }
-            if ui.add_enabled(self.rotate != 0, egui::Button::new("重設")).clicked() {
+            if ui.add_enabled(self.rotate != 0, egui::Button::new(t!("重設", "Reset"))).clicked() {
                 self.rotate = 0;
                 self.apply_transform();
             }
@@ -215,27 +215,27 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("畫面比例").strong());
+        ui.label(RichText::new(t!("畫面比例", "Aspect ratio")).strong());
         let mut a = self.aspect.clone();
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(240.0);
             for (name, v) in ASPECTS {
-                ui.selectable_value(&mut a, v.to_string(), *name);
+                ui.selectable_value(&mut a, v.to_string(), crate::i18n::tr(name));
             }
         });
         if a != self.aspect {
             self.set_aspect(&a);
         }
         let mut lock = self.settings.aspect_lock;
-        if ui.checkbox(&mut lock, "固定套用到之後的影片").on_hover_text("不勾:換影片時回到原始比例").changed() {
+        if ui.checkbox(&mut lock, t!("固定套用到之後的影片", "Keep for the following videos")).on_hover_text(t!("不勾:換影片時回到原始比例", "Unticked: back to the original ratio when the video changes")).changed() {
             self.settings.aspect_lock = lock;
             self.settings.aspect = if lock { self.aspect.clone() } else { "-1".into() };
             self.settings.save();
         }
         ui.add_space(4.0);
         let mut on = self.crop.is_some();
-        let label = if self.crop_job.is_some() { "裁切黑邊 (X)… 偵測中" } else { "裁切黑邊 (X)" };
-        if ui.checkbox(&mut on, label).on_hover_text("依目前畫面偵測上下左右的黑邊並裁掉;畫面太暗時請換到較亮的畫面再試").changed() {
+        let label = if self.crop_job.is_some() { t!("裁切黑邊 (X)… 偵測中", "Crop black bars (X)… detecting") } else { t!("裁切黑邊 (X)", "Crop black bars (X)") };
+        if ui.checkbox(&mut on, label).on_hover_text(t!("依目前畫面偵測上下左右的黑邊並裁掉;畫面太暗時請換到較亮的畫面再試", "Detects black bars on all sides of the current frame and crops them; if the picture is too dark, move to a brighter frame and try again")).changed() {
             self.toggle_autocrop();
         }
     }

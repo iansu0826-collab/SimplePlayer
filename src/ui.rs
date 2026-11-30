@@ -140,7 +140,7 @@ impl App {
         let np = !self.st.paused;
         self.mpv.set_flag("pause", np);
         self.st.paused = np;
-        self.osd(if np { "暫停" } else { "播放" });
+        self.osd(if np { t!("暫停", "Pause") } else { t!("播放", "Play") });
     }
 
     pub(crate) fn seek_rel(&mut self, secs: f64) {
@@ -148,7 +148,7 @@ impl App {
             return;
         }
         self.mpv.command_async(&["seek", &format!("{secs}"), "relative+exact"]);
-        self.osd(format!("{}{} 秒", if secs > 0.0 { "+" } else { "" }, secs));
+        self.osd(tf!("{}{} 秒", "{}{} s", if secs > 0.0 { "+" } else { "" }, secs));
     }
 
     pub(crate) fn seek_abs(&mut self, t: f64, exact: bool) {
@@ -170,7 +170,7 @@ impl App {
             self.mpv.set_flag("mute", false);
             self.st.mute = false;
         }
-        self.osd(format!("音量 {}%", v.round() as i32));
+        self.osd(tf!("音量 {}%", "Volume {}%", v.round() as i32));
     }
 
     pub(crate) fn toggle_mute(&mut self) {
@@ -178,14 +178,14 @@ impl App {
         self.mpv.set_flag("mute", m);
         self.st.mute = m;
         self.settings.mute = m;
-        self.osd(if m { "靜音" } else { "取消靜音" });
+        self.osd(if m { t!("靜音", "Muted") } else { t!("取消靜音", "Unmuted") });
     }
 
     pub(crate) fn set_speed(&mut self, s: f64) {
         let s = s.clamp(0.1, 8.0);
         self.mpv.set_f64("speed", s);
         self.st.speed = s;
-        self.osd(format!("速度 {:.2}x", s));
+        self.osd(tf!("速度 {:.2}x", "Speed {:.2}x", s));
     }
 
     pub(crate) fn step_speed(&mut self, dir: i32) {
@@ -278,7 +278,7 @@ impl App {
 
     pub(crate) fn open_playlist(&mut self, list: Vec<PathBuf>, start: usize) {
         if list.is_empty() {
-            self.osd("沒有可播放的影片");
+            self.osd(t!("沒有可播放的影片", "Nothing to play"));
             return;
         }
         self.idx = start.min(list.len() - 1);
@@ -426,11 +426,11 @@ impl App {
     pub(crate) fn windows_ui(&mut self, ctx: &egui::Context) {
         if self.show_help {
             let mut open = true;
-            egui::Window::new("快捷鍵說明").open(&mut open).resizable(false).show(ctx, |ui| {
+            egui::Window::new(t!("快捷鍵說明", "Keyboard shortcuts")).open(&mut open).resizable(false).show(ctx, |ui| {
                 egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                    for (k, v) in HELP {
-                        ui.label(RichText::new(*k).monospace());
-                        ui.label(*v);
+                    for (k, v) in help() {
+                        ui.label(RichText::new(k).monospace());
+                        ui.label(v);
                         ui.end_row();
                     }
                 });
@@ -439,7 +439,7 @@ impl App {
         }
         if let Some(msg) = self.error.clone() {
             let mut close = false;
-            egui::Window::new("無法播放")
+            egui::Window::new(t!("無法播放", "Can't play"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -447,7 +447,7 @@ impl App {
                     ui.set_max_width(460.0);
                     ui.add(egui::Label::new(msg).wrap());
                     ui.add_space(8.0);
-                    if ui.button("確定").clicked() {
+                    if ui.button(t!("確定", "OK")).clicked() {
                         close = true;
                     }
                 });
@@ -458,38 +458,40 @@ impl App {
     }
 }
 
-pub(crate) const HELP: &[(&str, &str)] = &[
-    ("空白鍵 / 單擊畫面", "播放 / 暫停"),
-    ("← →", "跳轉 ±5 秒"),
-    ("Shift + ← →", "跳轉 ±10 秒"),
-    ("Ctrl + ← →", "跳轉 ±30 秒"),
-    ("↑ ↓ / 滾輪 / M", "音量 / 靜音"),
-    ("[  ]  Backspace", "速度 / 還原"),
-    (",  .", "逐格"),
-    ("PageUp / PageDown", "上一個 / 下一個檔案"),
-    ("Ctrl + PageUp / PageDown", "上一章 / 下一章"),
-    ("L", "播放清單"),
-    ("S", "截圖"),
-    ("F / F11 / 雙擊 / Esc", "全螢幕"),
-    ("Ctrl + M", "迷你模式(雙擊或 Esc 離開)"),
-    ("觸控板捏合 / Ctrl+滾輪 / + -", "縮放 (1x ~ 10x)"),
-    ("雙指滑動 / 左鍵拖曳", "平移(縮放後)"),
-    ("Z / Ctrl+0 / 滑鼠中鍵", "重置縮放"),
-    ("Ctrl + O / Ctrl + U", "開啟檔案 / 開啟網址"),
-    ("Ctrl + N", "開新播放器視窗(獨立播放)"),
-    ("Ctrl + V", "貼上網址或檔案路徑直接開啟"),
-    ("Ctrl + C", "複製畫面到剪貼簿"),
-    ("A", "A-B 循環(設 A → 設 B → 取消)"),
-    ("R / Shift + R", "順時針 / 逆時針旋轉 90°"),
-    ("X", "裁切黑邊(開 / 關)"),
-    ("Ctrl + H", "最近播放(播放記錄)"),
-    ("Ctrl + Shift + ← →", "字幕對齊:上一句 / 下一句在現在出現"),
-    ("B / Shift + B", "加書籤 / 書籤清單"),
-    ("Ctrl + B / Ctrl + Shift + B", "下一個 / 上一個書籤"),
-    ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
-    ("G / Shift + G", "略過片段或復原略過 / 跳到精華(YouTube / Bilibili)"),
-    ("拖放", "開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕"),
-];
+pub(crate) fn help() -> Vec<(&'static str, &'static str)> {
+    vec![
+    (t!("空白鍵 / 單擊畫面", "Space / click the video"), t!("播放 / 暫停", "Play / pause")),
+    ("← →", t!("跳轉 ±5 秒", "Seek ±5 s")),
+    ("Shift + ← →", t!("跳轉 ±10 秒", "Seek ±10 s")),
+    ("Ctrl + ← →", t!("跳轉 ±30 秒", "Seek ±30 s")),
+    (t!("↑ ↓ / 滾輪 / M", "↑ ↓ / wheel / M"), t!("音量 / 靜音", "Volume / mute")),
+    ("[  ]  Backspace", t!("速度 / 還原", "Speed / reset")),
+    (",  .", t!("逐格", "Frame step")),
+    ("PageUp / PageDown", t!("上一個 / 下一個檔案", "Previous / next file")),
+    ("Ctrl + PageUp / PageDown", t!("上一章 / 下一章", "Previous / next chapter")),
+    ("L", t!("播放清單", "Playlist")),
+    ("S", t!("截圖", "Screenshot")),
+    (t!("F / F11 / 雙擊 / Esc", "F / F11 / double-click / Esc"), t!("全螢幕", "Fullscreen")),
+    ("Ctrl + M", t!("迷你模式(雙擊或 Esc 離開)", "Mini mode (double-click or Esc to leave)")),
+    (t!("觸控板捏合 / Ctrl+滾輪 / + -", "Touchpad pinch / Ctrl+wheel / + -"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)")),
+    (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
+    (t!("Z / Ctrl+0 / 滑鼠中鍵", "Z / Ctrl+0 / middle click"), t!("重置縮放", "Reset zoom")),
+    ("Ctrl + O / Ctrl + U", t!("開啟檔案 / 開啟網址", "Open file / open URL")),
+    ("Ctrl + N", t!("開新播放器視窗(獨立播放)", "New player window (independent)")),
+    ("Ctrl + V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
+    ("Ctrl + C", t!("複製畫面到剪貼簿", "Copy the frame to the clipboard")),
+    ("A", t!("A-B 循環(設 A → 設 B → 取消)", "A-B loop (set A → set B → clear)")),
+    ("R / Shift + R", t!("順時針 / 逆時針旋轉 90°", "Rotate 90° clockwise / counter-clockwise")),
+    ("X", t!("裁切黑邊(開 / 關)", "Crop black bars (on / off)")),
+    ("Ctrl + H", t!("最近播放(播放記錄)", "Recently played (history)")),
+    ("Ctrl + Shift + ← →", t!("字幕對齊:上一句 / 下一句在現在出現", "Subtitle alignment: previous / next line appears now")),
+    ("B / Shift + B", t!("加書籤 / 書籤清單", "Add bookmark / bookmark list")),
+    ("Ctrl + B / Ctrl + Shift + B", t!("下一個 / 上一個書籤", "Next / previous bookmark")),
+    ("K / J / V", t!("切換音軌 / 切換字幕 / 顯示隱藏字幕", "Cycle audio / cycle subtitles / show-hide subtitles")),
+    ("G / Shift + G", t!("略過片段或復原略過 / 跳到精華(YouTube / Bilibili)", "Skip segment or undo skip / jump to highlight (YouTube / Bilibili)")),
+    (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),
+]
+}
 
 impl eframe::App for App {
     /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
@@ -721,7 +723,7 @@ impl App {
         self.settings.save();
         let res = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--new").spawn());
         if let Err(e) = res {
-            self.osd(format!("無法開新視窗: {e}"));
+            self.osd(tf!("無法開新視窗: {e}", "Can't open a new window: {e}"));
         }
     }
 
@@ -737,7 +739,7 @@ impl App {
         self.resume.save();
         self.settings.save();
         let Ok(exe) = std::env::current_exe() else {
-            self.osd("無法重新啟動");
+            self.osd(t!("無法重新啟動", "Can't restart"));
             return;
         };
         let mut cmd = std::process::Command::new(exe);
@@ -756,7 +758,7 @@ impl App {
                 self.cur_path = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
-            Err(e) => self.osd(format!("無法重新啟動: {e}")),
+            Err(e) => self.osd(tf!("無法重新啟動: {e}", "Can't restart: {e}")),
         }
     }
 
@@ -764,9 +766,9 @@ impl App {
         match assoc::register() {
             Ok(()) => {
                 assoc::open_settings();
-                self.osd("已登錄為影片播放器,請在開啟的設定頁中選擇「簡易播放器」");
+                self.osd(t!("已登錄為影片播放器,請在開啟的設定頁中選擇「簡易播放器」", "Registered as a video player; choose '簡易播放器' (SimplePlayer) on the settings page that opened"));
             }
-            Err(e) => self.error = Some(format!("無法登錄為預設播放器:\n{e}")),
+            Err(e) => self.error = Some(tf!("無法登錄為預設播放器:\n{e}", "Couldn't register as the default player:\n{e}")),
         }
     }
 
@@ -775,17 +777,17 @@ impl App {
             return;
         }
         let mut choice = 0;
-        egui::Window::new("設為預設播放器")
+        egui::Window::new(t!("設為預設播放器", "Set as default player"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_max_width(430.0);
-                ui.label(RichText::new("要把「簡易播放器」設為預設的影片播放器嗎?").strong());
+                ui.label(RichText::new(t!("要把「簡易播放器」設為預設的影片播放器嗎?", "Make SimplePlayer your default video player?")).strong());
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Windows 不允許程式自行變更預設值。按「設定…」後會開啟系統的「預設應用程式」頁面,請在其中選擇「簡易播放器」。")
+                        RichText::new(t!("Windows 不允許程式自行變更預設值。按「設定…」後會開啟系統的「預設應用程式」頁面,請在其中選擇「簡易播放器」。", "Windows doesn't let programs change defaults themselves. 'Settings…' opens the system 'Default apps' page; choose '簡易播放器' (SimplePlayer) there."))
                             .small()
                             .weak(),
                     )
@@ -793,13 +795,13 @@ impl App {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("設定…").clicked() {
+                    if ui.button(t!("設定…", "Settings…")).clicked() {
                         choice = 1;
                     }
-                    if ui.button("以後再說").clicked() {
+                    if ui.button(t!("以後再說", "Not now")).clicked() {
                         choice = 2;
                     }
-                    if ui.button("不要再問").clicked() {
+                    if ui.button(t!("不要再問", "Don't ask again")).clicked() {
                         choice = 3;
                     }
                 });
@@ -827,7 +829,7 @@ impl App {
             return;
         }
         let all_subs = !paths.is_empty() && paths.iter().all(|p| features::is_sub(p));
-        let text = if all_subs { "放開以載入字幕" } else { "放開以開啟  (按住 Shift 為加入清單)" };
+        let text = if all_subs { t!("放開以載入字幕", "Drop to load subtitles") } else { t!("放開以開啟  (按住 Shift 為加入清單)", "Drop to open  (hold Shift to add to playlist)") };
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("drop_overlay")));
         let r = ctx.content_rect();
         painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));

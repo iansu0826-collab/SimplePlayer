@@ -113,11 +113,11 @@ impl HistoryDb {
 pub fn relative_time(at: u64, now: u64) -> String {
     let d = now.saturating_sub(at);
     match d {
-        0..=59 => "剛剛".into(),
-        60..=3599 => format!("{} 分鐘前", d / 60),
-        3600..=86_399 => format!("{} 小時前", d / 3600),
-        86_400..=172_799 => "昨天".into(),
-        172_800..=2_591_999 => format!("{} 天前", d / 86_400),
+        0..=59 => t!("剛剛", "just now").into(),
+        60..=3599 => tf!("{} 分鐘前", "{} min ago", d / 60),
+        3600..=86_399 => tf!("{} 小時前", "{} h ago", d / 3600),
+        86_400..=172_799 => t!("昨天", "yesterday").into(),
+        172_800..=2_591_999 => tf!("{} 天前", "{} days ago", d / 86_400),
         _ => {
             // UTC 日期(不需要精確到時區)
             let days = (at / 86_400) as i64;
@@ -193,7 +193,7 @@ impl App {
         let missing = self.history_missing.lock().map(|m| m.clone()).unwrap_or_default();
         let now = now();
         let screen = ctx.content_rect();
-        egui::Window::new("最近播放")
+        egui::Window::new(t!("最近播放", "Recently played"))
             .open(&mut open)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
@@ -201,13 +201,13 @@ impl App {
             .default_height(420.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text("搜尋").desired_width(160.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text(t!("搜尋", "Search")).desired_width(160.0));
                     let mut en = self.settings.history_enabled;
-                    if ui.checkbox(&mut en, "記錄").on_hover_text("關閉後不再新增記錄(已有的記錄保留)").changed() {
+                    if ui.checkbox(&mut en, t!("記錄", "Record")).on_hover_text(t!("關閉後不再新增記錄(已有的記錄保留)", "When off, nothing new is recorded (existing entries are kept)")).changed() {
                         self.settings.history_enabled = en;
                         self.settings.save();
                     }
-                    if ui.add_enabled(!self.history.items().is_empty(), egui::Button::new("清除全部")).clicked() {
+                    if ui.add_enabled(!self.history.items().is_empty(), egui::Button::new(t!("清除全部", "Clear all"))).clicked() {
                         clear = true;
                     }
                 });
@@ -220,7 +220,7 @@ impl App {
                     .filter(|i| filter.is_empty() || i.title.to_lowercase().contains(&filter) || i.path.to_lowercase().contains(&filter))
                     .collect();
                 if items.is_empty() {
-                    ui.label(RichText::new(if self.history.items().is_empty() { "還沒有播放記錄。" } else { "沒有符合的項目。" }).weak());
+                    ui.label(RichText::new(if self.history.items().is_empty() { t!("還沒有播放記錄。", "No playback history yet.") } else { t!("沒有符合的項目。", "No matching items.") }).weak());
                     return;
                 }
                 // 在捲動區外量寬度:列內再用 available_width 會讓視窗每幀變寬一點
@@ -240,7 +240,7 @@ impl App {
                                     title = title.color(ACCENT);
                                 }
                                 let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
-                                let hint = if gone { "檔案已不存在".to_string() } else { format!("{}\n點兩下:開啟並從上次的位置繼續", it.path) };
+                                let hint = if gone { t!("檔案已不存在", "The file no longer exists").to_string() } else { tf!("{}\n點兩下:開啟並從上次的位置繼續", "{}\nDouble-click: open and continue where you left off", it.path) };
                                 let r = r.on_hover_text(hint);
                                 if r.double_clicked() && !gone {
                                     play = Some(p.clone());
@@ -256,7 +256,7 @@ impl App {
                                     ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(w, 2.0)), 1.0, ACCENT);
                                 }
                             });
-                            if ui.small_button("刪除").clicked() {
+                            if ui.small_button(t!("刪除", "Delete")).clicked() {
                                 remove = Some(it.path.clone());
                             }
                         });
@@ -275,7 +275,7 @@ impl App {
         }
         if clear {
             self.history.push(Op::Clear);
-            self.osd("已清除播放記錄");
+            self.osd(t!("已清除播放記錄", "Playback history cleared"));
         }
     }
 }

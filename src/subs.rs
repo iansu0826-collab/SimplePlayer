@@ -259,7 +259,7 @@ fn local_in_background(
         wake();
     };
     if localtr::final_path(&src.file, lang).map(|p| !p.is_file()).unwrap_or(true) {
-        send(None, Some(format!("本機翻譯{}字幕(第一次啟動翻譯引擎需要一點時間)…", localtr_lang(lang))));
+        send(None, Some(tf!("本機翻譯{}字幕(第一次啟動翻譯引擎需要一點時間)…", "Translating {} subtitles locally (the translation engine takes a moment to start the first time)…", localtr_lang(lang))));
     }
     let t0 = Instant::now();
     let mut partial: Option<PathBuf> = None;
@@ -269,7 +269,7 @@ fn local_in_background(
             // 第一批:加入字幕軌;之後:重新載入(進度提示每 30 秒最多一次)
             let msg = if partial.is_none() || last_osd.elapsed().as_secs() >= 30 {
                 last_osd = Instant::now();
-                Some(format!("本機翻譯中:{done} / {total} 句"))
+                Some(tf!("本機翻譯中:{done} / {total} 句", "Translating locally: {done} / {total} lines"))
             } else {
                 None
             };
@@ -279,22 +279,22 @@ fn local_in_background(
         localtr::Update::Finished { path } => {
             // 已經有翻到一半的字幕軌:內容相同,重新載入就好;否則加入完整的翻譯
             let out = partial.clone().unwrap_or(path);
-            send(Some(out), Some("本機翻譯完成".into()));
+            send(Some(out), Some(t!("本機翻譯完成", "Local translation finished").into()));
         }
     });
     dbg_t(&format!("local translate {:?} ({lang}, asr={}): {:?} in {:.1}s", src.file.file_name(), src.asr, res, t0.elapsed().as_secs_f64()));
     // 換片或關閉播放器時中斷的不算失敗
     if let (Err(e), true) = (res, alive()) {
-        send(None, Some(format!("本機翻譯失敗:{e}")));
+        send(None, Some(tf!("本機翻譯失敗:{e}", "Local translation failed: {e}")));
     }
 }
 
 fn localtr_lang(lang: &str) -> &'static str {
     match lang {
-        "en" => "英文",
-        "ja" => "日文",
-        "ko" => "韓文",
-        _ => "外語",
+        "en" => t!("英文", "English"),
+        "ja" => t!("日文", "Japanese"),
+        "ko" => t!("韓文", "Korean"),
+        _ => t!("外語", "foreign-language"),
     }
 }
 
@@ -303,14 +303,14 @@ fn translate_in_background(tx: &std::sync::mpsc::Sender<SubJobDone>, wake: &Arc<
     let src_file = src.cleaned();
     let (track, src) = (src.track, src.file);
     let name = localtr_lang(lang);
-    let _ = tx.send(SubJobDone { video: video.clone(), src: track.clone(), src_file: src_file.clone(), msg: Some(format!("正在翻譯{name}字幕…")), ..Default::default() });
+    let _ = tx.send(SubJobDone { video: video.clone(), src: track.clone(), src_file: src_file.clone(), msg: Some(tf!("正在翻譯{name}字幕…", "Translating {name} subtitles…")), ..Default::default() });
     wake();
     let t0 = Instant::now();
     let res = translate::translate_file(&src, lang, key);
     dbg_t(&format!("translate {:?} ({lang}): {:?} in {:.0} ms", src.file_name(), res.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())), t0.elapsed().as_secs_f64() * 1000.0));
     let done = match res {
         Ok(out) => SubJobDone { video, src: track, src_file, out: Some(out), title: "繁體中文(Google 翻譯)".into(), ..Default::default() },
-        Err(e) => SubJobDone { video, src: track, msg: Some(format!("字幕翻譯失敗:{e}")), ..Default::default() },
+        Err(e) => SubJobDone { video, src: track, msg: Some(tf!("字幕翻譯失敗:{e}", "Subtitle translation failed: {e}")), ..Default::default() },
     };
     let _ = tx.send(done);
     wake();
@@ -367,27 +367,27 @@ fn yt_video_key(video: &Path) -> String {
 
 fn yt_get(url: &str) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).http_status_as_error(false).build().into();
-    let mut r = agent.get(url).call().map_err(|e| format!("無法連線到 YouTube:{e}"))?;
+    let mut r = agent.get(url).call().map_err(|e| tf!("無法連線到 YouTube:{e}", "Can't connect to YouTube: {e}"))?;
     let status = r.status().as_u16();
     if status != 200 {
-        return Err(format!("YouTube 拒絕提供字幕(HTTP {status})"));
+        return Err(tf!("YouTube 拒絕提供字幕(HTTP {status})", "YouTube refused to provide subtitles (HTTP {status})"));
     }
     r.body_mut().with_config().limit(MAX_SUB_FILE).read_to_vec().map_err(|e| e.to_string())
 }
 
 /// 下載 YouTube 字幕軌到快取(同一部影片、同一種字幕只下載一次;檔案不改寫,翻譯快取才能沿用)
 fn fetch_yt_sub(video: &Path, t: &features::Track) -> Result<PathBuf, String> {
-    let url = yt_sub_url(&t.external_filename).ok_or("不是 YouTube 字幕網址")?;
+    let url = yt_sub_url(&t.external_filename).ok_or(t!("不是 YouTube 字幕網址", "Not a YouTube subtitle URL"))?;
     let kind = if t.yt == features::YtSub::Asr { "asr" } else { "human" };
     let lang: String = t.lang.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(16).collect();
     // 「-c1」:整理過的版本(舊版快取是 YouTube 的原始檔,不沿用)
-    let dest = cache_dir().ok_or("無法建立快取")?.join(format!("yt-{}-{lang}-{kind}-c1.srt", yt_video_key(video)));
+    let dest = cache_dir().ok_or(t!("無法建立快取", "Can't create the cache"))?.join(format!("yt-{}-{lang}-{kind}-c1.srt", yt_video_key(video)));
     if std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(dest);
     }
     let data = yt_get(&url)?;
     if data.iter().all(|b| b.is_ascii_whitespace()) {
-        return Err("YouTube 字幕是空的".into());
+        return Err(t!("YouTube 字幕是空的", "The YouTube subtitles are empty").into());
     }
     let cues = tidy_cues(parse_srt_cues(&String::from_utf8_lossy(&data)), t.yt == features::YtSub::Asr);
     let data = if cues.is_empty() { data } else { write_srt(&cues).into_bytes() };
@@ -625,7 +625,7 @@ pub fn convert_file_s2twp(src: &Path) -> Result<Option<PathBuf>, String> {
 /// 同上;`simplified_hint` = 字幕軌本身標示為簡體(例如 Bilibili 的 zh-CN、ai-zh),
 /// 內容判斷不出簡繁(太短、簡繁同形的字多)時也照樣轉換
 pub fn convert_file_s2twp_hint(src: &Path, simplified_hint: bool) -> Result<Option<PathBuf>, String> {
-    let text = read_sub_text(src).ok_or("無法讀取字幕檔")?;
+    let text = read_sub_text(src).ok_or(t!("無法讀取字幕檔", "Can't read the subtitle file"))?;
     let detected = detect_lang(&text);
     let lang = if simplified_hint && matches!(detected, "zh-Hant" | "") && text.chars().any(is_han) { "zh-Hans" } else { detected };
     if crate::dbg_on() {
@@ -635,12 +635,12 @@ pub fn convert_file_s2twp_hint(src: &Path, simplified_hint: bool) -> Result<Opti
     if lang != "zh-Hans" {
         return Ok(None);
     }
-    let out = cache_file(src, "s2twp").ok_or("無法建立快取")?;
+    let out = cache_file(src, "s2twp").ok_or(t!("無法建立快取", "Can't create the cache"))?;
     if out.is_file() {
         let _ = filetime_touch(&out);
         return Ok(Some(out));
     }
-    let conv = s2twp().ok_or("無法載入 OpenCC 字典")?;
+    let conv = s2twp().ok_or(t!("無法載入 OpenCC 字典", "Can't load the OpenCC dictionary"))?;
     let ass = matches!(ext_of(src).as_str(), "ass" | "ssa");
     let result = convert_text(&text, ass, &|s| conv.convert(s));
     // UTF-8 加 BOM:讓 mpv 與其他播放器都能確定編碼
@@ -803,7 +803,7 @@ impl App {
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            let _ = tx.send(SubJobDone { video, src, out: None, title: String::new(), msg: Some(format!("簡轉繁失敗:{e}")), ..Default::default() });
+                            let _ = tx.send(SubJobDone { video, src, out: None, title: String::new(), msg: Some(tf!("簡轉繁失敗:{e}", "Simplified-to-Traditional conversion failed: {e}")), ..Default::default() });
                             wake();
                             return;
                         }
@@ -956,7 +956,7 @@ impl App {
                             return;
                         }
                     }
-                    Err(e) if engine.is_some() => fail(format!("無法取得 YouTube 原文字幕:{e}")),
+                    Err(e) if engine.is_some() => fail(tf!("無法取得 YouTube 原文字幕:{e}", "Can't get the original YouTube subtitles: {e}")),
                     Err(e) => dbg_t(&format!("youtube source download failed: {e}")),
                 }
             }
@@ -969,7 +969,7 @@ impl App {
                         let _ = tx.send(SubJobDone { video, src: PathBuf::from(&t.external_filename), select_src: true, ..Default::default() });
                         wake();
                     }
-                    _ => fail("YouTube 目前不提供這部影片的中文機器翻譯字幕。可在「字幕翻譯設定」啟用本機翻譯,自動翻譯原文字幕".into()),
+                    _ => fail(t!("YouTube 目前不提供這部影片的中文機器翻譯字幕。可在「字幕翻譯設定」啟用本機翻譯,自動翻譯原文字幕", "YouTube doesn't currently provide Chinese machine-translated subtitles for this video. Enable local translation in 'Subtitle translation settings' to translate the original subtitles automatically").into()),
                 }
             }
         });
@@ -979,15 +979,15 @@ impl App {
     pub(crate) fn translate_current_sub(&mut self) {
         let Some(engine) = self.trans_engine() else {
             self.osd(if self.settings.translate_engine == "local" {
-                "請先在「字幕翻譯設定」下載本機翻譯模型"
+                t!("請先在「字幕翻譯設定」下載本機翻譯模型", "Download the local translation model in 'Subtitle translation settings' first")
             } else {
-                "請先在「字幕翻譯設定」輸入 Google Cloud Translation API 金鑰"
+                t!("請先在「字幕翻譯設定」輸入 Google Cloud Translation API 金鑰", "Enter a Google Cloud Translation API key in 'Subtitle translation settings' first")
             });
             self.show_trans_settings = true;
             return;
         };
         let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && t.selected) else {
-            self.osd("目前沒有選擇字幕");
+            self.osd(t!("目前沒有選擇字幕", "No subtitle is selected"));
             return;
         };
         let t = t.clone();
@@ -996,9 +996,9 @@ impl App {
         let inline = inline_sub_text(&t.external_filename).is_some();
         if !youtube && !inline && (t.external_filename.is_empty() || features::is_url_path(&src) || !is_text_sub(&src)) {
             self.osd(if t.yt == features::YtSub::Mt {
-                "這是 YouTube 的機器翻譯字幕;請改選原文字幕(人工或語音辨識)再翻譯"
+                t!("這是 YouTube 的機器翻譯字幕;請改選原文字幕(人工或語音辨識)再翻譯", "These are YouTube's machine-translated subtitles; select the original subtitles (human or speech-recognized) to translate")
             } else {
-                "只能翻譯外部的文字字幕檔(SRT / ASS / VTT)與 YouTube / Bilibili 字幕;影片內嵌的字幕不支援"
+                t!("只能翻譯外部的文字字幕檔(SRT / ASS / VTT)與 YouTube / Bilibili 字幕;影片內嵌的字幕不支援", "Only external text subtitle files (SRT / ASS / VTT) and YouTube / Bilibili subtitles can be translated; subtitles embedded in the video aren't supported")
             });
             return;
         }
@@ -1009,7 +1009,7 @@ impl App {
                 match fetch_yt_sub(&video, &t) {
                     Ok(file) => SubSource { file, track: src.clone(), asr: t.yt == features::YtSub::Asr },
                     Err(e) => {
-                        let _ = tx.send(SubJobDone { video, msg: Some(format!("無法取得 YouTube 字幕:{e}")), ..Default::default() });
+                        let _ = tx.send(SubJobDone { video, msg: Some(tf!("無法取得 YouTube 字幕:{e}", "Can't get the YouTube subtitles: {e}")), ..Default::default() });
                         wake();
                         return;
                     }
@@ -1018,7 +1018,7 @@ impl App {
                 match materialize_inline_sub(&video, &t) {
                     Some(file) => SubSource { file, track: src.clone(), asr: t.lang.starts_with("ai-") },
                     None => {
-                        let _ = tx.send(SubJobDone { video, msg: Some("無法讀取這條字幕".into()), ..Default::default() });
+                        let _ = tx.send(SubJobDone { video, msg: Some(t!("無法讀取這條字幕", "Can't read this subtitle track").into()), ..Default::default() });
                         wake();
                         return;
                     }
@@ -1069,7 +1069,7 @@ impl App {
                 let params = crate::danmaku::Params { size: self.settings.danmaku_size, secs: self.settings.danmaku_secs as f64, area: self.settings.danmaku_area };
                 let placed = crate::danmaku::layout(&list, params);
                 self.danmaku = Some(crate::danmaku::Loaded { video: d.video.clone(), comments: list, params, placed });
-                self.osd(format!("已載入 {n} 則彈幕{}(D 鍵開關)", if self.settings.danmaku_show { "" } else { ",目前隱藏" }));
+                self.osd(tf!("已載入 {n} 則彈幕{}(D 鍵開關)", "Loaded {n} danmaku comments{} (D to toggle)", if self.settings.danmaku_show { "" } else { t!(",目前隱藏", ", currently hidden") }));
                 continue;
             }
             let Some(out) = d.out else { continue };
@@ -1097,7 +1097,7 @@ impl App {
             self.sub_sources.insert(out.clone(), d.src_file.clone().unwrap_or_else(|| d.src.clone()));
             let flag = sub_add_flag(self.sub_user_off, src_selected, none_selected);
             self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, "zh-Hant"]);
-            self.osd(format!("已加入字幕:{}", d.title));
+            self.osd(tf!("已加入字幕:{}", "Subtitle added: {}", d.title));
         }
     }
 }

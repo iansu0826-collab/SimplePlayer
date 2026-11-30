@@ -83,48 +83,48 @@ impl App {
         // 檔案
         let mut file = Vec::new();
         if let Some(t) = s("media-title") {
-            file.push(("標題", clip_text(&t, 80)));
+            file.push((t!("標題", "Title"), clip_text(&t, 80)));
         }
         if let Some(p) = &self.cur_path {
-            file.push(("來源", clip_text(&p.to_string_lossy(), 80)));
+            file.push((t!("來源", "Source"), clip_text(&p.to_string_lossy(), 80)));
         }
         if let Some(v) = s("file-format") {
-            file.push(("容器", v));
+            file.push((t!("容器", "Container"), v));
         }
         if let Some(v) = i("file-size").filter(|v| *v > 0) {
-            file.push(("大小", human_bytes(v as f64)));
+            file.push((t!("大小", "Size"), human_bytes(v as f64)));
         }
         if self.st.dur > 0.0 {
-            file.push(("位置", format!("{} / {}", fmt_time(self.st.pos), fmt_time(self.st.dur))));
+            file.push((t!("位置", "Location"), format!("{} / {}", fmt_time(self.st.pos), fmt_time(self.st.dur))));
         }
-        rows.push(("檔案", file));
+        rows.push((t!("檔案", "File"), file));
 
         // 影像
         let mut video = Vec::new();
         if let Some(c) = s("video-codec") {
-            video.push(("編碼", clip_text(&c, 60)));
+            video.push((t!("編碼", "Codec"), clip_text(&c, 60)));
         }
         if let (Some(w), Some(h)) = (i("video-params/w"), i("video-params/h")) {
             let disp = match (i("dwidth"), i("dheight")) {
-                (Some(dw), Some(dh)) if (dw, dh) != (w, h) => format!("(顯示 {dw}×{dh})"),
+                (Some(dw), Some(dh)) if (dw, dh) != (w, h) => tf!("(顯示 {dw}×{dh})", " (displayed {dw}×{dh})"),
                 _ => String::new(),
             };
-            video.push(("解析度", format!("{w}×{h} {disp}")));
+            video.push((t!("解析度", "Resolution"), format!("{w}×{h} {disp}")));
         }
         let fps = f("container-fps");
         let est = f("estimated-vf-fps");
         match (fps, est) {
-            (Some(a), Some(b)) => video.push(("幀率", format!("{a:.3}(實際 {b:.2})"))),
-            (Some(a), None) => video.push(("幀率", format!("{a:.3}"))),
-            (None, Some(b)) => video.push(("幀率", format!("實際 {b:.2}"))),
+            (Some(a), Some(b)) => video.push((t!("幀率", "Frame rate"), tf!("{a:.3}(實際 {b:.2})", "{a:.3} (actual {b:.2})"))),
+            (Some(a), None) => video.push((t!("幀率", "Frame rate"), format!("{a:.3}"))),
+            (None, Some(b)) => video.push((t!("幀率", "Frame rate"), tf!("實際 {b:.2}", "actual {b:.2}"))),
             _ => {}
         }
         if let Some(b) = f("video-bitrate").filter(|b| *b > 0.0) {
-            video.push(("位元率", human_bits(b)));
+            video.push((t!("位元率", "Bitrate"), human_bits(b)));
         }
         // 硬體解碼時 pixelformat 是 GPU 表面的種類(d3d11 等),實際格式在 hw-pixelformat
         if let Some(pf) = s("video-params/hw-pixelformat").or_else(|| s("video-params/pixelformat")) {
-            video.push(("像素格式", pf));
+            video.push((t!("像素格式", "Pixel format"), pf));
         }
         let gamma = s("video-params/gamma").unwrap_or_default();
         let prim = s("video-params/primaries").unwrap_or_default();
@@ -134,66 +134,66 @@ impl App {
                 "hlg" => "HDR(HLG)",
                 _ => "SDR",
             };
-            video.push(("色彩", format!("{hdr}  {prim} / {gamma}")));
+            video.push((t!("色彩", "Color"), format!("{hdr}  {prim} / {gamma}")));
             video.extend(self.video_opts_info(matches!(gamma.as_str(), "pq" | "hlg")));
         }
         let hw = s("hwdec-current").unwrap_or_else(|| "no".into());
-        video.push(("解碼", if hw == "no" { "軟體解碼".to_string() } else { format!("硬體({hw})") }));
+        video.push((t!("解碼", "Decoding"), if hw == "no" { t!("軟體解碼", "Software decoding").to_string() } else { tf!("硬體({hw})", "hardware ({hw})") }));
         let drop = i("frame-drop-count").unwrap_or(0);
         let ddrop = i("decoder-frame-drop-count").unwrap_or(0);
-        video.push(("掉幀", format!("輸出 {drop}  解碼 {ddrop}")));
+        video.push((t!("掉幀", "Dropped frames"), tf!("輸出 {drop}  解碼 {ddrop}", "output {drop}  decoder {ddrop}")));
         if let Some(a) = f("avsync") {
-            video.push(("影音同步", format!("{:+.1} ms", a * 1000.0)));
+            video.push((t!("影音同步", "A/V sync"), format!("{:+.1} ms", a * 1000.0)));
         }
         if video.len() > 2 {
-            rows.push(("影像", video));
+            rows.push((t!("影像", "Video"), video));
         }
 
         // 聲音
         let mut audio = Vec::new();
         if let Some(c) = s("audio-codec") {
-            audio.push(("編碼", clip_text(&c, 60)));
+            audio.push((t!("編碼", "Codec"), clip_text(&c, 60)));
         }
         if let Some(sr) = i("audio-params/samplerate") {
-            let ch = i("audio-params/channel-count").map(|c| format!("  {c} 聲道")).unwrap_or_default();
-            audio.push(("取樣", format!("{:.1} kHz{ch}", sr as f64 / 1000.0)));
+            let ch = i("audio-params/channel-count").map(|c| tf!("  {c} 聲道", "  {c} ch")).unwrap_or_default();
+            audio.push((t!("取樣", "Sample"), format!("{:.1} kHz{ch}", sr as f64 / 1000.0)));
         }
         if let Some(b) = f("audio-bitrate").filter(|b| *b > 0.0) {
-            audio.push(("位元率", human_bits(b)));
+            audio.push((t!("位元率", "Bitrate"), human_bits(b)));
         }
         if let Some(ao) = s("current-ao") {
-            audio.push(("輸出", ao));
+            audio.push((t!("輸出", "Output"), ao));
         }
         let norm = match self.settings.audio_norm.as_str() {
-            "youtube" => format!("YouTube 標準音量(增益 {:+.1} dB)", self.agc_gain),
-            "night" => "夜間模式".to_string(),
-            _ => "關閉".to_string(),
+            "youtube" => tf!("YouTube 標準音量(增益 {:+.1} dB)", "YouTube standard loudness (gain {:+.1} dB)", self.agc_gain),
+            "night" => t!("夜間模式", "Night mode").to_string(),
+            _ => t!("關閉", "Off").to_string(),
         };
-        audio.push(("音量平衡", norm));
+        audio.push((t!("音量平衡", "Volume levelling"), norm));
         if audio.len() > 1 {
-            rows.push(("聲音", audio));
+            rows.push((t!("聲音", "Audio"), audio));
         }
 
         // 字幕
         if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && t.selected) {
-            let mut sub = vec![("主字幕", clip_text(&t.label(), 60))];
+            let mut sub = vec![(t!("主字幕", "Main subtitle"), clip_text(&t.label(), 60))];
             if let Some(t2) = self.tracks.iter().find(|t2| t2.kind == "sub" && t2.id.to_string() == self.secondary_sid) {
-                sub.push(("雙語原文", clip_text(&t2.label(), 60)));
+                sub.push((t!("雙語原文", "Bilingual original"), clip_text(&t2.label(), 60)));
             }
-            rows.push(("字幕", sub));
+            rows.push((t!("字幕", "Subtitles"), sub));
         }
 
         // 串流 / 快取
         if self.cur_path.as_deref().is_some_and(is_url_path) {
             let mut net = Vec::new();
             if let Some(d) = f("demuxer-cache-duration") {
-                net.push(("已緩衝", format!("{d:.1} 秒")));
+                net.push((t!("已緩衝", "Buffered"), tf!("{d:.1} 秒", "{d:.1} s")));
             }
             if let Some(sp) = f("cache-speed") {
-                net.push(("下載速度", human_bits(sp * 8.0)));
+                net.push((t!("下載速度", "Download speed"), human_bits(sp * 8.0)));
             }
             if !net.is_empty() {
-                rows.push(("串流", net));
+                rows.push((t!("串流", "Stream"), net));
             }
         }
 
@@ -212,19 +212,19 @@ impl App {
             self.info.cpu_prev = Some((now, c));
         }
         if let Some(p) = self.info.cpu_pct {
-            res.push(("CPU", format!("{p:.1}%(全部核心)")));
+            res.push(("CPU", tf!("{p:.1}%(全部核心)", "{p:.1}% (all cores)")));
         }
         if let Some(b) = mem {
-            res.push(("記憶體", human_bytes(b as f64)));
+            res.push((t!("記憶體", "Memory"), human_bytes(b as f64)));
         }
         if !self.gl_renderer.is_empty() {
-            res.push(("顯示卡", clip_text(&self.gl_renderer, 70)));
+            res.push((t!("顯示卡", "GPU"), clip_text(&self.gl_renderer, 70)));
         }
-        res.push(("介面更新", format!("{:.0} 次/秒", self.info.ui_fps)));
+        res.push((t!("介面更新", "UI updates"), tf!("{:.0} 次/秒", "{:.0} /s", self.info.ui_fps)));
         if let Some(d) = f("display-fps") {
-            res.push(("螢幕更新率", format!("{d:.2} Hz")));
+            res.push((t!("螢幕更新率", "Display refresh rate"), format!("{d:.2} Hz")));
         }
-        rows.push(("資源", res));
+        rows.push((t!("資源", "Resources"), res));
 
         self.info.rows = rows;
     }
@@ -260,7 +260,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_max_width((self.vrect.width() - 40.0).clamp(220.0, 560.0));
                         ui.visuals_mut().override_text_color = Some(Color32::from_gray(230));
-                        ui.label(RichText::new("播放資訊(Tab 關閉)").strong().color(ACCENT));
+                        ui.label(RichText::new(t!("播放資訊(Tab 關閉)", "Playback info (Tab to close)")).strong().color(ACCENT));
                         for (title, items) in &self.info.rows {
                             ui.add_space(4.0);
                             ui.label(RichText::new(*title).strong());

@@ -115,7 +115,7 @@ pub fn parse(text: &str, base: &Path) -> Parsed {
 pub fn read(path: &Path) -> Result<Parsed, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > MAX_FILE {
-        return Err("清單檔太大".into());
+        return Err(t!("清單檔太大", "The playlist file is too large").into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let base = path.parent().unwrap_or(Path::new("."));
@@ -149,12 +149,12 @@ impl App {
         let p = match read(path) {
             Ok(p) => p,
             Err(e) => {
-                self.osd(format!("無法讀取清單:{e}"));
+                self.osd(tf!("無法讀取清單:{e}", "Can't read the playlist: {e}"));
                 return;
             }
         };
         if p.items.is_empty() {
-            self.osd("清單裡沒有可以播放的項目");
+            self.osd(t!("清單裡沒有可以播放的項目", "The playlist has no playable items"));
             return;
         }
         let n = p.items.len();
@@ -172,20 +172,20 @@ impl App {
         if append {
             self.playlist.extend(p.items);
             self.pl_dirty = true;
-            self.osd(format!("已加入 {n} 個項目"));
+            self.osd(tf!("已加入 {n} 個項目", "Added {n} items"));
         } else {
             self.open_playlist(p.items, 0);
-            self.osd(format!("已開啟清單:{n} 個項目"));
+            self.osd(tf!("已開啟清單:{n} 個項目", "Opened playlist: {n} items"));
         }
         if p.rejected > 0 {
-            self.osd(format!("已略過 {} 個不支援的項目", p.rejected));
+            self.osd(tf!("已略過 {} 個不支援的項目", "Skipped {} unsupported items", p.rejected));
         }
     }
 
     /// 清單視窗的「匯入清單…」:開成一個新分頁(不打斷目前的播放)
     pub(crate) fn import_m3u_dialog(&mut self) {
         #[cfg(windows)]
-        if let Some(f) = rfd::FileDialog::new().add_filter("播放清單", &["m3u8", "m3u"]).pick_file() {
+        if let Some(f) = rfd::FileDialog::new().add_filter(t!("播放清單", "Playlist"), &["m3u8", "m3u"]).pick_file() {
             match read(&f) {
                 Ok(p) if !p.items.is_empty() => {
                     self.new_tab();
@@ -202,10 +202,10 @@ impl App {
                     }
                     self.pl_dirty = true;
                     let n = self.tabs.get(vt).map(|t| t.items.len()).unwrap_or(0);
-                    self.osd(format!("已匯入 {n} 個項目(點兩下開始播放)"));
+                    self.osd(tf!("已匯入 {n} 個項目(點兩下開始播放)", "Imported {n} items (double-click to play)"));
                 }
-                Ok(_) => self.osd("清單裡沒有可以播放的項目"),
-                Err(e) => self.osd(format!("無法讀取清單:{e}")),
+                Ok(_) => self.osd(t!("清單裡沒有可以播放的項目", "The playlist has no playable items")),
+                Err(e) => self.osd(tf!("無法讀取清單:{e}", "Can't read the playlist: {e}")),
             }
         }
     }
@@ -214,7 +214,7 @@ impl App {
     pub(crate) fn export_m3u_dialog(&mut self) {
         let (items, titles, _) = self.view_list();
         if items.is_empty() {
-            self.osd("清單是空的");
+            self.osd(t!("清單是空的", "The playlist is empty"));
             return;
         }
         let name = self.tabs.get(self.view_tab).map(|t| t.name.clone()).unwrap_or_default();
@@ -223,11 +223,11 @@ impl App {
         #[cfg(windows)]
         {
             let fname: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
-            let fname = if fname.trim().is_empty() { "播放清單".to_string() } else { fname };
-            if let Some(f) = rfd::FileDialog::new().add_filter("播放清單 (UTF-8)", &["m3u8"]).set_file_name(format!("{fname}.m3u8")).save_file() {
+            let fname = if fname.trim().is_empty() { t!("播放清單", "Playlist").to_string() } else { fname };
+            if let Some(f) = rfd::FileDialog::new().add_filter(t!("播放清單 (UTF-8)", "Playlist (UTF-8)"), &["m3u8"]).set_file_name(format!("{fname}.m3u8")).save_file() {
                 match std::fs::write(&f, text.as_bytes()) {
-                    Ok(()) => self.osd(format!("已匯出 {n} 個項目")),
-                    Err(e) => self.osd(format!("匯出失敗:{e}")),
+                    Ok(()) => self.osd(tf!("已匯出 {n} 個項目", "Exported {n} items")),
+                    Err(e) => self.osd(tf!("匯出失敗:{e}", "Export failed: {e}")),
                 }
             }
         }

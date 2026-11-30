@@ -118,9 +118,9 @@ impl App {
                             self.bili_cookie_failed = true;
                             self.load_current();
                             self.osd(if why {
-                                "讀不到瀏覽器的 Bilibili 登入狀態(Chrome / Edge 會加密),已改用未登入播放(最高 720p)。請在設定改用 Firefox 或 cookies.txt"
+                                t!("讀不到瀏覽器的 Bilibili 登入狀態(Chrome / Edge 會加密),已改用未登入播放(最高 720p)。請在設定改用 Firefox 或 cookies.txt", "Couldn't read the browser's Bilibili sign-in state (Chrome / Edge encrypt it); playing signed out (up to 720p). Switch to Firefox or cookies.txt in Settings")
                             } else {
-                                "使用 Bilibili 登入狀態開啟失敗,已改用未登入播放(最高 720p)"
+                                t!("使用 Bilibili 登入狀態開啟失敗,已改用未登入播放(最高 720p)", "Opening with the Bilibili sign-in state failed; playing signed out (up to 720p)")
                             });
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_cookie_used && !self.yt_cookie_failed {
                             // 同上(YouTube):讀不到登入狀態時改用未登入重開
@@ -128,9 +128,9 @@ impl App {
                             self.yt_cookie_failed = true;
                             self.load_current();
                             self.osd(if why {
-                                "讀不到瀏覽器的 YouTube 登入狀態(Chrome / Edge 會加密),已改用未登入播放。請在設定改用 Firefox 或 cookies.txt"
+                                t!("讀不到瀏覽器的 YouTube 登入狀態(Chrome / Edge 會加密),已改用未登入播放。請在設定改用 Firefox 或 cookies.txt", "Couldn't read the browser's YouTube sign-in state (Chrome / Edge encrypt it); playing signed out. Switch to Firefox or cookies.txt in Settings")
                             } else {
-                                "使用 YouTube 登入狀態開啟失敗,已改用未登入播放"
+                                t!("使用 YouTube 登入狀態開啟失敗,已改用未登入播放", "Opening with the YouTube sign-in state failed; playing signed out")
                             });
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_skip_failed() {
                             // YouTube 清單裡的影片無法播放(私人、地區限制等):已自動跳到下一部
@@ -142,11 +142,11 @@ impl App {
                                 .unwrap_or_default();
                             let mut msg = format!("{}\n\n{}", name, self.mpv.err_str(ef.error));
                             if !self.last_errors.is_empty() {
-                                msg += "\n\n詳細訊息:\n";
+                                msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
                                 msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
                             }
                             if is_url_path(Path::new(&name)) && self.ytdlp.is_none() {
-                                msg += "\n\n提示:找不到 yt-dlp,YouTube 等網站需要它。請重新執行 build.bat。";
+                                msg += t!("\n\n提示:找不到 yt-dlp,YouTube 等網站需要它。請重新執行 build.bat。", "\n\nTip: yt-dlp wasn't found; YouTube and other sites need it. Run build.bat again.");
                             }
                             self.error = Some(msg);
                             self.st.loaded = false;
@@ -273,9 +273,9 @@ impl App {
         }
         // 視窗標題
         let title = if self.st.title.is_empty() {
-            APP_TITLE.to_string()
+            app_title().to_string()
         } else {
-            format!("{} - {}", self.st.title, APP_TITLE)
+            format!("{} - {}", self.st.title, app_title())
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

@@ -200,9 +200,9 @@ impl App {
     pub(crate) fn bookmark_add(&mut self, t: f64, note: &str) {
         let Some(key) = self.bm_key() else { return };
         if self.bookmarks.push(Op::Add(key, Mark { t, note: note.to_string() })) {
-            self.osd(format!("已加入書籤 {}", fmt_time(t)));
+            self.osd(tf!("已加入書籤 {}", "Bookmark added at {}", fmt_time(t)));
         } else {
-            self.osd(format!("每部影片最多 {MAX_PER_VIDEO} 個書籤"));
+            self.osd(tf!("每部影片最多 {MAX_PER_VIDEO} 個書籤", "At most {MAX_PER_VIDEO} bookmarks per video"));
         }
     }
 
@@ -219,9 +219,9 @@ impl App {
             Some(m) => {
                 self.seek_abs(m.t, true);
                 let label = if m.note.is_empty() { String::new() } else { format!(" {}", m.note) };
-                self.osd(format!("書籤 {}{label}", fmt_time(m.t)));
+                self.osd(tf!("書籤 {}{label}", "Bookmark {}{label}", fmt_time(m.t)));
             }
-            None => self.osd(if dir > 0 { "後面沒有書籤" } else { "前面沒有書籤" }),
+            None => self.osd(if dir > 0 { t!("後面沒有書籤", "No more bookmarks after this") } else { t!("前面沒有書籤", "No more bookmarks before this") }),
         }
     }
 
@@ -238,13 +238,13 @@ impl App {
     pub(crate) fn bookmark_prompt_ui(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.bm_prompt.take() else { return };
         let mut done: Option<bool> = None; // Some(true) = 儲存,Some(false) = 取消
-        egui::Window::new(format!("新增書籤 {}", fmt_time(p.t)))
+        egui::Window::new(tf!("新增書籤 {}", "New bookmark at {}", fmt_time(p.t)))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("備註(可以留空):");
-                let r = ui.add(egui::TextEdit::singleline(&mut p.note).desired_width(280.0).char_limit(MAX_NOTE).hint_text("例如:精彩片段"));
+                ui.label(t!("備註(可以留空):", "Note (optional):"));
+                let r = ui.add(egui::TextEdit::singleline(&mut p.note).desired_width(280.0).char_limit(MAX_NOTE).hint_text(t!("例如:精彩片段", "e.g. great scene")));
                 if !p.focused {
                     r.request_focus();
                     p.focused = true;
@@ -258,14 +258,14 @@ impl App {
                     done = Some(true);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("儲存 (Enter)").clicked() {
+                    if ui.button(t!("儲存 (Enter)", "Save (Enter)")).clicked() {
                         done = Some(true);
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(t!("取消", "Cancel")).clicked() {
                         done = Some(false);
                     }
                 });
-                ui.label(RichText::new("Esc:不寫備註,直接儲存").small().weak());
+                ui.label(RichText::new(t!("Esc:不寫備註,直接儲存", "Esc: save without a note")).small().weak());
             });
         match done {
             Some(true) => {
@@ -288,7 +288,7 @@ impl App {
         let mut remove = None;
         let mut edit: Option<(f64, String)> = None;
         let screen = ctx.content_rect();
-        egui::Window::new("書籤")
+        egui::Window::new(t!("書籤", "Bookmarks"))
             .open(&mut open)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
@@ -296,24 +296,24 @@ impl App {
             .default_height(320.0)
             .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.st.loaded, egui::Button::new("＋ 在目前時間加書籤 (B)")).clicked() {
+                if ui.add_enabled(self.st.loaded, egui::Button::new(t!("＋ 在目前時間加書籤 (B)", "＋ Bookmark the current time (B)"))).clicked() {
                     self.bookmark_prompt();
                 }
             });
             ui.separator();
             if marks.is_empty() {
-                ui.label(RichText::new("這部影片還沒有書籤。").weak());
+                ui.label(RichText::new(t!("這部影片還沒有書籤。", "This video has no bookmarks yet.")).weak());
                 return;
             }
             egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                 for (i, m) in marks.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.button(fmt_time(m.t)).on_hover_text("跳到這裡").clicked() {
+                        if ui.button(fmt_time(m.t)).on_hover_text(t!("跳到這裡", "Jump here")).clicked() {
                             jump = Some(m.t);
                         }
                         let id = ui.make_persistent_id(("bm_note", i, (m.t * 1000.0) as i64));
                         let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| m.note.clone());
-                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(190.0).char_limit(MAX_NOTE).hint_text("備註"));
+                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(190.0).char_limit(MAX_NOTE).hint_text(t!("備註", "Note")));
                         if r.changed() {
                             ui.data_mut(|d| d.insert_temp(id, text.clone()));
                         }
@@ -321,13 +321,13 @@ impl App {
                             edit = Some((m.t, text.clone()));
                             ui.data_mut(|d| d.remove::<String>(id));
                         }
-                        if ui.small_button("刪除").clicked() {
+                        if ui.small_button(t!("刪除", "Delete")).clicked() {
                             remove = Some(m.t);
                         }
                     });
                 }
             });
-            ui.label(RichText::new("Ctrl+B / Ctrl+Shift+B:下一個 / 上一個書籤").small().weak());
+            ui.label(RichText::new(t!("Ctrl+B / Ctrl+Shift+B:下一個 / 上一個書籤", "Ctrl+B / Ctrl+Shift+B: next / previous bookmark")).small().weak());
         });
         if !open {
             self.show_bookmarks = false;
@@ -341,7 +341,7 @@ impl App {
         }
         if let Some(t) = remove {
             self.bookmarks.push(Op::Remove(key, t));
-            self.osd(format!("已刪除書籤 {}", fmt_time(t)));
+            self.osd(tf!("已刪除書籤 {}", "Bookmark deleted: {}", fmt_time(t)));
         }
     }
 }

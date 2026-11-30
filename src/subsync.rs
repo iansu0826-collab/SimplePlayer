@@ -57,13 +57,13 @@ impl App {
 
     pub(crate) fn nudge_sub_delay(&mut self, d: f64) {
         self.set_sub_delay(self.sub_delay + d);
-        self.osd(format!("字幕延遲 {:+.2} 秒", self.sub_delay));
+        self.osd(tf!("字幕延遲 {:+.2} 秒", "Subtitle delay {:+.2} s", self.sub_delay));
     }
 
     /// 下一句(dir=1)/ 上一句(dir=-1)在現在出現
     pub(crate) fn sub_step_align(&mut self, dir: i32) {
         if !self.st.loaded || self.sid == "no" {
-            self.osd("沒有開啟字幕");
+            self.osd(t!("沒有開啟字幕", "No subtitles open"));
             return;
         }
         if self.mpv.command(&["sub-step", &dir.to_string()]).is_ok() {
@@ -72,30 +72,30 @@ impl App {
                 self.sub_delay = d;
                 self.mpv.set_f64("secondary-sub-delay", d);
             }
-            self.osd(format!("{}在現在出現(字幕延遲 {:+.2} 秒)", if dir > 0 { "下一句" } else { "上一句" }, self.sub_delay));
+            self.osd(tf!("{}在現在出現(字幕延遲 {:+.2} 秒)", "{} appears now (subtitle delay {:+.2} s)", if dir > 0 { t!("下一句", "Next line") } else { t!("上一句", "Previous line") }, self.sub_delay));
         }
     }
 
     /// 目前顯示的這句改成從現在開始
     pub(crate) fn sub_align_current(&mut self) {
         let Some(start) = self.mpv.get_f64("sub-start").filter(|v| v.is_finite()) else {
-            self.osd("畫面上現在沒有字幕");
+            self.osd(t!("畫面上現在沒有字幕", "No subtitle on screen right now"));
             return;
         };
         let d = self.st.pos - to_display_time(start, self.sub_speed(), self.sub_delay);
         self.set_sub_delay(self.sub_delay + d);
-        self.osd(format!("目前這句改成從現在開始(字幕延遲 {:+.2} 秒)", self.sub_delay));
+        self.osd(tf!("目前這句改成從現在開始(字幕延遲 {:+.2} 秒)", "The current line now starts here (subtitle delay {:+.2} s)", self.sub_delay));
     }
 
     /// 記下校正點:目前顯示的這句「現在的位置是對的」
     pub(crate) fn sub_mark_point(&mut self, i: usize) {
         let Some(start) = self.mpv.get_f64("sub-start").filter(|v| v.is_finite()) else {
-            self.osd("請在畫面上有字幕、而且和聲音對齊時按");
+            self.osd(t!("請在畫面上有字幕、而且和聲音對齊時按", "Press while a subtitle is on screen and in sync with the audio"));
             return;
         };
         let p = SyncPoint { file_t: start, video_t: to_display_time(start, self.sub_speed(), self.sub_delay) };
         self.sync.points[i] = Some(p);
-        self.osd(format!("已記下校正點 {}:{}", i + 1, fmt_time(p.video_t)));
+        self.osd(tf!("已記下校正點 {}:{}", "Sync point {} recorded: {}", i + 1, fmt_time(p.video_t)));
     }
 
     pub(crate) fn sub_apply_two_point(&mut self) {
@@ -105,9 +105,9 @@ impl App {
                 self.mpv.set_f64("sub-speed", speed);
                 self.set_sub_delay(delay);
                 self.sync.speed = speed;
-                self.osd(format!("已校正:速度 ×{speed:.4},延遲 {delay:+.2} 秒"));
+                self.osd(tf!("已校正:速度 ×{speed:.4},延遲 {delay:+.2} 秒", "Corrected: speed ×{speed:.4}, delay {delay:+.2} s"));
             }
-            None => self.osd("兩個校正點要相隔 30 秒以上,而且速度差異在 ±20% 以內"),
+            None => self.osd(t!("兩個校正點要相隔 30 秒以上,而且速度差異在 ±20% 以內", "The two sync points must be at least 30 s apart, with a speed difference within ±20%")),
         }
     }
 
@@ -116,7 +116,7 @@ impl App {
         self.set_sub_delay(0.0);
         self.sync.points = [None, None];
         self.sync.speed = 1.0;
-        self.osd("字幕時間已重設");
+        self.osd(t!("字幕時間已重設", "Subtitle timing reset"));
     }
 
     /// 把目前的字幕(SRT / VTT)套用校正後另存
@@ -124,12 +124,12 @@ impl App {
         let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && t.id.to_string() == self.sid).cloned() else { return };
         let src = PathBuf::from(&t.external_filename);
         let Some(text) = subs::read_sub_text(&src) else {
-            self.osd("只能另存外部的 SRT / VTT 字幕");
+            self.osd(t!("只能另存外部的 SRT / VTT 字幕", "Only external SRT / VTT subtitles can be saved"));
             return;
         };
         let cues = subs::parse_srt_cues(&text);
         if cues.is_empty() {
-            self.osd("只能另存外部的 SRT / VTT 字幕");
+            self.osd(t!("只能另存外部的 SRT / VTT 字幕", "Only external SRT / VTT subtitles can be saved"));
             return;
         }
         let (speed, delay) = (self.sub_speed(), self.sub_delay);
@@ -143,14 +143,14 @@ impl App {
         {
             let dir = self.cur_path.as_ref().filter(|p| !is_url_path(p)).and_then(|p| p.parent().map(Path::to_path_buf));
             let stem = self.cur_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "subtitle".into());
-            let mut dlg = rfd::FileDialog::new().add_filter("SRT 字幕", &["srt"]).set_file_name(format!("{stem}.synced.srt"));
+            let mut dlg = rfd::FileDialog::new().add_filter(t!("SRT 字幕", "SRT subtitles"), &["srt"]).set_file_name(format!("{stem}.synced.srt"));
             if let Some(d) = dir {
                 dlg = dlg.set_directory(d);
             }
             if let Some(f) = dlg.save_file() {
                 match std::fs::write(&f, out.as_bytes()) {
-                    Ok(()) => self.osd("已另存校正後的字幕"),
-                    Err(e) => self.osd(format!("存檔失敗:{e}")),
+                    Ok(()) => self.osd(t!("已另存校正後的字幕", "Corrected subtitles saved")),
+                    Err(e) => self.osd(tf!("存檔失敗:{e}", "Save failed: {e}")),
                 }
             }
         }
@@ -166,13 +166,13 @@ impl App {
         let screen = ctx.content_rect();
         let speed = self.sub_speed();
         let mut act: Option<&str> = None;
-        egui::Window::new("字幕時間調整")
+        egui::Window::new(t!("字幕時間調整", "Subtitle timing"))
             .open(&mut open)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label(RichText::new(format!("字幕延遲 {:+.2} 秒  ·  速度 ×{speed:.4}", self.sub_delay)).strong());
+                ui.label(RichText::new(tf!("字幕延遲 {:+.2} 秒  ·  速度 ×{speed:.4}", "Subtitle delay {:+.2} s  ·  speed ×{speed:.4}", self.sub_delay)).strong());
                 ui.horizontal(|ui| {
                     for (label, d) in [("-1", -1.0), ("-0.5", -0.5), ("-0.1", -0.1), ("+0.1", 0.1), ("+0.5", 0.5), ("+1", 1.0)] {
                         if ui.button(label).clicked() {
@@ -180,47 +180,47 @@ impl App {
                         }
                     }
                 });
-                ui.label(RichText::new("負數 = 字幕提早出現,正數 = 延後").small().weak());
+                ui.label(RichText::new(t!("負數 = 字幕提早出現,正數 = 延後", "Negative = subtitles earlier, positive = later")).small().weak());
                 ui.separator();
-                ui.label(RichText::new("聽到台詞開始時按:").strong());
+                ui.label(RichText::new(t!("聽到台詞開始時按:", "Press when you hear a line start:")).strong());
                 ui.horizontal(|ui| {
-                    if ui.button("上一句在現在出現").on_hover_text("Ctrl+Shift+←").clicked() {
+                    if ui.button(t!("上一句在現在出現", "Previous line appears now")).on_hover_text("Ctrl+Shift+←").clicked() {
                         act = Some("prev");
                     }
-                    if ui.button("下一句在現在出現").on_hover_text("Ctrl+Shift+→").clicked() {
+                    if ui.button(t!("下一句在現在出現", "Next line appears now")).on_hover_text("Ctrl+Shift+→").clicked() {
                         act = Some("next");
                     }
                 });
-                if ui.button("目前這句從現在開始").on_hover_text("字幕比聲音早出現時用").clicked() {
+                if ui.button(t!("目前這句從現在開始", "Current line starts now")).on_hover_text(t!("字幕比聲音早出現時用", "Use when subtitles appear before the audio")).clicked() {
                     act = Some("cur");
                 }
                 ui.separator();
-                ui.label(RichText::new("兩點校正(越後面越不準時)").strong());
+                ui.label(RichText::new(t!("兩點校正(越後面越不準時)", "Two-point correction (when it drifts further later on)")).strong());
                 ui.label(
-                    RichText::new("1. 在影片前段用上面的按鈕對齊,畫面上有字幕時按「記下 1」\n2. 跳到後段再對齊一次,按「記下 2」\n3. 按「套用」:自動算出速度與延遲")
+                    RichText::new(t!("1. 在影片前段用上面的按鈕對齊,畫面上有字幕時按「記下 1」\n2. 跳到後段再對齊一次,按「記下 2」\n3. 按「套用」:自動算出速度與延遲", "1. Align near the start with the buttons above, then press 'Mark 1' while a subtitle is on screen\n2. Jump near the end, align again and press 'Mark 2'\n3. Press 'Apply' to compute the speed and delay"))
                         .small(),
                 );
                 ui.horizontal(|ui| {
                     for (i, pt) in self.sync.points.iter().enumerate() {
                         let label = match pt {
-                            Some(p) => format!("記下 {}({})", i + 1, fmt_time(p.video_t)),
-                            None => format!("記下 {}", i + 1),
+                            Some(p) => tf!("記下 {}({})", "Mark {} ({})", i + 1, fmt_time(p.video_t)),
+                            None => tf!("記下 {}", "Mark {}", i + 1),
                         };
                         if ui.button(label).clicked() {
                             act = Some(if i == 0 { "mark0" } else { "mark1" });
                         }
                     }
                     let ready = self.sync.points.iter().all(Option::is_some);
-                    if ui.add_enabled(ready, egui::Button::new("套用")).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(t!("套用", "Apply"))).clicked() {
                         act = Some("apply");
                     }
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("全部重設").clicked() {
+                    if ui.button(t!("全部重設", "Reset all")).clicked() {
                         act = Some("reset");
                     }
-                    if ui.button("另存校正後的字幕…").on_hover_text("把目前的 SRT / VTT 字幕套用延遲與速度後存成新檔").clicked() {
+                    if ui.button(t!("另存校正後的字幕…", "Save corrected subtitles…")).on_hover_text(t!("把目前的 SRT / VTT 字幕套用延遲與速度後存成新檔", "Save the current SRT / VTT subtitles with the delay and speed applied as a new file")).clicked() {
                         act = Some("save");
                     }
                 });

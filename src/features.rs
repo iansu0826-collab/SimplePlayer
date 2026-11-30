@@ -202,14 +202,14 @@ impl Track {
             extra.push(format!("{}ch", self.channels));
         }
         if self.external {
-            extra.push("外部".into());
+            extra.push(t!("外部", "external").into());
         }
         if self.default {
-            extra.push("預設".into());
+            extra.push(t!("預設", "default").into());
         }
         match self.yt {
-            YtSub::Asr => extra.push("語音辨識".into()),
-            YtSub::Mt => extra.push("YouTube 機器翻譯".into()),
+            YtSub::Asr => extra.push(t!("語音辨識", "speech recognition").into()),
+            YtSub::Mt => extra.push(t!("YouTube 機器翻譯", "YouTube machine translation").into()),
             _ => {}
         }
         if !extra.is_empty() {
@@ -388,18 +388,18 @@ impl App {
                 self.ab = (Some(pos), None);
                 self.mpv.set_str("ab-loop-a", &format!("{pos:.3}"));
                 self.mpv.set_str("ab-loop-b", "no");
-                self.osd(format!("A-B 循環:A = {}", fmt_time(pos)));
+                self.osd(tf!("A-B 循環:A = {}", "A-B loop: A = {}", fmt_time(pos)));
             }
             (Some(a), None) => {
                 let (a, b) = if pos > a + 0.2 { (a, pos) } else { (pos, a) };
                 if (b - a).abs() < 0.2 {
-                    self.osd("B 點需要和 A 點相隔一點時間");
+                    self.osd(t!("B 點需要和 A 點相隔一點時間", "Point B must be a little apart from point A"));
                     return;
                 }
                 self.ab = (Some(a), Some(b));
                 self.mpv.set_str("ab-loop-a", &format!("{a:.3}"));
                 self.mpv.set_str("ab-loop-b", &format!("{b:.3}"));
-                self.osd(format!("A-B 循環:{} → {}", fmt_time(a), fmt_time(b)));
+                self.osd(tf!("A-B 循環:{} → {}", "A-B loop: {} → {}", fmt_time(a), fmt_time(b)));
             }
             _ => self.ab_clear(true),
         }
@@ -410,7 +410,7 @@ impl App {
         self.mpv.set_str("ab-loop-a", "no");
         self.mpv.set_str("ab-loop-b", "no");
         if notify {
-            self.osd("已取消 A-B 循環");
+            self.osd(t!("已取消 A-B 循環", "A-B loop cleared"));
         }
     }
 
@@ -430,7 +430,7 @@ impl App {
         std::thread::spawn(move || {
             let res = (|| -> Result<String, String> {
                 let (w, h, rgba) = mpv.screenshot_raw()?;
-                let mut guard = clip.lock().map_err(|_| "剪貼簿鎖定失敗".to_string())?;
+                let mut guard = clip.lock().map_err(|_| t!("剪貼簿鎖定失敗", "Clipboard lock failed").to_string())?;
                 if guard.is_none() {
                     *guard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
                 }
@@ -439,11 +439,11 @@ impl App {
                     .unwrap()
                     .set_image(arboard::ImageData { width: w, height: h, bytes: std::borrow::Cow::Owned(rgba) })
                     .map_err(|e| e.to_string())?;
-                Ok(format!("已複製畫面 ({w}×{h})"))
+                Ok(tf!("已複製畫面 ({w}×{h})", "Frame copied ({w}×{h})"))
             })();
             let msg = match res {
                 Ok(m) => m,
-                Err(e) => format!("複製畫面失敗: {e}"),
+                Err(e) => tf!("複製畫面失敗: {e}", "Copying the frame failed: {e}"),
             };
             let _ = tx.send(ClipMsg(msg));
             busy.store(false, Ordering::Release);

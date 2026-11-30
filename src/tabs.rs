@@ -110,7 +110,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
         let name = clip_name(&ft.name);
         let idx = if items.is_empty() { 0 } else { ft.idx.min(items.len() - 1) };
         tabs.push(Tab {
-            name: if name.is_empty() { "播放清單".into() } else { name },
+            name: if name.is_empty() { t!("播放清單", "Playlist").into() } else { name },
             custom_name: ft.custom_name,
             saved: true,
             items,
@@ -157,7 +157,7 @@ impl App {
         // 保存的分頁只屬於第一個視窗;其他獨立視窗從空清單開始,避免多個視窗互相覆蓋 playlists.json
         let (tabs, active) = if crate::is_primary() { load() } else { (Vec::new(), 0) };
         if tabs.is_empty() {
-            self.tabs = vec![Tab::new("播放清單 1".into())];
+            self.tabs = vec![Tab::new(t!("播放清單 1", "Playlist 1").into())];
             self.play_tab = 0;
         } else {
             self.tabs = tabs;
@@ -237,7 +237,7 @@ impl App {
         }
         self.sync_play_tab();
         let n = self.tabs.len() + 1;
-        self.tabs.push(Tab::new(format!("播放清單 {n}")));
+        self.tabs.push(Tab::new(tf!("播放清單 {n}", "Playlist {n}")));
         self.play_tab = self.tabs.len() - 1;
         self.view_tab = self.play_tab;
         self.playlist.clear();
@@ -276,11 +276,11 @@ impl App {
 
     pub(crate) fn new_tab(&mut self) {
         if self.tabs.len() >= MAX_TABS {
-            self.osd(format!("分頁最多 {MAX_TABS} 個"));
+            self.osd(tf!("分頁最多 {MAX_TABS} 個", "At most {MAX_TABS} tabs"));
             return;
         }
         let n = self.tabs.len() + 1;
-        self.tabs.push(Tab::new(format!("播放清單 {n}")));
+        self.tabs.push(Tab::new(tf!("播放清單 {n}", "Playlist {n}")));
         self.view_tab = self.tabs.len() - 1;
         self.pl_dirty = true;
     }
@@ -292,7 +292,7 @@ impl App {
         let was_saved = self.tabs[i].saved;
         if self.tabs.len() == 1 {
             // 最後一個分頁:清空,不刪除
-            self.tabs[0] = Tab::new("播放清單 1".into());
+            self.tabs[0] = Tab::new(t!("播放清單 1", "Playlist 1").into());
             if self.play_tab == 0 {
                 self.playlist.clear();
                 self.idx = 0;
@@ -326,14 +326,14 @@ impl App {
 
     pub(crate) fn set_tab_saved(&mut self, i: usize, saved: bool) {
         if !crate::is_primary() {
-            self.osd("只有第一個播放器視窗可以保存播放清單");
+            self.osd(t!("只有第一個播放器視窗可以保存播放清單", "Only the first player window can save playlists"));
             return;
         }
         if let Some(t) = self.tabs.get_mut(i) {
             t.saved = saved;
         }
         self.save_tabs();
-        self.osd(if saved { "已保存這個播放清單,下次開啟時會還原" } else { "已取消保存這個播放清單" });
+        self.osd(if saved { t!("已保存這個播放清單,下次開啟時會還原", "This playlist is saved and will be restored next time") } else { t!("已取消保存這個播放清單", "This playlist is no longer saved") });
     }
 
     pub(crate) fn rename_tab(&mut self, i: usize, name: &str) {
@@ -381,7 +381,7 @@ impl App {
             return; // 上一次還在讀
         }
         self.sort_busy = true;
-        self.osd("正在讀取檔案時間…");
+        self.osd(t!("正在讀取檔案時間…", "Reading file times…"));
         let (tx, wake) = (self.sort_tx.clone(), self.wake.clone());
         let _ = std::thread::Builder::new().name("sort".into()).spawn(move || {
             let t0 = Instant::now();
@@ -408,7 +408,7 @@ impl App {
             self.tabs.get(d.tab).map(|t| t.items == d.original).unwrap_or(false)
         };
         if !unchanged {
-            self.osd("清單在排序期間有變更,已取消排序");
+            self.osd(t!("清單在排序期間有變更,已取消排序", "The list changed while sorting; sorting cancelled"));
             return;
         }
         if d.tab == self.play_tab {
@@ -429,9 +429,9 @@ impl App {
             self.tabs_dirty = Some(Instant::now());
         }
         self.osd(match d.key {
-            sort::SortKey::Random => "已隨機排序".to_string(),
-            sort::SortKey::Reverse => "已反轉順序".to_string(),
-            k => format!("已依{}排序", k.label()),
+            sort::SortKey::Random => t!("已隨機排序", "Shuffled").to_string(),
+            sort::SortKey::Reverse => t!("已反轉順序", "Order reversed").to_string(),
+            k => tf!("已依{}排序", "Sorted by {}", k.label()),
         });
     }
 

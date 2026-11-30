@@ -152,12 +152,12 @@ fn clip(s: &str, max: usize) -> String {
 /// 解析 `yt-dlp --flat-playlist -J` 的輸出。回傳(清單標題、影片、略過筆數)。
 pub fn parse_listing(json: &[u8], cap: usize) -> Result<(String, Vec<Entry>, usize), String> {
     if json.len() as u64 > MAX_JSON {
-        return Err("播放清單資料過大".into());
+        return Err(t!("播放清單資料過大", "The playlist data is too large").into());
     }
-    let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| "無法解析 yt-dlp 的輸出".to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| t!("無法解析 yt-dlp 的輸出", "Can't parse yt-dlp's output").to_string())?;
     let title = clip(v.get("title").and_then(|t| t.as_str()).unwrap_or(""), MAX_TITLE);
     let Some(items) = v.get("entries").and_then(|e| e.as_array()) else {
-        return Err("這個網址不是播放清單".into());
+        return Err(t!("這個網址不是播放清單", "This URL isn't a playlist").into());
     };
     let mut entries = Vec::new();
     let mut skipped = 0usize;
@@ -388,7 +388,7 @@ pub(crate) fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("無法執行 yt-dlp: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| tf!("無法執行 yt-dlp: {e}", "Can't run yt-dlp: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let tree = Arc::new(ProcTree {
@@ -440,16 +440,16 @@ pub(crate) fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url
     done.store(true, Ordering::Release);
     let err_line = err_thread.and_then(|t| t.join().ok()).unwrap_or_default();
     if cancel.load(Ordering::Acquire) {
-        return Err("已取消".into());
+        return Err(t!("已取消", "Cancelled").into());
     }
     if timed_out.load(Ordering::Acquire) {
-        return Err("yt-dlp 執行逾時".into());
+        return Err(t!("yt-dlp 執行逾時", "yt-dlp timed out").into());
     }
     if too_big {
-        return Err("yt-dlp 輸出的資料過大".into());
+        return Err(t!("yt-dlp 輸出的資料過大", "yt-dlp's output is too large").into());
     }
     if !status.map(|s| s.success()).unwrap_or(false) || out.is_empty() {
-        return Err(if err_line.is_empty() { "yt-dlp 執行失敗".into() } else { err_line });
+        return Err(if err_line.is_empty() { t!("yt-dlp 執行失敗", "yt-dlp failed").into() } else { err_line });
     }
     Ok(out)
 }
@@ -577,19 +577,19 @@ fn prefetch_args(format: &str) -> Vec<String> {
 /// 檢查預先解析的結果:必須是這部影片(ID 相符)、是單一影片、有可用的格式
 pub fn validate_info(json: &[u8], id: &str) -> Result<(), String> {
     if json.len() as u64 > MAX_JSON {
-        return Err("資料過大".into());
+        return Err(t!("資料過大", "The data is too large").into());
     }
-    let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| "不是有效的 JSON".to_string())?;
+    let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| t!("不是有效的 JSON", "Not valid JSON").to_string())?;
     if v.get("id").and_then(|i| i.as_str()) != Some(id) {
-        return Err("影片 ID 不符".into());
+        return Err(t!("影片 ID 不符", "Video ID mismatch").into());
     }
     if let Some(t) = v.get("_type").and_then(|t| t.as_str()) {
         if t != "video" {
-            return Err(format!("不是單一影片({t})"));
+            return Err(tf!("不是單一影片({t})", "Not a single video ({t})"));
         }
     }
     if v.get("formats").and_then(|f| f.as_array()).map(|f| f.is_empty()).unwrap_or(true) {
-        return Err("沒有可用的格式".into());
+        return Err(t!("沒有可用的格式", "No usable formats").into());
     }
     Ok(())
 }

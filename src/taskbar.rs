@@ -164,16 +164,16 @@ mod imp {
             let flags = |on: bool| if on { THBF_ENABLED } else { THBF_DISABLED };
             let mask = THB_ICON | THB_TOOLTIP | THB_FLAGS;
             [
-                THUMBBUTTON { dwMask: mask, iId: BTN_PREV as u32, hIcon: self.icons[0], szTip: tip("上一個"), dwFlags: flags(prev), ..Default::default() },
+                THUMBBUTTON { dwMask: mask, iId: BTN_PREV as u32, hIcon: self.icons[0], szTip: tip(t!("上一個", "Previous")), dwFlags: flags(prev), ..Default::default() },
                 THUMBBUTTON {
                     dwMask: mask,
                     iId: BTN_PLAY as u32,
                     hIcon: if playing { self.icons[2] } else { self.icons[1] },
-                    szTip: tip(if playing { "暫停" } else { "播放" }),
+                    szTip: tip(if playing { t!("暫停", "Pause") } else { t!("播放", "Play") }),
                     dwFlags: THBF_ENABLED,
                     ..Default::default()
                 },
-                THUMBBUTTON { dwMask: mask, iId: BTN_NEXT as u32, hIcon: self.icons[3], szTip: tip("下一個"), dwFlags: flags(next), ..Default::default() },
+                THUMBBUTTON { dwMask: mask, iId: BTN_NEXT as u32, hIcon: self.icons[3], szTip: tip(t!("下一個", "Next")), dwFlags: flags(next), ..Default::default() },
             ]
         }
 

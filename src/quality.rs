@@ -27,7 +27,7 @@ impl App {
             failed.push("deband".into());
         }
         if !failed.is_empty() {
-            self.osd(format!("部分畫質選項不支援: {}", failed.join(", ")));
+            self.osd(tf!("部分畫質選項不支援: {}", "Some quality options aren't supported: {}", failed.join(", ")));
         }
         self.redraw.store(true, Ordering::Release);
     }
@@ -45,7 +45,7 @@ impl App {
         if self.mpv.set_str("af", &af) {
             self.eq_in_chain = af.contains("@eq:");
         } else {
-            self.osd("音訊濾鏡無法套用");
+            self.osd(t!("音訊濾鏡無法套用", "The audio filter couldn't be applied"));
         }
         self.agc_reset();
     }
@@ -159,61 +159,61 @@ impl App {
                 self.load_start = format!("{pos:.3}");
                 let _ = self.loadfile(&p);
                 self.st.loaded = false;
-                self.osd("以新畫質重新載入串流…");
+                self.osd(t!("以新畫質重新載入串流…", "Reloading the stream at the new quality…"));
             }
         }
     }
 
     pub(crate) fn quality_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("畫面", |ui| {
+        ui.menu_button(t!("畫面", "Video"), |ui| {
             ui.set_min_width(240.0);
             self.transform_menu(ui);
             ui.separator();
-            ui.label(RichText::new("渲染品質").strong());
+            ui.label(RichText::new(t!("渲染品質", "Rendering quality")).strong());
             let mut q = self.settings.render_quality.clone();
-            ui.radio_value(&mut q, "fast".to_string(), "流暢(低耗電,適合弱顯示卡)");
-            ui.radio_value(&mut q, "standard".to_string(), "標準(mpv 預設)");
-            ui.radio_value(&mut q, "high".to_string(), "高品質(較耗顯示卡)");
+            ui.radio_value(&mut q, "fast".to_string(), t!("流暢(低耗電,適合弱顯示卡)", "Smooth (low power, for weaker GPUs)"));
+            ui.radio_value(&mut q, "standard".to_string(), t!("標準(mpv 預設)", "Standard (mpv default)"));
+            ui.radio_value(&mut q, "high".to_string(), t!("高品質(較耗顯示卡)", "High quality (heavier on the GPU)"));
             if q != self.settings.render_quality {
                 self.settings.render_quality = q;
                 self.apply_quality();
                 self.settings.save();
             }
             let mut db = self.settings.deband;
-            if ui.checkbox(&mut db, "去色帶(改善漸層的條紋)").changed() {
+            if ui.checkbox(&mut db, t!("去色帶(改善漸層的條紋)", "Deband (reduces banding in gradients)")).changed() {
                 self.settings.deband = db;
                 self.apply_quality();
                 self.settings.save();
             }
             ui.separator();
 
-            ui.label(RichText::new("串流畫質(YouTube 等)").strong());
+            ui.label(RichText::new(t!("串流畫質(YouTube 等)", "Stream quality (YouTube etc.)")).strong());
             let mut sq = self.settings.stream_quality.clone();
             for (v, l) in [
-                ("best", "最佳"),
+                ("best", t!("最佳", "Best")),
                 ("2160", "2160p (4K)"),
                 ("1440", "1440p"),
                 ("1080", "1080p"),
                 ("720", "720p"),
                 ("480", "480p"),
-                ("audio", "僅音訊"),
+                ("audio", t!("僅音訊", "Audio only")),
             ] {
                 ui.radio_value(&mut sq, v.to_string(), l);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("AV1 編碼").strong());
+            ui.label(RichText::new(t!("AV1 編碼", "AV1 codec")).strong());
             let mut am = self.settings.av1_mode.clone();
-            ui.radio_value(&mut am, "auto".to_string(), "自動(顯示卡不能硬體解碼時避開)");
-            ui.radio_value(&mut am, "avoid".to_string(), "一律避開");
-            ui.radio_value(&mut am, "allow".to_string(), "不避開");
+            ui.radio_value(&mut am, "auto".to_string(), t!("自動(顯示卡不能硬體解碼時避開)", "Auto (avoid when the GPU can't hardware-decode it)"));
+            ui.radio_value(&mut am, "avoid".to_string(), t!("一律避開", "Always avoid"));
+            ui.radio_value(&mut am, "allow".to_string(), t!("不避開", "Don't avoid"));
             let via = self.settings.av1_hw_via.as_str();
             let status = match (self.settings.av1_hw, self.settings.av1_hw_gpu == self.gl_renderer) {
-                (Some(true), true) => "這張顯示卡:可以硬體解碼 AV1",
+                (Some(true), true) => t!("這張顯示卡:可以硬體解碼 AV1", "This GPU: can hardware-decode AV1"),
                 (Some(false), true) if via.starts_with("nvdec") || via.starts_with("cuda") => {
-                    "AV1 只能交給 NVIDIA 獨顯解碼(會喚醒獨顯、較耗電):自動模式會避開"
+                    t!("AV1 只能交給 NVIDIA 獨顯解碼(會喚醒獨顯、較耗電):自動模式會避開", "AV1 can only be decoded by the NVIDIA discrete GPU (wakes it up, uses more power): auto mode avoids it")
                 }
-                (Some(false), true) => "這張顯示卡:無法硬體解碼 AV1(自動模式會避開)",
-                _ => "這張顯示卡:尚未偵測(第一次播放 AV1 串流時偵測)",
+                (Some(false), true) => t!("這張顯示卡:無法硬體解碼 AV1(自動模式會避開)", "This GPU: can't hardware-decode AV1 (auto mode avoids it)"),
+                _ => t!("這張顯示卡:尚未偵測(第一次播放 AV1 串流時偵測)", "This GPU: not detected yet (detected the first time an AV1 stream plays)"),
             };
             ui.label(RichText::new(status).small().weak());
             if sq != self.settings.stream_quality || am != self.settings.av1_mode {
@@ -225,16 +225,16 @@ impl App {
             }
             ui.separator();
 
-            ui.label(RichText::new("畫面調整").strong());
+            ui.label(RichText::new(t!("畫面調整", "Picture adjustments")).strong());
             let mut changed = false;
-            for (i, name) in ["亮度", "對比", "飽和度", "Gamma"].iter().enumerate() {
+            for (i, name) in [t!("亮度", "Brightness"), t!("對比", "Contrast"), t!("飽和度", "Saturation"), "Gamma"].iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(format!("{name:<4}"));
                     ui.spacing_mut().slider_width = 150.0;
                     changed |= ui.add(Slider::new(&mut self.adjust[i], -50.0..=50.0).step_by(1.0)).changed();
                 });
             }
-            if ui.button("重設畫面調整").clicked() {
+            if ui.button(t!("重設畫面調整", "Reset picture adjustments")).clicked() {
                 self.adjust = [0.0; 4];
                 changed = true;
             }

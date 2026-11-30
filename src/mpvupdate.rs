@@ -50,15 +50,15 @@ pub fn same_build(local: &str, remote: &str) -> bool {
 }
 
 pub fn parse_release(json: &str) -> Result<Release, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "GitHub 回應格式錯誤".to_string())?;
-    let assets = v["assets"].as_array().ok_or("發行版沒有檔案")?;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| t!("GitHub 回應格式錯誤", "Invalid response from GitHub").to_string())?;
+    let assets = v["assets"].as_array().ok_or(t!("發行版沒有檔案", "The release has no files"))?;
     let a = assets
         .iter()
         .find(|a| a["name"].as_str().map(|n| parse_asset_name(n).is_some()).unwrap_or(false))
-        .ok_or("找不到 mpv-dev-x86_64 檔案")?;
+        .ok_or(t!("找不到 mpv-dev-x86_64 檔案", "mpv-dev-x86_64 file not found"))?;
     let name = a["name"].as_str().unwrap_or_default().to_string();
-    let (_, git) = parse_asset_name(&name).ok_or("檔名格式不符")?;
-    let url = a["browser_download_url"].as_str().filter(|u| u.starts_with("https://github.com/")).ok_or("下載網址不正確")?.to_string();
+    let (_, git) = parse_asset_name(&name).ok_or(t!("檔名格式不符", "Unexpected file name format"))?;
+    let url = a["browser_download_url"].as_str().filter(|u| u.starts_with("https://github.com/")).ok_or(t!("下載網址不正確", "Invalid download URL"))?.to_string();
     let sha256 = a["digest"]
         .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
@@ -94,11 +94,11 @@ pub fn fetch_latest() -> Result<Release, String> {
         .header("User-Agent", &user_agent())
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("無法連線到 GitHub:{e}"))?;
+        .map_err(|e| tf!("無法連線到 GitHub:{e}", "Can't connect to GitHub: {e}"))?;
     let status = r.status().as_u16();
     let body = r.body_mut().with_config().limit(4 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
     if status != 200 {
-        return Err(format!("GitHub 回應 HTTP {status}{}", if status == 403 { "(查詢太頻繁,請稍後再試)" } else { "" }));
+        return Err(tf!("GitHub 回應 HTTP {status}{}", "GitHub returned HTTP {status}{}", if status == 403 { t!("(查詢太頻繁,請稍後再試)", " (too many requests, try again later)") } else { "" }));
     }
     parse_release(&body)
 }
@@ -113,20 +113,20 @@ pub fn hex(b: &[u8]) -> String {
 
 /// 下載、驗證、解出 DLL,存成 libmpv-2.dll.new
 pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
-    let dir = exe_dir().ok_or("找不到播放器資料夾")?;
+    let dir = exe_dir().ok_or(t!("找不到播放器資料夾", "Player folder not found"))?;
     let Some(want) = rel.sha256.clone() else {
-        return Err("GitHub 沒有公布這個檔案的 SHA-256,為了安全不自動更新;請重新執行 build.bat".into());
+        return Err(t!("GitHub 沒有公布這個檔案的 SHA-256,為了安全不自動更新;請重新執行 build.bat", "GitHub didn't publish a SHA-256 for this file, so it won't be updated automatically for safety; run build.bat again").into());
     };
-    let mut r = agent().get(&rel.url).header("User-Agent", &user_agent()).call().map_err(|e| format!("下載失敗:{e}"))?;
+    let mut r = agent().get(&rel.url).header("User-Agent", &user_agent()).call().map_err(|e| tf!("下載失敗:{e}", "Download failed: {e}"))?;
     if r.status().as_u16() != 200 {
-        return Err(format!("下載失敗 HTTP {}", r.status().as_u16()));
+        return Err(tf!("下載失敗 HTTP {}", "Download failed HTTP {}", r.status().as_u16()));
     }
     let total = rel.size;
     let mut body = r.body_mut().with_config().limit(MAX_ARCHIVE).reader();
     let mut data = Vec::with_capacity(total.min(MAX_ARCHIVE) as usize);
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = body.read(&mut buf).map_err(|e| format!("下載失敗:{e}"))?;
+        let n = body.read(&mut buf).map_err(|e| tf!("下載失敗:{e}", "Download failed: {e}"))?;
         if n == 0 {
             break;
         }
@@ -135,10 +135,10 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
     }
     let got = hex(&Sha256::digest(&data));
     if got != want {
-        return Err(format!("SHA-256 不符,已放棄(預期 {want},實際 {got})"));
+        return Err(tf!("SHA-256 不符,已放棄(預期 {want},實際 {got})", "SHA-256 mismatch, abandoned (expected {want}, got {got})"));
     }
     let mut dll: Option<Vec<u8>> = None;
-    let mut reader = sevenz_rust2::ArchiveReader::new(std::io::Cursor::new(data), sevenz_rust2::Password::empty()).map_err(|e| format!("無法解開壓縮檔:{e}"))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(std::io::Cursor::new(data), sevenz_rust2::Password::empty()).map_err(|e| tf!("無法解開壓縮檔:{e}", "Can't extract the archive: {e}"))?;
     reader
         .for_each_entries(|entry, rd| {
             let name = entry.name().rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
@@ -152,13 +152,13 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
             std::io::copy(rd, &mut std::io::sink())?;
             Ok(true)
         })
-        .map_err(|e| format!("無法解開壓縮檔:{e}"))?;
-    let dll = dll.ok_or("壓縮檔裡沒有 libmpv-2.dll")?;
+        .map_err(|e| tf!("無法解開壓縮檔:{e}", "Can't extract the archive: {e}"))?;
+    let dll = dll.ok_or(t!("壓縮檔裡沒有 libmpv-2.dll", "The archive has no libmpv-2.dll"))?;
     if dll.len() < 1024 * 1024 || &dll[..2] != b"MZ" {
-        return Err("解出的 libmpv-2.dll 不正確".into());
+        return Err(t!("解出的 libmpv-2.dll 不正確", "The extracted libmpv-2.dll is invalid").into());
     }
     let out = dir.join("libmpv-2.dll.new");
-    std::fs::write(&out, &dll).map_err(|e| format!("無法寫入 {}:{e}(播放器資料夾可能沒有寫入權限)", out.display()))?;
+    std::fs::write(&out, &dll).map_err(|e| tf!("無法寫入 {}:{e}(播放器資料夾可能沒有寫入權限)", "Can't write {}: {e} (the player folder may not be writable)", out.display()))?;
     Ok(out)
 }
 
@@ -231,7 +231,7 @@ impl App {
             return;
         }
         self.upd.busy = true;
-        self.upd.status = "檢查中…".into();
+        self.upd.status = t!("檢查中…", "Checking…").into();
         let tx = self.upd.tx.clone();
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new().name("mpv-update".into()).spawn(move || {
@@ -243,7 +243,7 @@ impl App {
     pub(crate) fn mpv_download_update(&mut self) {
         let Some(rel) = self.upd.release.clone() else { return };
         self.upd.busy = true;
-        self.upd.status = "下載中…".into();
+        self.upd.status = t!("下載中…", "Downloading…").into();
         let tx = self.upd.tx.clone();
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new().name("mpv-update-dl".into()).spawn(move || {
@@ -281,9 +281,9 @@ impl App {
                         Ok(rel) => {
                             let local = self.mpv_git().unwrap_or_default();
                             let newer = !same_build(&local, &rel.git);
-                            self.upd.status = if newer { format!("有新版:{}", rel.asset_name) } else { "已經是最新版".into() };
+                            self.upd.status = if newer { tf!("有新版:{}", "New version available: {}", rel.asset_name) } else { t!("已經是最新版", "Already up to date").into() };
                             if newer && auto {
-                                self.osd("libmpv 有新版,可在「設定 → 進階」更新");
+                                self.osd(t!("libmpv 有新版,可在「設定 → 進階」更新", "A new libmpv is available; update it in Settings → Advanced"));
                             }
                             self.upd.release = newer.then_some(rel);
                         }
@@ -299,7 +299,7 @@ impl App {
                     match r {
                         Ok(_) => {
                             self.upd.ready = true;
-                            self.upd.status = "已下載並驗證,下次啟動播放器時換上新版。".into();
+                            self.upd.status = t!("已下載並驗證,下次啟動播放器時換上新版。", "Downloaded and verified; the new version is used the next time the player starts.").into();
                         }
                         Err(e) => self.upd.status = e,
                     }
@@ -310,19 +310,19 @@ impl App {
 
     /// 設定視窗「進階」分頁
     pub(crate) fn mpv_update_ui(&mut self, ui: &mut egui::Ui) {
-        crate::settingswin::section(ui, "播放核心(libmpv)");
+        crate::settingswin::section(ui, t!("播放核心(libmpv)", "Playback core (libmpv)"));
         let ver = self.mpv.get_string("mpv-version").unwrap_or_default();
         let ff = self.mpv.get_string("ffmpeg-version").unwrap_or_default();
-        crate::settingswin::note(ui, format!("目前:{ver}\nFFmpeg:{ff}"));
+        crate::settingswin::note(ui, tf!("目前:{ver}\nFFmpeg:{ff}", "Current: {ver}\nFFmpeg: {ff}"));
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.upd.busy, egui::Button::new("檢查新版本")).clicked() {
+            if ui.add_enabled(!self.upd.busy, egui::Button::new(t!("檢查新版本", "Check for updates"))).clicked() {
                 self.mpv_check_update();
             }
             if self.upd.busy {
                 ui.spinner();
             }
             let mut w = self.settings.mpv_update_weekly;
-            if ui.checkbox(&mut w, "每週自動檢查").changed() {
+            if ui.checkbox(&mut w, t!("每週自動檢查", "Check weekly")).changed() {
                 self.settings.mpv_update_weekly = w;
                 self.settings.save();
             }
@@ -337,20 +337,20 @@ impl App {
         if let Some(rel) = self.upd.release.clone() {
             if !self.upd.ready {
                 ui.horizontal(|ui| {
-                    let label = if rel.size > 0 { format!("下載並更新({:.0} MB)", rel.size as f64 / 1e6) } else { "下載並更新".into() };
+                    let label = if rel.size > 0 { tf!("下載並更新({:.0} MB)", "Download and update ({:.0} MB)", rel.size as f64 / 1e6) } else { t!("下載並更新", "Download and update").into() };
                     if ui.add_enabled(!self.upd.busy, egui::Button::new(label)).clicked() {
                         self.mpv_download_update();
                     }
-                    ui.hyperlink_to("發行頁面", &rel.page);
+                    ui.hyperlink_to(t!("發行頁面", "Release page"), &rel.page);
                 });
-            } else if ui.button("立即重新啟動以套用").clicked() {
+            } else if ui.button(t!("立即重新啟動以套用", "Restart now to apply")).clicked() {
                 let ctx = ui.ctx().clone();
                 self.restart_app(&ctx);
             }
         }
         crate::settingswin::note(
             ui,
-            "影片解碼由 libmpv(內含 FFmpeg)負責,是最大的攻擊面,建議定期更新。來源是 GitHub 上的 shinchiro/mpv-winbuild-cmake,下載後比對 GitHub 公布的 SHA-256;下次啟動時先確認新版能載入才換上,舊版保留為 libmpv-2.dll.old。",
+            t!("影片解碼由 libmpv(內含 FFmpeg)負責,是最大的攻擊面,建議定期更新。來源是 GitHub 上的 shinchiro/mpv-winbuild-cmake,下載後比對 GitHub 公布的 SHA-256;下次啟動時先確認新版能載入才換上,舊版保留為 libmpv-2.dll.old。", "Video decoding is done by libmpv (which includes FFmpeg), the largest attack surface, so update it regularly. It comes from shinchiro/mpv-winbuild-cmake on GitHub and is checked against the SHA-256 published there; on the next start the new version replaces the old one only after it loads successfully, and the old one is kept as libmpv-2.dll.old."),
         );
     }
 }

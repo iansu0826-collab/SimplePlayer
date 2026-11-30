@@ -249,7 +249,7 @@ macro_rules! api {
                 $(
                     let $name: $ty = *lib
                         .get::<$ty>(concat!(stringify!($name), "\0").as_bytes())
-                        .map_err(|e| format!("找不到函式 {}: {}", stringify!($name), e))?;
+                        .map_err(|e| tf!("找不到函式 {}: {}", "Function {} not found: {}", stringify!($name), e))?;
                 )*
                 Ok(Self { _lib: lib, $($name,)* })
             }
@@ -324,8 +324,8 @@ pub fn load_api() -> Result<Arc<Api>, String> {
             Err(e) => errs.push(format!("{}: {}", c.display(), e)),
         }
     }
-    Err(format!(
-        "無法載入 libmpv。請確認 {} 與執行檔放在同一個資料夾。\n\n已嘗試:\n{}",
+    Err(tf!(
+        "無法載入 libmpv。請確認 {} 與執行檔放在同一個資料夾。\n\n已嘗試:\n{}", "Can't load libmpv. Make sure {} is in the same folder as the program.\n\nTried:\n{}",
         names.join(" / "),
         errs.join("\n")
     ))
@@ -350,7 +350,7 @@ impl Mpv {
     pub fn new(api: Arc<Api>) -> Result<Self, String> {
         let h = unsafe { (api.mpv_create)() };
         if h.is_null() {
-            return Err("mpv_create 失敗".into());
+            return Err(t!("mpv_create 失敗", "mpv_create failed").into());
         }
         Ok(Self { api, h })
     }
@@ -359,7 +359,7 @@ impl Mpv {
         unsafe {
             let p = (self.api.mpv_error_string)(code);
             if p.is_null() {
-                format!("錯誤碼 {code}")
+                tf!("錯誤碼 {code}", "error code {code}")
             } else {
                 CStr::from_ptr(p).to_string_lossy().into_owned()
             }
@@ -376,7 +376,7 @@ impl Mpv {
     pub fn initialize(&self) -> Result<(), String> {
         let r = unsafe { (self.api.mpv_initialize)(self.h) };
         if r < 0 {
-            Err(format!("mpv_initialize 失敗: {}", self.err_str(r)))
+            Err(tf!("mpv_initialize 失敗: {}", "mpv_initialize failed: {}", self.err_str(r)))
         } else {
             Ok(())
         }
@@ -535,14 +535,14 @@ impl Drop for Mpv {
 
 unsafe fn parse_screenshot_node(node: &Node) -> Result<(usize, usize, Vec<u8>), String> {
     if node.format != FMT_NODE_MAP || node.u.list.is_null() {
-        return Err("screenshot-raw 回傳格式不是 map".into());
+        return Err(t!("screenshot-raw 回傳格式不是 map", "screenshot-raw didn't return a map").into());
     }
     let list = &*node.u.list;
     let (mut w, mut h, mut stride) = (0i64, 0i64, 0i64);
     let mut fmt = String::new();
     let mut data: Option<(*const u8, usize)> = None;
     if list.num > 0 && (list.keys.is_null() || list.values.is_null()) {
-        return Err("screenshot-raw 回傳資料不完整".into());
+        return Err(t!("screenshot-raw 回傳資料不完整", "screenshot-raw returned incomplete data").into());
     }
     for i in 0..list.num.clamp(0, 64) as isize {
         let kp = *list.keys.offset(i);
@@ -565,9 +565,9 @@ unsafe fn parse_screenshot_node(node: &Node) -> Result<(usize, usize, Vec<u8>), 
             _ => {}
         }
     }
-    let (ptr, size) = data.ok_or("screenshot-raw 沒有資料")?;
+    let (ptr, size) = data.ok_or(t!("screenshot-raw 沒有資料", "screenshot-raw returned no data"))?;
     if ptr.is_null() || w <= 0 || h <= 0 || stride <= 0 {
-        return Err(format!("screenshot-raw 尺寸異常: {w}x{h} stride={stride}"));
+        return Err(tf!("screenshot-raw 尺寸異常: {w}x{h} stride={stride}", "screenshot-raw has an unexpected size: {w}x{h} stride={stride}"));
     }
     let (w, h, stride) = (w as usize, h as usize, stride as usize);
     // 上限約 7000 萬像素(8K×8K),避免畸形影片讓程式配置數 GB 記憶體
@@ -580,12 +580,12 @@ unsafe fn parse_screenshot_node(node: &Node) -> Result<(usize, usize, Vec<u8>), 
         && matches!(row_bytes, Some(rb) if stride >= rb)
         && matches!(need, Some(n) if n <= size);
     if !ok {
-        return Err(format!("screenshot-raw 尺寸異常: {w}x{h} stride={stride} size={size}"));
+        return Err(tf!("screenshot-raw 尺寸異常: {w}x{h} stride={stride} size={size}", "screenshot-raw has an unexpected size: {w}x{h} stride={stride} size={size}"));
     }
     let src = std::slice::from_raw_parts(ptr, size);
     let swap_rb = matches!(fmt.as_str(), "bgr0" | "bgra");
     if !swap_rb && !matches!(fmt.as_str(), "rgb0" | "rgba") {
-        return Err(format!("不支援的 screenshot 格式: {fmt}"));
+        return Err(tf!("不支援的 screenshot 格式: {fmt}", "Unsupported screenshot format: {fmt}"));
     }
     let mut out = vec![255u8; w * h * 4];
     for y in 0..h {
@@ -644,7 +644,7 @@ impl RenderContext {
         ];
         let r = unsafe { (api.mpv_render_context_create)(&mut ctx, mpv.h, params.as_mut_ptr()) };
         if r < 0 || ctx.is_null() {
-            return Err(format!("mpv_render_context_create 失敗: {}", mpv.err_str(r)));
+            return Err(tf!("mpv_render_context_create 失敗: {}", "mpv_render_context_create failed: {}", mpv.err_str(r)));
         }
         Ok(Self { api, ctx })
     }
@@ -682,7 +682,7 @@ impl RenderContext {
         ];
         let r = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };
         if r < 0 {
-            Err(format!("render 失敗 ({r})"))
+            Err(tf!("render 失敗 ({r})", "render failed ({r})"))
         } else {
             Ok(())
         }

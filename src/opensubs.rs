@@ -28,7 +28,7 @@ fn user_agent() -> String {
 /// OpenSubtitles 雜湊:檔案大小 + 檔頭 64 KB 與檔尾 64 KB 的 64 位元小端整數總和(溢位捨去)
 pub fn hash_reader<R: Read + Seek>(r: &mut R, size: u64) -> std::io::Result<String> {
     if size < CHUNK * 2 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "檔案太小"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, t!("檔案太小", "File too small")));
     }
     let mut h = size;
     let mut buf = vec![0u8; CHUNK as usize];
@@ -173,8 +173,8 @@ pub fn search_url(q: &Query) -> String {
 
 /// 解析搜尋結果並排序:符合檔案雜湊 → 語言偏好順序 → 下載次數
 pub fn parse_results(json: &str, langs: &[String]) -> Result<Vec<Hit>, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "回應格式錯誤".to_string())?;
-    let data = v.get("data").and_then(|d| d.as_array()).ok_or("回應沒有資料")?;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| t!("回應格式錯誤", "Invalid response format").to_string())?;
+    let data = v.get("data").and_then(|d| d.as_array()).ok_or(t!("回應沒有資料", "The response has no data"))?;
     let mut hits = Vec::new();
     for d in data.iter().take(200) {
         let a = &d["attributes"];
@@ -211,12 +211,12 @@ fn api_error(status: u16, body: &str) -> String {
         .and_then(|v| v.get("message").or_else(|| v.get("errors").and_then(|e| e.get(0))).and_then(|m| m.as_str().map(str::to_string)))
         .unwrap_or_default();
     let hint = match status {
-        401 | 403 => "API 金鑰無效",
-        406 | 429 if msg.to_lowercase().contains("download") || status == 406 => "今天的下載次數已用完",
-        429 => "請求太頻繁,請稍後再試",
+        401 | 403 => t!("API 金鑰無效", "Invalid API key"),
+        406 | 429 if msg.to_lowercase().contains("download") || status == 406 => t!("今天的下載次數已用完", "Today's download quota is used up"),
+        429 => t!("請求太頻繁,請稍後再試", "Too many requests, try again later"),
         _ => "",
     };
-    format!("OpenSubtitles 錯誤 HTTP {status} {hint} {}", features::clip_text(&msg, 160)).trim().to_string()
+    tf!("OpenSubtitles 錯誤 HTTP {status} {hint} {}", "OpenSubtitles error HTTP {status} {hint} {}", features::clip_text(&msg, 160)).trim().to_string()
 }
 
 pub fn search(key: &str, q: &Query) -> Result<Vec<Hit>, String> {
@@ -225,7 +225,7 @@ pub fn search(key: &str, q: &Query) -> Result<Vec<Hit>, String> {
         .header("Api-Key", key)
         .header("User-Agent", &user_agent())
         .call()
-        .map_err(|e| format!("無法連線到 OpenSubtitles:{e}"))?;
+        .map_err(|e| tf!("無法連線到 OpenSubtitles:{e}", "Can't connect to OpenSubtitles: {e}"))?;
     let status = r.status().as_u16();
     let body = r.body_mut().with_config().limit(MAX_JSON).read_to_string().map_err(|e| e.to_string())?;
     if status != 200 {
@@ -263,22 +263,22 @@ pub fn download(key: &str, hit: &Hit, video_stem: &str) -> Result<(PathBuf, Opti
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .send(serde_json::json!({ "file_id": hit.file_id }).to_string())
-        .map_err(|e| format!("無法連線到 OpenSubtitles:{e}"))?;
+        .map_err(|e| tf!("無法連線到 OpenSubtitles:{e}", "Can't connect to OpenSubtitles: {e}"))?;
     let status = r.status().as_u16();
     let body = r.body_mut().with_config().limit(MAX_JSON).read_to_string().map_err(|e| e.to_string())?;
     if status != 200 {
         return Err(api_error(status, &body));
     }
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "回應格式錯誤".to_string())?;
-    let link = v["link"].as_str().filter(|l| l.starts_with("https://")).ok_or("回應沒有下載網址")?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| t!("回應格式錯誤", "Invalid response format").to_string())?;
+    let link = v["link"].as_str().filter(|l| l.starts_with("https://")).ok_or(t!("回應沒有下載網址", "The response has no download link"))?;
     let remaining = v["remaining"].as_i64();
-    let mut r = a.get(link).header("User-Agent", &user_agent()).call().map_err(|e| format!("下載失敗:{e}"))?;
+    let mut r = a.get(link).header("User-Agent", &user_agent()).call().map_err(|e| tf!("下載失敗:{e}", "Download failed: {e}"))?;
     if r.status().as_u16() != 200 {
-        return Err(format!("下載失敗 HTTP {}", r.status().as_u16()));
+        return Err(tf!("下載失敗 HTTP {}", "Download failed HTTP {}", r.status().as_u16()));
     }
-    let bytes = r.body_mut().with_config().limit(MAX_SUB).read_to_vec().map_err(|e| format!("下載失敗:{e}"))?;
+    let bytes = r.body_mut().with_config().limit(MAX_SUB).read_to_vec().map_err(|e| tf!("下載失敗:{e}", "Download failed: {e}"))?;
     if bytes.is_empty() {
-        return Err("下載的字幕是空的".into());
+        return Err(t!("下載的字幕是空的", "The downloaded subtitles are empty").into());
     }
     let dir = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -341,7 +341,7 @@ impl App {
     /// 開啟視窗:依目前影片的檔名預先填好片名與季集
     pub(crate) fn open_subs_search(&mut self) {
         let Some(path) = self.cur_path.clone() else {
-            self.osd("請先開啟影片");
+            self.osd(t!("請先開啟影片", "Open a video first"));
             return;
         };
         if self.os.for_path.as_ref() != Some(&path) {
@@ -387,7 +387,7 @@ impl App {
         let use_hash = self.os.use_hash && !is_url_path(&path);
         let tx = self.os.tx.clone();
         let wake = self.wake.clone();
-        self.os.busy = Some("搜尋中…");
+        self.os.busy = Some(t!("搜尋中…", "Searching…"));
         self.os.status.clear();
         let _ = std::thread::Builder::new().name("opensubs".into()).spawn(move || {
             let mut q = q;
@@ -409,7 +409,7 @@ impl App {
             .unwrap_or_else(|| self.st.title.clone());
         let tx = self.os.tx.clone();
         let wake = self.wake.clone();
-        self.os.busy = Some("下載中…");
+        self.os.busy = Some(t!("下載中…", "Downloading…"));
         let _ = std::thread::Builder::new().name("opensubs-dl".into()).spawn(move || {
             let _ = tx.send(Job::Download(download(&key, &hit, &stem)));
             wake();
@@ -421,7 +421,7 @@ impl App {
             self.os.busy = None;
             match job {
                 Job::Search(Ok(h)) => {
-                    self.os.status = if h.is_empty() { "找不到字幕。可以修改片名(例如去掉副標題)再搜尋一次。".into() } else { format!("找到 {} 個字幕", h.len()) };
+                    self.os.status = if h.is_empty() { t!("找不到字幕。可以修改片名(例如去掉副標題)再搜尋一次。", "No subtitles found. Try editing the title (e.g. remove the subtitle) and search again.").into() } else { tf!("找到 {} 個字幕", "Found {} subtitles", h.len()) };
                     self.os.hits = h;
                 }
                 Job::Search(Err(e)) | Job::Download(Err(e)) => {
@@ -434,8 +434,8 @@ impl App {
                         self.add_subtitle(&path);
                     }
                     self.os.status = match remaining {
-                        Some(n) => format!("已下載並載入。今天還可以下載 {n} 次。"),
-                        None => "已下載並載入。".into(),
+                        Some(n) => tf!("已下載並載入。今天還可以下載 {n} 次。", "Downloaded and loaded. {n} downloads left today."),
+                        None => t!("已下載並載入。", "Downloaded and loaded.").into(),
                     };
                 }
             }
@@ -450,19 +450,19 @@ impl App {
         let mut search = false;
         let mut dl: Option<Hit> = None;
         let screen = ctx.content_rect();
-        egui::Window::new("線上搜尋字幕(OpenSubtitles)")
+        egui::Window::new(t!("線上搜尋字幕(OpenSubtitles)", "Search subtitles online (OpenSubtitles)"))
             .open(&mut open)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .default_width(460.0)
             .show(ctx, |ui| {
                 if self.os_key().is_none() {
-                    ui.label("需要 OpenSubtitles.com 的 API 金鑰(免費):");
-                    ui.label(RichText::new("到 opensubtitles.com 註冊並登入 → 個人頁面的「API Consumers」→ 新增一個應用程式,複製它的 API Key。").small());
+                    ui.label(t!("需要 OpenSubtitles.com 的 API 金鑰(免費):", "An OpenSubtitles.com API key (free) is required:"));
+                    ui.label(RichText::new(t!("到 opensubtitles.com 註冊並登入 → 個人頁面的「API Consumers」→ 新增一個應用程式,複製它的 API Key。", "Sign up and log in at opensubtitles.com → 'API Consumers' on your profile page → create an application and copy its API Key.")).small());
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.os.key_input).password(true).desired_width(260.0).hint_text("API Key"));
                         let k = self.os.key_input.trim().to_string();
-                        if ui.add_enabled(translate::valid_key(&k), egui::Button::new("儲存")).clicked() {
+                        if ui.add_enabled(translate::valid_key(&k), egui::Button::new(t!("儲存", "Save"))).clicked() {
                             if let Some(sealed) = translate::seal_key(&k) {
                                 self.settings.opensubs_key = sealed;
                                 self.settings.save();
@@ -470,26 +470,26 @@ impl App {
                             }
                         }
                     });
-                    ui.label(RichText::new("金鑰以 Windows 的 DPAPI 加密保存,只有這個 Windows 帳號能解開。").small().weak());
+                    ui.label(RichText::new(t!("金鑰以 Windows 的 DPAPI 加密保存,只有這個 Windows 帳號能解開。", "The key is stored encrypted with Windows DPAPI; only this Windows account can decrypt it.")).small().weak());
                     return;
                 }
                 ui.horizontal(|ui| {
-                    ui.label("片名");
+                    ui.label(t!("片名", "Title"));
                     let r = ui.add(egui::TextEdit::singleline(&mut self.os.query).desired_width(220.0));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         search = true;
                     }
-                    ui.label("季");
+                    ui.label(t!("季", "Season"));
                     ui.add(egui::TextEdit::singleline(&mut self.os.season).desired_width(28.0));
-                    ui.label("集");
+                    ui.label(t!("集", "Episode"));
                     ui.add(egui::TextEdit::singleline(&mut self.os.episode).desired_width(32.0));
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("語言");
+                    ui.label(t!("語言", "Languages"));
                     let mut langs = self.settings.opensubs_langs.clone();
                     for (k, n) in LANGS {
                         let mut on = langs.iter().any(|l| l == k);
-                        if ui.checkbox(&mut on, *n).changed() {
+                        if ui.checkbox(&mut on, crate::i18n::tr(n)).changed() {
                             if on {
                                 langs.push(k.to_string());
                             } else {
@@ -505,9 +505,9 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     let local = self.os.for_path.as_deref().map(|p| !is_url_path(p)).unwrap_or(false);
-                    ui.add_enabled(local, egui::Checkbox::new(&mut self.os.use_hash, "用檔案雜湊比對(最準確)"))
-                        .on_hover_text("在本機計算檔案的雜湊值一起送出,找到的字幕時間軸通常完全吻合");
-                    if ui.add_enabled(self.os.busy.is_none(), egui::Button::new("搜尋")).clicked() {
+                    ui.add_enabled(local, egui::Checkbox::new(&mut self.os.use_hash, t!("用檔案雜湊比對(最準確)", "Match by file hash (most accurate)")))
+                        .on_hover_text(t!("在本機計算檔案的雜湊值一起送出,找到的字幕時間軸通常完全吻合", "Computes the file's hash locally and sends it along; subtitles found this way usually match the timing exactly"));
+                    if ui.add_enabled(self.os.busy.is_none(), egui::Button::new(t!("搜尋", "Search"))).clicked() {
                         search = true;
                     }
                     if let Some(b) = self.os.busy {
@@ -522,21 +522,21 @@ impl App {
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for h in &self.os.hits {
                         ui.horizontal(|ui| {
-                            let lang = LANGS.iter().find(|(k, _)| *k == h.lang).map(|(_, n)| *n).unwrap_or(&h.lang);
+                            let lang = LANGS.iter().find(|(k, _)| *k == h.lang).map(|(_, n)| crate::i18n::tr(n)).unwrap_or(&h.lang);
                             ui.label(RichText::new(lang).strong());
                             if h.hash_match {
-                                ui.label(RichText::new("符合檔案").small().color(Color32::from_rgb(90, 200, 120)))
-                                    .on_hover_text("檔案雜湊完全相同:時間軸應該吻合");
+                                ui.label(RichText::new(t!("符合檔案", "Matches file")).small().color(Color32::from_rgb(90, 200, 120)))
+                                    .on_hover_text(t!("檔案雜湊完全相同:時間軸應該吻合", "Identical file hash: the timing should match"));
                             }
                             if h.machine {
-                                ui.label(RichText::new("機器翻譯").small().weak());
+                                ui.label(RichText::new(t!("機器翻譯", "Machine translated")).small().weak());
                             }
                             let name = if h.release.is_empty() { &h.file_name } else { &h.release };
-                            ui.add(egui::Label::new(RichText::new(name).small()).truncate()).on_hover_text(format!("{}\n下載 {} 次", h.file_name, h.downloads));
+                            ui.add(egui::Label::new(RichText::new(name).small()).truncate()).on_hover_text(tf!("{}\n下載 {} 次", "{}\n{} downloads", h.file_name, h.downloads));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("下載 {} 次", h.downloads)).small().weak());
-                            if ui.add_enabled(self.os.busy.is_none(), egui::Button::new("下載並載入").small()).clicked() {
+                            ui.label(RichText::new(tf!("下載 {} 次", "{} downloads", h.downloads)).small().weak());
+                            if ui.add_enabled(self.os.busy.is_none(), egui::Button::new(t!("下載並載入", "Download and load")).small()).clicked() {
                                 dl = Some(h.clone());
                             }
                         });
@@ -545,8 +545,8 @@ impl App {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("沒登入的帳號每天可下載的次數有限。").small().weak());
-                    if ui.small_button("移除金鑰").clicked() {
+                    ui.label(RichText::new(t!("沒登入的帳號每天可下載的次數有限。", "Accounts that aren't logged in have a limited number of downloads per day.")).small().weak());
+                    if ui.small_button(t!("移除金鑰", "Remove key")).clicked() {
                         self.settings.opensubs_key.clear();
                         self.settings.save();
                     }

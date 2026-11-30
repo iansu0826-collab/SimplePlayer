@@ -266,23 +266,23 @@ fn google_batch(agent: &ureq::Agent, key: &str, source: &str, q: &[String]) -> R
         .header("X-goog-api-key", key)
         .header("Content-Type", "application/json; charset=utf-8")
         .send(body.to_string())
-        .map_err(|e| format!("無法連線到 Google 翻譯:{e}"))?;
+        .map_err(|e| tf!("無法連線到 Google 翻譯:{e}", "Can't connect to Google Translate: {e}"))?;
     let status = resp.status().as_u16();
-    let text = resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_string().map_err(|e| format!("讀取回應失敗:{e}"))?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| format!("Google 回應格式錯誤(HTTP {status})"))?;
+    let text = resp.body_mut().with_config().limit(MAX_RESPONSE).read_to_string().map_err(|e| tf!("讀取回應失敗:{e}", "Reading the response failed: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| tf!("Google 回應格式錯誤(HTTP {status})", "Invalid response from Google (HTTP {status})"))?;
     if status != 200 {
-        let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("未知錯誤");
+        let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or(t!("未知錯誤", "Unknown error"));
         let hint = match status {
-            400 if msg.contains("API key") => "(API 金鑰無效)",
-            403 => "(金鑰沒有啟用 Cloud Translation API,或額度用完)",
-            429 => "(請求太頻繁或超過額度)",
+            400 if msg.contains("API key") => t!("(API 金鑰無效)", " (invalid API key)"),
+            403 => t!("(金鑰沒有啟用 Cloud Translation API,或額度用完)", " (the key doesn't have Cloud Translation API enabled, or the quota is used up)"),
+            429 => t!("(請求太頻繁或超過額度)", " (too many requests or over quota)"),
             _ => "",
         };
-        return Err(format!("Google 翻譯錯誤 HTTP {status}{hint}:{}", features::clip_text(msg, 200)));
+        return Err(tf!("Google 翻譯錯誤 HTTP {status}{hint}:{}", "Google Translate error HTTP {status}{hint}: {}", features::clip_text(msg, 200)));
     }
-    let arr = v.pointer("/data/translations").and_then(|a| a.as_array()).ok_or("Google 回應沒有譯文")?;
+    let arr = v.pointer("/data/translations").and_then(|a| a.as_array()).ok_or(t!("Google 回應沒有譯文", "Google's response has no translation"))?;
     if arr.len() != q.len() {
-        return Err("Google 回應的譯文數量不符".into());
+        return Err(t!("Google 回應的譯文數量不符", "Google returned the wrong number of translations").into());
     }
     // Google 回傳的是純文字,但會把 & < > ' " 轉成 HTML 實體
     Ok(arr.iter().map(|t| unescape_html(t.get("translatedText").and_then(|s| s.as_str()).unwrap_or(""))).collect())
@@ -308,19 +308,19 @@ pub fn test_key(key: &str) -> Result<String, String> {
 
 /// 翻譯一個字幕檔,寫到快取並回傳路徑(已有快取就直接用)
 pub fn translate_file(src: &Path, source: &str, key: &str) -> Result<PathBuf, String> {
-    let out = subs::cache_file(src, &format!("gt-{source}-zhTW")).ok_or("無法建立快取")?;
+    let out = subs::cache_file(src, &format!("gt-{source}-zhTW")).ok_or(t!("無法建立快取", "Can't create the cache"))?;
     if out.is_file() {
         return Ok(out);
     }
-    let text = subs::read_sub_text(src).ok_or("無法讀取字幕檔")?;
+    let text = subs::read_sub_text(src).ok_or(t!("無法讀取字幕檔", "Can't read the subtitle file"))?;
     let ass = matches!(src.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("ass" | "ssa"));
     let parsed = parse(&text, ass);
     let total = parsed.total_chars();
     if parsed.segs.is_empty() {
-        return Err("字幕檔裡沒有可以翻譯的文字".into());
+        return Err(t!("字幕檔裡沒有可以翻譯的文字", "The subtitle file has no text to translate").into());
     }
     if total > MAX_TOTAL_CHARS {
-        return Err(format!("字幕文字太多({total} 字),超過單檔上限 {MAX_TOTAL_CHARS} 字"));
+        return Err(tf!("字幕文字太多({total} 字),超過單檔上限 {MAX_TOTAL_CHARS} 字", "The subtitles have too much text ({total} characters), over the per-file limit of {MAX_TOTAL_CHARS}"));
     }
     let agent = agent();
     let texts = parsed.texts();

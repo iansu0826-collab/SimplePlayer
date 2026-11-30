@@ -62,7 +62,7 @@ mod imp {
             )
         };
         if r != 0 {
-            return Err(format!("無法建立登錄機碼 {path} (錯誤 {r})"));
+            return Err(tf!("無法建立登錄機碼 {path} (錯誤 {r})", "Can't create registry key {path} (error {r})"));
         }
         Ok(Key(h))
     }
@@ -88,7 +88,7 @@ mod imp {
             )
         };
         if r != 0 {
-            return Err(format!("無法寫入登錄值 (錯誤 {r})"));
+            return Err(tf!("無法寫入登錄值 (錯誤 {r})", "Can't write registry value (error {r})"));
         }
         Ok(())
     }
@@ -212,7 +212,7 @@ mod imp {
         true // 非 Windows:不詢問
     }
     pub fn register() -> Result<(), String> {
-        Err("只支援 Windows".into())
+        Err(t!("只支援 Windows", "Windows only").into())
     }
     pub fn refresh_if_registered() {}
     pub fn open_settings() {}

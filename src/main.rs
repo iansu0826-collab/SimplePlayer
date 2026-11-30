@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(clippy::too_many_arguments)]
 
+#[macro_use]
+mod i18n;
 mod assoc;
 mod display;
 mod features;
@@ -199,7 +201,10 @@ fn ms_since_process_creation() -> Option<f64> {
     Some(v(&now).saturating_sub(v(&c)) as f64 / 10_000.0)
 }
 const MAX_CHAPTERS: usize = 2000;
-const APP_TITLE: &str = "簡易播放器";
+/// 視窗標題的程式名稱
+fn app_title() -> &'static str {
+    t!("簡易播放器", "SimplePlayer")
+}
 const VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg",
     "3gp", "ogv", "vob", "rmvb",
@@ -744,7 +749,7 @@ impl App {
         setup_fonts(&cc.egui_ctx);
         dbg_t("setup_fonts done (file read)");
         let settings = Settings::load();
-        let gl = cc.gl.as_ref().ok_or("目前的繪圖後端沒有提供 OpenGL")?.clone();
+        let gl = cc.gl.as_ref().ok_or(t!("目前的繪圖後端沒有提供 OpenGL", "The current rendering backend doesn't provide OpenGL"))?.clone();
         let (gl_version, gl_renderer) = unsafe {
             (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::RENDERER))
         };
@@ -753,7 +758,7 @@ impl App {
         let get_proc = cc
             .get_proc_address
             .as_ref()
-            .ok_or("無法取得 OpenGL 函式載入器")?
+            .ok_or(t!("無法取得 OpenGL 函式載入器", "Can't get the OpenGL function loader"))?
             .clone();
 
         // ---- mpv ----
@@ -814,7 +819,7 @@ impl App {
         let tex_raw;
         let fbo_raw;
         unsafe {
-            let tex = gl.create_texture().map_err(|e| format!("建立紋理失敗: {e}"))?;
+            let tex = gl.create_texture().map_err(|e| tf!("建立紋理失敗: {e}", "Creating a texture failed: {e}"))?;
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             for (p, v) in [
                 (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
@@ -826,13 +831,13 @@ impl App {
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
             alloc_texture(&gl, tex, 16, 16);
-            let fbo = gl.create_framebuffer().map_err(|e| format!("建立 FBO 失敗: {e}"))?;
+            let fbo = gl.create_framebuffer().map_err(|e| tf!("建立 FBO 失敗: {e}", "Creating the FBO failed: {e}"))?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("FBO 不完整 (0x{status:x})"));
+                return Err(tf!("FBO 不完整 (0x{status:x})", "FBO incomplete (0x{status:x})"));
             }
             tex_raw = Some(tex);
             fbo_raw = Some(fbo);
@@ -1202,7 +1207,7 @@ pub(crate) fn angle_available() -> bool {
 /// mpv 回報的 hwdec-current → 顯示用名稱
 pub(crate) fn hwdec_label(cur: &str) -> String {
     if cur.is_empty() || cur == "no" {
-        return "軟體解碼(CPU)".into();
+        return t!("軟體解碼(CPU)", "Software decoding (CPU)").into();
     }
     let (base, copy) = match cur.strip_suffix("-copy") {
         Some(b) => (b, true),
@@ -1219,7 +1224,7 @@ pub(crate) fn hwdec_label(cur: &str) -> String {
         other => other,
     };
     if copy {
-        format!("{name}(複製模式)")
+        tf!("{name}(複製模式)", "{name} (copy mode)")
     } else {
         name.to_string()
     }
@@ -1241,7 +1246,7 @@ fn fatal(msg: &str) {
     {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title(APP_TITLE)
+            .set_title(app_title())
             .set_description(msg)
             .show();
     }
@@ -1280,7 +1285,7 @@ fn main() {
     }
     if raw_args.first().and_then(|a| a.to_str()) == Some("--register-browser-ext") {
         if let Err(e) = native_host::register() {
-            fatal(&format!("無法登錄瀏覽器擴充功能橋接:\n{e}"));
+            fatal(&tf!("無法登錄瀏覽器擴充功能橋接:\n{e}", "Couldn't register the browser extension bridge:\n{e}"));
             std::process::exit(1);
         }
         return;
@@ -1316,6 +1321,7 @@ fn main() {
         let _ = std::env::set_current_dir(dir);
     }
     let settings = Settings::load();
+    i18n::apply(&settings.lang);
     dbg_t("settings loaded (1st)");
 
     // 繪圖後端:Direct3D 11(ANGLE)需要 libEGL.dll / libGLESv2.dll 和執行檔放在一起;
@@ -1381,7 +1387,7 @@ fn main() {
     };
     dbg_t("libmpv loaded (load_api)");
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(APP_TITLE)
+        .with_title(app_title())
         .with_inner_size([settings.win_w, settings.win_h])
         .with_maximized(settings.win_maximized);
     if let (Some(x), Some(y)) = (settings.win_x, settings.win_y) {
@@ -1407,6 +1413,6 @@ fn main() {
         }),
     );
     if let Err(e) = res {
-        fatal(&format!("程式啟動失敗:\n{e}"));
+        fatal(&tf!("程式啟動失敗:\n{e}", "The program failed to start:\n{e}"));
     }
 }

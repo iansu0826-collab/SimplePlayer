@@ -22,24 +22,25 @@ const BILI_PAGELIST: &str = "https://api.bilibili.com/x/player/pagelist?bvid=";
 pub struct Cat {
     pub key: &'static str,
     pub label: &'static str,
+    pub label_en: &'static str,
     pub color: (u8, u8, u8),
     pub default_mode: &'static str,
     pub yt: bool,
 }
 
 pub const CATS: &[Cat] = &[
-    Cat { key: "sponsor", label: "贊助", color: (0, 212, 0), default_mode: "auto", yt: true },
-    Cat { key: "music_offtopic", label: "非音樂片段", color: (255, 153, 0), default_mode: "auto", yt: true },
-    Cat { key: "intro", label: "開頭", color: (0, 255, 255), default_mode: "auto", yt: true },
-    Cat { key: "outro", label: "結尾", color: (2, 2, 237), default_mode: "auto", yt: true },
-    Cat { key: "padding", label: "片尾空白(Bilibili)", color: (110, 110, 110), default_mode: "auto", yt: false },
-    Cat { key: "selfpromo", label: "自我宣傳", color: (255, 255, 0), default_mode: "button", yt: true },
-    Cat { key: "interaction", label: "要求訂閱 / 按讚", color: (204, 0, 255), default_mode: "button", yt: true },
-    Cat { key: "preview", label: "預告 / 回顧", color: (0, 143, 214), default_mode: "mark", yt: true },
-    Cat { key: "filler", label: "離題閒聊", color: (115, 0, 255), default_mode: "off", yt: true },
-    Cat { key: "jumpscare", label: "驚嚇畫面(Bilibili)", color: (220, 40, 40), default_mode: "mark", yt: false },
-    Cat { key: "exclusive_access", label: "品牌合作", color: (0, 138, 92), default_mode: "mark", yt: true },
-    Cat { key: "poi_highlight", label: "精華時間點", color: (255, 22, 132), default_mode: "mark", yt: true },
+    Cat { key: "sponsor", label: "贊助", label_en: "Sponsor", color: (0, 212, 0), default_mode: "auto", yt: true },
+    Cat { key: "music_offtopic", label: "非音樂片段", label_en: "Non-music section", color: (255, 153, 0), default_mode: "auto", yt: true },
+    Cat { key: "intro", label: "開頭", label_en: "Intro", color: (0, 255, 255), default_mode: "auto", yt: true },
+    Cat { key: "outro", label: "結尾", label_en: "Outro", color: (2, 2, 237), default_mode: "auto", yt: true },
+    Cat { key: "padding", label: "片尾空白(Bilibili)", label_en: "Ending padding (Bilibili)", color: (110, 110, 110), default_mode: "auto", yt: false },
+    Cat { key: "selfpromo", label: "自我宣傳", label_en: "Self-promotion", color: (255, 255, 0), default_mode: "button", yt: true },
+    Cat { key: "interaction", label: "要求訂閱 / 按讚", label_en: "Subscribe / like reminder", color: (204, 0, 255), default_mode: "button", yt: true },
+    Cat { key: "preview", label: "預告 / 回顧", label_en: "Preview / recap", color: (0, 143, 214), default_mode: "mark", yt: true },
+    Cat { key: "filler", label: "離題閒聊", label_en: "Off-topic filler", color: (115, 0, 255), default_mode: "off", yt: true },
+    Cat { key: "jumpscare", label: "驚嚇畫面(Bilibili)", label_en: "Jump scare (Bilibili)", color: (220, 40, 40), default_mode: "mark", yt: false },
+    Cat { key: "exclusive_access", label: "品牌合作", label_en: "Exclusive access", color: (0, 138, 92), default_mode: "mark", yt: true },
+    Cat { key: "poi_highlight", label: "精華時間點", label_en: "Highlight", color: (255, 22, 132), default_mode: "mark", yt: true },
 ];
 
 /// 處理方式:鍵值、名稱
@@ -61,12 +62,23 @@ pub fn modes(key: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+impl Cat {
+    /// 目前介面語言的名稱
+    pub fn name(&self) -> &'static str {
+        if crate::i18n::en() {
+            self.label_en
+        } else {
+            self.label
+        }
+    }
+}
+
 pub fn cat(key: &str) -> Option<&'static Cat> {
     CATS.iter().find(|c| c.key == key)
 }
 
 pub fn label(key: &str) -> &'static str {
-    cat(key).map(|c| c.label.split('(').next().unwrap_or(c.label)).unwrap_or("片段")
+    cat(key).map(|c| c.name().split('(').next().unwrap_or(c.name()).trim_end()).unwrap_or(t!("片段", "Segment"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -305,23 +317,23 @@ fn fetch_yt(id: &str) -> Result<Vec<Segment>, String> {
 /// b23.tv 短網址 → BV 號與分 P(只看轉址目標,不下載頁面)
 fn resolve_short(code: &str) -> Result<(String, u32), String> {
     let r = agent(false).get(&format!("https://b23.tv/{code}")).call().map_err(|e| e.to_string())?;
-    let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("b23.tv 沒有轉址(HTTP {})", r.status().as_u16()))?;
+    let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| tf!("b23.tv 沒有轉址(HTTP {})", "b23.tv didn't redirect (HTTP {})", r.status().as_u16()))?;
     match target(Path::new(loc)) {
         Some(Target::Bili { bvid, page }) => Ok((bvid, page)),
-        _ => Err("b23.tv 轉到的不是 Bilibili 影片".into()),
+        _ => Err(t!("b23.tv 轉到的不是 Bilibili 影片", "b23.tv doesn't point to a Bilibili video").into()),
     }
 }
 
 /// 這部影片各 P 的 cid(Bilibili 公開 API,不需登入)→ (第 page P 的 cid, 總共幾 P)
 fn page_cid(bvid: &str, page: u32) -> Result<(String, usize), String> {
-    let body = get_text(&agent(true), &format!("{BILI_PAGELIST}{bvid}"), 1 << 20)?.ok_or("Bilibili 找不到這部影片")?;
+    let body = get_text(&agent(true), &format!("{BILI_PAGELIST}{bvid}"), 1 << 20)?.ok_or(t!("Bilibili 找不到這部影片", "Bilibili can't find this video"))?;
     let v: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let pages = v.get("data").and_then(Value::as_array).ok_or_else(|| format!("Bilibili 回應錯誤({})", v.get("code").and_then(Value::as_i64).unwrap_or(0)))?;
+    let pages = v.get("data").and_then(Value::as_array).ok_or_else(|| tf!("Bilibili 回應錯誤({})", "Bilibili returned an error ({})", v.get("code").and_then(Value::as_i64).unwrap_or(0)))?;
     let cid = pages
         .iter()
         .find(|p| p.get("page").and_then(Value::as_u64) == Some(page as u64))
         .and_then(|p| p.get("cid").and_then(Value::as_u64))
-        .ok_or_else(|| format!("這部影片沒有第 {page} P"))?;
+        .ok_or_else(|| tf!("這部影片沒有第 {page} P", "This video has no part {page}"))?;
     Ok((cid.to_string(), pages.len()))
 }
 
@@ -486,7 +498,7 @@ impl crate::App {
         if !self.sb.full_shown {
             if let Some(s) = segs.iter().find(|s| s.action == Action::Full && self.sponsor_mode(s.cat) != "off") {
                 self.sb.full_shown = true;
-                self.osd(format!("這部影片整部是:{}", label(s.cat)));
+                self.osd(tf!("這部影片整部是:{}", "This whole video is: {}", label(s.cat)));
             }
         }
         // 靜音片段
@@ -537,10 +549,10 @@ impl crate::App {
         self.seek_abs(target, true);
         if auto {
             self.sb.undo = Some((segs[i].start, Instant::now(), cat));
-            self.osd(format!("已略過:{}(G 復原)", label(cat)));
+            self.osd(tf!("已略過:{}(G 復原)", "Skipped: {} (G to undo)", label(cat)));
         } else {
             self.sb.undo = None;
-            self.osd(format!("已略過:{}", label(cat)));
+            self.osd(tf!("已略過:{}", "Skipped: {}", label(cat)));
         }
     }
 
@@ -563,12 +575,12 @@ impl crate::App {
         if let Some((start, at, cat)) = self.sb.undo.take() {
             if at.elapsed() < Duration::from_secs(UNDO_SECS) {
                 self.seek_abs(start, true);
-                self.osd(format!("已復原:回到{}開頭", label(cat)));
+                self.osd(tf!("已復原:回到{}開頭", "Undone: back to the start of {}", label(cat)));
                 return;
             }
         }
         if self.sponsor_segments().is_some() {
-            self.osd("目前沒有可略過的片段");
+            self.osd(t!("目前沒有可略過的片段", "No segment to skip right now"));
         }
     }
 
@@ -581,9 +593,9 @@ impl crate::App {
         match poi {
             Some(t) => {
                 self.seek_abs(t, true);
-                self.osd("跳到精華");
+                self.osd(t!("跳到精華", "Jumped to the highlight"));
             }
-            None => self.osd("這部影片沒有精華時間點"),
+            None => self.osd(t!("這部影片沒有精華時間點", "This video has no highlight")),
         }
     }
 
@@ -621,7 +633,7 @@ impl crate::App {
             .pivot(Align2::RIGHT_BOTTOM)
             .fixed_pos(Pos2::new(vr.right() - 16.0, bottom - 16.0))
             .show(ctx, |ui| {
-                let b = Button::new(RichText::new(format!("略過{}  ▸   (G)", label(cat))).size(16.0).color(Color32::WHITE))
+                let b = Button::new(RichText::new(tf!("略過{}  ▸   (G)", "Skip {}  ▸   (G)", label(cat))).size(16.0).color(Color32::WHITE))
                     .fill(Color32::from_black_alpha(190))
                     .corner_radius(8.0);
                 clicked = ui.add(b).clicked();

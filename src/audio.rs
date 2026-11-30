@@ -129,9 +129,9 @@ impl App {
         if notify && !self.audio_devices.is_empty() {
             let name = |n: &str| self.audio_devices.iter().find(|d| d.name == n).map(|d| d.desc.clone()).unwrap_or_else(|| n.to_string());
             if !present {
-                self.osd(format!("找不到「{}」,改用系統預設的輸出裝置", name(&want)));
+                self.osd(tf!("找不到「{}」,改用系統預設的輸出裝置", "'{}' not found; using the system default output device", name(&want)));
             } else if cur == "auto" && want != "auto" {
-                self.osd(format!("輸出裝置:{}", name(&want)));
+                self.osd(tf!("輸出裝置:{}", "Output device: {}", name(&want)));
             }
         }
         dbg_t(&format!("audio-device: {cur} -> {target}"));
@@ -141,15 +141,15 @@ impl App {
         self.settings.audio_device = name.to_string();
         self.settings.save();
         self.apply_audio_device(false);
-        let desc = self.audio_devices.iter().find(|d| d.name == name).map(|d| d.desc.clone()).unwrap_or_else(|| "系統預設".into());
-        self.osd(format!("輸出裝置:{desc}"));
+        let desc = self.audio_devices.iter().find(|d| d.name == name).map(|d| d.desc.clone()).unwrap_or_else(|| t!("系統預設", "System default").into());
+        self.osd(tf!("輸出裝置:{desc}", "Output device: {desc}"));
     }
 
     /// 裝置選單(「音軌 / 字幕」選單與設定視窗共用)
     pub(crate) fn audio_device_list_ui(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         let cur = self.settings.audio_device.clone();
-        if ui.radio(cur == "auto", "系統預設").clicked() {
+        if ui.radio(cur == "auto", t!("系統預設", "System default")).clicked() {
             pick = Some("auto".to_string());
         }
         for d in &self.audio_devices {
@@ -161,7 +161,7 @@ impl App {
             }
         }
         if cur != "auto" && !self.audio_devices.iter().any(|d| d.name == cur) {
-            ui.label(RichText::new("選的裝置目前沒有連接,暫時使用系統預設").small().color(Color32::from_rgb(240, 180, 80)));
+            ui.label(RichText::new(t!("選的裝置目前沒有連接,暫時使用系統預設", "The selected device isn't connected; using the system default for now")).small().color(Color32::from_rgb(240, 180, 80)));
         }
         if let Some(p) = pick.filter(|p| *p != cur) {
             self.set_audio_device(&p);
@@ -170,25 +170,25 @@ impl App {
 
     /// 設定視窗「聲音」分頁:等化器與輸出裝置
     pub(crate) fn audio_settings_ui(&mut self, ui: &mut egui::Ui) {
-        crate::settingswin::section(ui, "等化器");
+        crate::settingswin::section(ui, t!("等化器", "Equalizer"));
         let mut changed = false;
         let mut en = self.settings.eq_enabled;
-        if ui.checkbox(&mut en, "開啟等化器").changed() {
+        if ui.checkbox(&mut en, t!("開啟等化器", "Enable equalizer")).changed() {
             self.settings.eq_enabled = en;
             changed = true;
         }
         ui.add_enabled_ui(self.settings.eq_enabled, |ui| {
             let mut preset = self.settings.eq_preset.clone();
             ui.horizontal(|ui| {
-                ui.label("預設");
-                let name = |k: &str| EQ_PRESETS.iter().find(|(p, ..)| *p == k).map(|(_, n, _)| *n).unwrap_or("自訂");
+                ui.label(t!("預設", "Preset"));
+                let name = |k: &str| EQ_PRESETS.iter().find(|(p, ..)| *p == k).map(|(_, n, _)| crate::i18n::tr(n)).unwrap_or(t!("自訂", "Custom"));
                 egui::ComboBox::from_id_salt("eq_preset").selected_text(name(&preset)).width(190.0).show_ui(ui, |ui| {
                     for (k, n, _) in EQ_PRESETS {
-                        ui.selectable_value(&mut preset, k.to_string(), *n);
+                        ui.selectable_value(&mut preset, k.to_string(), crate::i18n::tr(n));
                     }
-                    ui.selectable_value(&mut preset, "custom".to_string(), "自訂");
+                    ui.selectable_value(&mut preset, "custom".to_string(), t!("自訂", "Custom"));
                 });
-                if ui.button("全部歸零").clicked() {
+                if ui.button(t!("全部歸零", "Reset all to zero")).clicked() {
                     self.settings.eq_gains = [0.0; 10];
                     preset = "custom".into();
                     changed = true;
@@ -221,15 +221,15 @@ impl App {
                 changed = true;
             }
         });
-        crate::settingswin::note(ui, "每段 ±12 dB。會自動降低整體音量,避免提升的頻段破音;和音量平衡可以同時使用。");
+        crate::settingswin::note(ui, t!("每段 ±12 dB。會自動降低整體音量,避免提升的頻段破音;和音量平衡可以同時使用。", "±12 dB per band. The overall volume is lowered automatically so boosted bands don't clip; works together with volume levelling."));
         if changed {
             self.update_eq();
             self.settings_dirty = Some(Instant::now());
         }
 
-        crate::settingswin::section(ui, "輸出裝置");
+        crate::settingswin::section(ui, t!("輸出裝置", "Output device"));
         self.audio_device_list_ui(ui);
-        crate::settingswin::note(ui, "例如 HDMI 螢幕、耳機、喇叭。選的裝置拔掉時自動改用系統預設,接回來時自動換回。");
+        crate::settingswin::note(ui, t!("例如 HDMI 螢幕、耳機、喇叭。選的裝置拔掉時自動改用系統預設,接回來時自動換回。", "e.g. an HDMI monitor, headphones or speakers. If the selected device is unplugged the system default is used, and it switches back when reconnected."));
     }
 }
 

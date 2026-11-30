@@ -152,6 +152,9 @@ pub struct Settings {
     pub shot_subs: bool,
     #[serde(default)]
     pub shot_dir: String,
+    /// 介面語言:"auto"(依 Windows 顯示語言)| "zh" | "en"
+    #[serde(default = "default_auto")]
+    pub lang: String,
     /// 記錄播放記錄(「最近播放」視窗)
     #[serde(default = "default_true")]
     pub history_enabled: bool,
@@ -256,6 +259,7 @@ impl Default for Settings {
             mpv_update_weekly: false,
             mpv_update_last: 0,
             history_enabled: true,
+            lang: default_auto(),
             shot_format: default_shot_format(),
             shot_quality: default_shot_quality(),
             shot_subs: false,
@@ -443,6 +447,13 @@ impl Settings {
         if !pos_ok(s.mini_x) || !pos_ok(s.mini_y) {
             s.mini_x = None;
             s.mini_y = None;
+        }
+        // 舊版的設定檔沒有語言:維持原本的中文介面(新安裝才依系統語言)
+        if text.is_some() && !has("lang") {
+            s.lang = "zh".into();
+        }
+        if !crate::i18n::valid_lang(&s.lang) {
+            s.lang = default_auto();
         }
         if !crate::export::valid_shot_format(&s.shot_format) {
             s.shot_format = default_shot_format();

@@ -23,11 +23,11 @@ pub enum SortKey {
 impl SortKey {
     pub fn label(self) -> &'static str {
         match self {
-            SortKey::Name => "檔名",
-            SortKey::Created => "建立時間",
-            SortKey::Modified => "修改時間",
-            SortKey::Random => "隨機",
-            SortKey::Reverse => "反轉",
+            SortKey::Name => t!("檔名", "file name"),
+            SortKey::Created => t!("建立時間", "date created"),
+            SortKey::Modified => t!("修改時間", "date modified"),
+            SortKey::Random => t!("隨機", "Shuffle"),
+            SortKey::Reverse => t!("反轉", "Reverse"),
         }
     }
     /// 需要讀檔案時間(在背景做)

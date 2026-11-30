@@ -250,10 +250,10 @@ pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert
         // run_tool 以 stdout 是否有內容判斷成功;這裡只看檔案有沒有產生
         let _ = crate::ytlist::run_tool(ytdlp, args, deno, url, &cancel);
     }
-    let xml = std::fs::read(&xml_path).map_err(|_| "這部影片沒有彈幕,或無法下載".to_string())?;
+    let xml = std::fs::read(&xml_path).map_err(|_| t!("這部影片沒有彈幕,或無法下載", "This video has no danmaku, or it couldn't be downloaded").to_string())?;
     let comments = parse_xml(&String::from_utf8_lossy(&xml));
     if comments.is_empty() {
-        return Err("這部影片沒有彈幕".into());
+        return Err(t!("這部影片沒有彈幕", "This video has no danmaku").into());
     }
     Ok(comments.into_iter().map(|c| Comment { text: convert(&c.text), ..c }).collect())
 }
@@ -270,12 +270,12 @@ impl crate::App {
     /// 彈幕開關(和字幕分開)
     pub(crate) fn toggle_danmaku(&mut self) {
         if self.danmaku.is_none() {
-            self.osd("這部影片沒有彈幕");
+            self.osd(t!("這部影片沒有彈幕", "This video has no danmaku"));
             return;
         }
         self.settings.danmaku_show = !self.settings.danmaku_show;
         self.settings.save();
-        self.osd(if self.settings.danmaku_show { "彈幕:顯示" } else { "彈幕:隱藏" });
+        self.osd(if self.settings.danmaku_show { t!("彈幕:顯示", "Danmaku: shown") } else { t!("彈幕:隱藏", "Danmaku: hidden") });
     }
 
     /// 「音軌 / 字幕」選單裡的彈幕控制(有彈幕時才顯示)
@@ -283,13 +283,13 @@ impl crate::App {
         let Some(d) = &self.danmaku else { return };
         let n = d.comments.len();
         ui.separator();
-        ui.label(eframe::egui::RichText::new(format!("Bilibili 彈幕({n} 則)")).strong());
+        ui.label(eframe::egui::RichText::new(tf!("Bilibili 彈幕({n} 則)", "Bilibili danmaku ({n} comments)")).strong());
         let mut show = self.settings.danmaku_show;
-        if ui.checkbox(&mut show, "顯示彈幕 (D)").changed() {
+        if ui.checkbox(&mut show, t!("顯示彈幕 (D)", "Show danmaku (D)")).changed() {
             self.settings.danmaku_show = show;
             self.settings.save();
         }
-        if ui.button("彈幕設定…").clicked() {
+        if ui.button(t!("彈幕設定…", "Danmaku settings…")).clicked() {
             self.show_danmaku_settings = true;
             ui.close();
         }
@@ -309,7 +309,7 @@ impl crate::App {
         let mut open = true;
         let screen = ctx.content_rect();
         let mut changed = false;
-        egui::Window::new("彈幕設定")
+        egui::Window::new(t!("彈幕設定", "Danmaku settings"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -318,38 +318,38 @@ impl crate::App {
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .show(ctx, |ui| {
                 let s = &mut self.settings;
-                changed |= ui.checkbox(&mut s.danmaku_show, "顯示彈幕 (D)").changed();
+                changed |= ui.checkbox(&mut s.danmaku_show, t!("顯示彈幕 (D)", "Show danmaku (D)")).changed();
                 ui.add_space(4.0);
                 egui::Grid::new("danmaku_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("字體大小");
+                    ui.label(t!("字體大小", "Font size"));
                     changed |= ui.add(Slider::new(&mut s.danmaku_size, 0.5..=2.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
                     ui.end_row();
-                    ui.label("字體粗細");
+                    ui.label(t!("字體粗細", "Font weight"));
                     ui.horizontal(|ui| {
-                        for (v, label) in [(0u8, "一般"), (1, "粗"), (2, "特粗")] {
+                        for (v, label) in [(0u8, t!("一般", "Normal")), (1, t!("粗", "Bold")), (2, t!("特粗", "Extra bold"))] {
                             changed |= ui.selectable_value(&mut s.danmaku_weight, v, label).changed();
                         }
                     });
                     ui.end_row();
-                    ui.label("彈幕速度");
+                    ui.label(t!("彈幕速度", "Danmaku speed"));
                     // 停留時間越短越快:滑桿往右 = 越快
                     let mut speed = 18.0 - s.danmaku_secs;
-                    if ui.add(Slider::new(&mut speed, 4.0..=14.0).step_by(0.5).custom_formatter(|v, _| format!("{:.1} 秒走完", 18.0 - v))).changed() {
+                    if ui.add(Slider::new(&mut speed, 4.0..=14.0).step_by(0.5).custom_formatter(|v, _| tf!("{:.1} 秒走完", "{:.1} s to cross", 18.0 - v))).changed() {
                         s.danmaku_secs = 18.0 - speed;
                         changed = true;
                     }
                     ui.end_row();
-                    ui.label("顯示範圍");
-                    changed |= ui.add(Slider::new(&mut s.danmaku_area, 0.25..=1.0).step_by(0.05).custom_formatter(|v, _| format!("上方 {:.0}%", v * 100.0))).changed();
+                    ui.label(t!("顯示範圍", "Display area"));
+                    changed |= ui.add(Slider::new(&mut s.danmaku_area, 0.25..=1.0).step_by(0.05).custom_formatter(|v, _| tf!("上方 {:.0}%", "top {:.0}%", v * 100.0))).changed();
                     ui.end_row();
-                    ui.label("不透明度");
+                    ui.label(t!("不透明度", "Opacity"));
                     changed |= ui.add(Slider::new(&mut s.danmaku_opacity, 0.1..=1.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))).changed();
                     ui.end_row();
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("下方 {:.0}% 的畫面不會被彈幕遮擋(字幕通常在這裡)。彈幕太多放不下時會略過,不會重疊。", (1.0 - s.danmaku_area) * 100.0)).small().weak());
+                ui.label(RichText::new(tf!("下方 {:.0}% 的畫面不會被彈幕遮擋(字幕通常在這裡)。彈幕太多放不下時會略過,不會重疊。", "The bottom {:.0}% of the picture is never covered by danmaku (subtitles usually sit there). Comments that don't fit are dropped instead of overlapping.", (1.0 - s.danmaku_area) * 100.0)).small().weak());
                 ui.horizontal(|ui| {
-                    if ui.button("還原預設").clicked() {
+                    if ui.button(t!("還原預設", "Restore defaults")).clicked() {
                         let d = crate::store::Settings::default();
                         s.danmaku_size = d.danmaku_size;
                         s.danmaku_weight = d.danmaku_weight;

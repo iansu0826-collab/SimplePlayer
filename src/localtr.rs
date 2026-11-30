@@ -62,9 +62,9 @@ pub fn installed() -> bool {
 /// 刪除已下載的引擎與模型
 pub fn uninstall() -> Result<(), String> {
     stop_server();
-    let b = base_dir().ok_or("找不到資料夾")?;
+    let b = base_dir().ok_or(t!("找不到資料夾", "Folder not found"))?;
     if b.exists() {
-        std::fs::remove_dir_all(&b).map_err(|e| format!("無法刪除:{e}"))?;
+        std::fs::remove_dir_all(&b).map_err(|e| tf!("無法刪除:{e}", "Can't delete: {e}"))?;
     }
     Ok(())
 }
@@ -104,14 +104,14 @@ pub fn spawn_install(wake: Arc<dyn Fn() + Send + Sync>) -> Arc<InstallJob> {
 }
 
 fn install(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
-    let base = base_dir().ok_or("找不到 LOCALAPPDATA 資料夾")?;
-    std::fs::create_dir_all(&base).map_err(|e| format!("無法建立資料夾:{e}"))?;
+    let base = base_dir().ok_or(t!("找不到 LOCALAPPDATA 資料夾", "LOCALAPPDATA folder not found"))?;
+    std::fs::create_dir_all(&base).map_err(|e| tf!("無法建立資料夾:{e}", "Can't create the folder: {e}"))?;
     let _ = std::fs::remove_file(marker(&base));
     stop_server();
     // 1. llama.cpp(Vulkan 版,約 37 MB)
     let zip = base.join("llama.zip");
-    download(job, wake, "下載翻譯引擎(llama.cpp)", LLAMA_URL, &zip, LLAMA_SHA256, LLAMA_SIZE)?;
-    set_phase(job, wake, "解壓縮翻譯引擎…", 0, 0);
+    download(job, wake, t!("下載翻譯引擎(llama.cpp)", "Downloading the translation engine (llama.cpp)"), LLAMA_URL, &zip, LLAMA_SHA256, LLAMA_SIZE)?;
+    set_phase(job, wake, t!("解壓縮翻譯引擎…", "Extracting the translation engine…"), 0, 0);
     let tmp = base.join("llama.tmp");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -123,16 +123,16 @@ fn install(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>) -> Result<(), S
     let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     if !ok || !tmp.join("llama-server.exe").is_file() {
         let _ = std::fs::remove_dir_all(&tmp);
-        return Err("解壓縮翻譯引擎失敗".into());
+        return Err(t!("解壓縮翻譯引擎失敗", "Extracting the translation engine failed").into());
     }
     let dest = base.join("llama");
     let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("無法安裝翻譯引擎:{e}"))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| tf!("無法安裝翻譯引擎:{e}", "Can't install the translation engine: {e}"))?;
     let _ = std::fs::remove_file(&zip);
     // 2. 模型(約 5.2 GB)
-    download(job, wake, "下載翻譯模型(Gemma 4 E4B)", MODEL_URL, &model_path(&base), MODEL_SHA256, MODEL_SIZE)?;
+    download(job, wake, t!("下載翻譯模型(Gemma 4 E4B)", "Downloading the translation model (Gemma 4 E4B)"), MODEL_URL, &model_path(&base), MODEL_SHA256, MODEL_SIZE)?;
     std::fs::write(marker(&base), format!("llama.cpp b12503 vulkan {LLAMA_SHA256}\n{MODEL_FILE} {MODEL_SHA256}\n")).map_err(|e| e.to_string())?;
-    set_phase(job, wake, "完成", MODEL_SIZE, MODEL_SIZE);
+    set_phase(job, wake, t!("完成", "Done"), MODEL_SIZE, MODEL_SIZE);
     Ok(())
 }
 
@@ -159,7 +159,7 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
     }
     if have > 0 {
         // 續傳:先把已下載的部分算進雜湊
-        set_phase(job, wake, &format!("{phase}:檢查已下載的部分…"), 0, have);
+        set_phase(job, wake, &tf!("{phase}:檢查已下載的部分…", "{phase}: checking what's already downloaded…"), 0, have);
         let mut f = std::fs::File::open(&part).map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; 1 << 20];
         let mut n_done = 0u64;
@@ -171,7 +171,7 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
             hasher.update(&buf[..n]);
             n_done += n as u64;
             if job.cancel.load(Ordering::Relaxed) {
-                return Err("已取消".into());
+                return Err(t!("已取消", "Cancelled").into());
             }
         }
     }
@@ -187,7 +187,7 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
     if have > 0 {
         req = req.header("Range", &format!("bytes={have}-"));
     }
-    let resp = req.call().map_err(|e| format!("無法連線:{e}"))?;
+    let resp = req.call().map_err(|e| tf!("無法連線:{e}", "Can't connect: {e}"))?;
     let status = resp.status().as_u16();
     let mut out = match status {
         206 if have > 0 => std::fs::OpenOptions::new().append(true).open(&part).map_err(|e| e.to_string())?,
@@ -197,7 +197,7 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
             have = 0;
             std::fs::File::create(&part).map_err(|e| e.to_string())?
         }
-        _ => return Err(format!("下載失敗(HTTP {status})")),
+        _ => return Err(tf!("下載失敗(HTTP {status})", "Download failed (HTTP {status})")),
     };
     let mut reader = resp.into_body().into_reader();
     let mut buf = vec![0u8; 1 << 20];
@@ -205,9 +205,9 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
     let mut last = Instant::now();
     loop {
         if job.cancel.load(Ordering::Relaxed) {
-            return Err("已取消(下次會從中斷的地方繼續下載)".into());
+            return Err(t!("已取消(下次會從中斷的地方繼續下載)", "Cancelled (the download resumes where it stopped next time)").into());
         }
-        let n = reader.read(&mut buf).map_err(|e| format!("下載中斷:{e}(下次會從中斷的地方繼續)"))?;
+        let n = reader.read(&mut buf).map_err(|e| tf!("下載中斷:{e}(下次會從中斷的地方繼續)", "Download interrupted: {e} (resumes where it stopped next time)"))?;
         if n == 0 {
             break;
         }
@@ -215,10 +215,10 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
         if got > size {
             drop(out);
             let _ = std::fs::remove_file(&part);
-            return Err("下載的檔案比預期大,已刪除".into());
+            return Err(t!("下載的檔案比預期大,已刪除", "The downloaded file is larger than expected and was deleted").into());
         }
         hasher.update(&buf[..n]);
-        out.write_all(&buf[..n]).map_err(|e| format!("無法寫入(磁碟空間不足?):{e}"))?;
+        out.write_all(&buf[..n]).map_err(|e| tf!("無法寫入(磁碟空間不足?):{e}", "Can't write (disk full?): {e}"))?;
         if last.elapsed() > Duration::from_millis(250) {
             last = Instant::now();
             if let Ok(mut s) = job.state.lock() {
@@ -230,12 +230,12 @@ fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, u
     out.flush().map_err(|e| e.to_string())?;
     drop(out);
     if got != size {
-        return Err(format!("下載中斷({got} / {size} bytes),下次會從中斷的地方繼續"));
+        return Err(tf!("下載中斷({got} / {size} bytes),下次會從中斷的地方繼續", "Download interrupted ({got} / {size} bytes); resumes where it stopped next time"));
     }
     let digest = hex(&hasher.finalize());
     if digest != sha {
         let _ = std::fs::remove_file(&part);
-        return Err("檔案雜湊值不符(下載內容有誤或被竄改),已刪除".into());
+        return Err(t!("檔案雜湊值不符(下載內容有誤或被竄改),已刪除", "File hash mismatch (corrupted or tampered download); deleted").into());
     }
     let _ = std::fs::remove_file(dest);
     std::fs::rename(&part, dest).map_err(|e| e.to_string())?;
@@ -248,7 +248,7 @@ fn file_sha256(p: &Path, job: &InstallJob) -> Result<String, String> {
     let mut buf = vec![0u8; 1 << 20];
     loop {
         if job.cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return Err(t!("已取消", "Cancelled").into());
         }
         let n = f.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -315,7 +315,7 @@ fn random_key() -> String {
 
 /// 確保翻譯引擎在執行,回傳 (port, key)
 fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
-    let mut g = SERVER.lock().map_err(|_| "內部錯誤")?;
+    let mut g = SERVER.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
     if let Some(s) = g.as_mut() {
         let alive = matches!(s.child.try_wait(), Ok(None));
         if alive && s.cpu_only == cpu_only {
@@ -325,9 +325,9 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
         let _ = s.child.kill();
         *g = None;
     }
-    let base = base_dir().ok_or("找不到資料夾")?;
+    let base = base_dir().ok_or(t!("找不到資料夾", "Folder not found"))?;
     if !installed() {
-        return Err("本機翻譯模型尚未下載".into());
+        return Err(t!("本機翻譯模型尚未下載", "The local translation model hasn't been downloaded").into());
     }
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
     let key = random_key();
@@ -353,14 +353,14 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
         cmd.creation_flags(0x0800_0000 | 0x0000_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
     }
     let t0 = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| format!("無法啟動翻譯引擎:{e}"))?;
+    let mut child = cmd.spawn().map_err(|e| tf!("無法啟動翻譯引擎:{e}", "Can't start the translation engine: {e}"))?;
     #[cfg(windows)]
     let job = crate::ytlist::Job::for_child(&child);
     // 第一次使用顯示卡時要編譯著色器,可能超過一分鐘
     let agent = local_agent(Duration::from_secs(3));
     loop {
         if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("翻譯引擎啟動失敗(結束代碼 {:?},詳見 {})", st.code(), base.join("server.log").display()));
+            return Err(tf!("翻譯引擎啟動失敗(結束代碼 {:?},詳見 {})", "The translation engine failed to start (exit code {:?}; see {})", st.code(), base.join("server.log").display()));
         }
         if let Ok(r) = agent.get(&format!("http://127.0.0.1:{port}/health")).call() {
             if r.status().as_u16() == 200 {
@@ -369,7 +369,7 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
         }
         if t0.elapsed() > Duration::from_secs(240) {
             let _ = child.kill();
-            return Err("翻譯引擎啟動逾時".into());
+            return Err(t!("翻譯引擎啟動逾時", "The translation engine timed out while starting").into());
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -410,12 +410,13 @@ fn local_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into()
 }
 
+/// 給翻譯模型的提示用(提示固定是中文,不隨介面語言改變)
 fn lang_name(lang: &str) -> &'static str {
     match lang {
-        "en" => "英文",
-        "ja" => "日文",
-        "ko" => "韓文",
-        _ => "外語",
+        "en" => r"英文",
+        "ja" => r"日文",
+        "ko" => r"韓文",
+        _ => r"外語",
     }
 }
 
@@ -456,13 +457,13 @@ fn chat(port: u16, key: &str, lang: &str, asr: bool, lines: &[String], context: 
         .send(body.to_string());
     ACTIVE.fetch_sub(1, Ordering::Relaxed);
     LAST_USED.store(now_ms(), Ordering::Relaxed);
-    let mut resp = res.map_err(|e| format!("翻譯引擎沒有回應:{e}"))?;
+    let mut resp = res.map_err(|e| tf!("翻譯引擎沒有回應:{e}", "The translation engine didn't respond: {e}"))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
     if status != 200 {
-        return Err(format!("翻譯引擎錯誤 HTTP {status}"));
+        return Err(tf!("翻譯引擎錯誤 HTTP {status}", "Translation engine error HTTP {status}"));
     }
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| "翻譯引擎回應格式錯誤")?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| t!("翻譯引擎回應格式錯誤", "The translation engine returned an invalid response"))?;
     let content = v.pointer("/choices/0/message/content").and_then(|c| c.as_str()).unwrap_or("");
     Ok(parse_numbered(content, lines.len()).into_iter().zip(lines).map(|(t, src)| t.filter(|t| !untranslated(src, t, lang))).collect())
 }
@@ -550,20 +551,20 @@ pub enum Update {
 
 /// 播放位置(秒,f64 的位元)由 UI 每個畫面更新;alive() 回傳 false(換片)就停下來,進度保留
 pub fn translate_file(src: &Path, lang: &str, asr: bool, cpu_only: bool, pos: &AtomicU64, alive: &dyn Fn() -> bool, report: &mut dyn FnMut(Update)) -> Result<(), String> {
-    let fin = final_path(src, lang).ok_or("無法建立快取")?;
+    let fin = final_path(src, lang).ok_or(t!("無法建立快取", "Can't create the cache"))?;
     if fin.is_file() {
         let _ = std::fs::File::options().append(true).open(&fin).and_then(|f| f.set_modified(std::time::SystemTime::now()));
         report(Update::Finished { path: fin });
         return Ok(());
     }
-    let partial = subs::cache_file(src, &format!("lt-{lang}-{ENGINE_TAG}-partial")).ok_or("無法建立快取")?;
+    let partial = subs::cache_file(src, &format!("lt-{lang}-{ENGINE_TAG}-partial")).ok_or(t!("無法建立快取", "Can't create the cache"))?;
     let state_path = PathBuf::from(format!("{}.json", partial.display()));
-    let text = subs::read_sub_text(src).ok_or("無法讀取字幕檔")?;
+    let text = subs::read_sub_text(src).ok_or(t!("無法讀取字幕檔", "Can't read the subtitle file"))?;
     let ass = matches!(src.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("ass" | "ssa"));
     let parsed = translate::parse(&text, ass);
     let total = parsed.len();
     if total == 0 {
-        return Err("字幕檔裡沒有可以翻譯的文字".into());
+        return Err(t!("字幕檔裡沒有可以翻譯的文字", "The subtitle file has no text to translate").into());
     }
     let texts = parsed.texts();
     let starts = parsed.starts();
@@ -574,7 +575,7 @@ pub fn translate_file(src: &Path, lang: &str, asr: bool, cpu_only: bool, pos: &A
         .filter(|v| v.len() == total)
         .unwrap_or_else(|| vec![None; total]);
 
-    let _guard = JOB_LOCK.lock().map_err(|_| "內部錯誤")?;
+    let _guard = JOB_LOCK.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
     if !alive() {
         return Ok(());
     }

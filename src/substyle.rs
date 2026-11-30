@@ -395,8 +395,8 @@ impl App {
             sp.active = true;
             sp.last_y = p.y;
             let msg = match sp.target {
-                SubTarget::Block => "上下拖曳調整字幕位置",
-                SubTarget::Gap => "上下拖曳調整繁中與原文的間距",
+                SubTarget::Block => t!("上下拖曳調整字幕位置", "Drag up/down to move the subtitles"),
+                SubTarget::Gap => t!("上下拖曳調整繁中與原文的間距", "Drag up/down to change the gap between Chinese and original"),
             };
             self.osd(msg);
             return true;
@@ -417,11 +417,11 @@ impl App {
             SubTarget::Block => {
                 s.margin_y = (s.margin_y + step).clamp(0.0, 300.0);
                 self.mpv.set_str("sub-margin-y", &format!("{}", s.margin_y.round() as i64));
-                format!("字幕與底部距離:{}", s.margin_y.round())
+                tf!("字幕與底部距離:{}", "Subtitle distance from bottom: {}", s.margin_y.round())
             }
             SubTarget::Gap => {
                 s.bilingual_gap = (s.bilingual_gap + step).clamp(0.0, 200.0);
-                format!("繁中與原文間距:{}", s.bilingual_gap.round())
+                tf!("繁中與原文間距:{}", "Gap between Chinese and original: {}", s.bilingual_gap.round())
             }
         };
         self.update_bilingual_layout();
@@ -491,7 +491,7 @@ impl App {
         let mut open = true;
         let mut s = self.settings.sub_style.clone();
         let screen = ctx.content_rect();
-        egui::Window::new("字幕樣式")
+        egui::Window::new(t!("字幕樣式", "Subtitle style"))
             .open(&mut open)
             .resizable(false)
             .default_width(330.0)
@@ -499,62 +499,62 @@ impl App {
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .show(ctx, |ui| {
-            ui.label(RichText::new("變更會立即套用到畫面上的字幕").small().weak());
+            ui.label(RichText::new(t!("變更會立即套用到畫面上的字幕", "Changes apply to the on-screen subtitles immediately")).small().weak());
             ui.add_space(4.0);
             egui::Grid::new("sub_style_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("字型");
+                ui.label(t!("字型", "Font"));
                 egui::ComboBox::from_id_salt("sub_font").selected_text(font_label(&s.font)).width(200.0).height(320.0).show_ui(ui, |ui| {
                     for f in font_families() {
                         ui.selectable_value(&mut s.font, f.clone(), font_label(f));
                     }
                 });
                 ui.end_row();
-                ui.label("大小");
+                ui.label(t!("大小", "Size"));
                 ui.add(Slider::new(&mut s.size, 10.0..=150.0).step_by(1.0));
                 ui.end_row();
-                ui.label("字距");
+                ui.label(t!("字距", "Spacing"));
                 ui.add(Slider::new(&mut s.spacing, -5.0..=20.0).step_by(0.5));
                 ui.end_row();
-                ui.label("粗體");
+                ui.label(t!("粗體", "Bold"));
                 ui.checkbox(&mut s.bold, "");
                 ui.end_row();
-                ui.label("與底部距離");
+                ui.label(t!("與底部距離", "Distance from bottom"));
                 ui.add(Slider::new(&mut s.margin_y, 0.0..=300.0).step_by(1.0));
                 ui.end_row();
             });
             ui.separator();
-            color_row(ui, "文字顏色", &mut s.color);
-            ui.label(RichText::new("外框").strong());
+            color_row(ui, t!("文字顏色", "Text color"), &mut s.color);
+            ui.label(RichText::new(t!("外框", "Outline")).strong());
             ui.horizontal(|ui| {
-                ui.radio_value(&mut s.box_style, "outline-and-shadow".to_string(), "外框");
-                ui.radio_value(&mut s.box_style, "opaque-box".to_string(), "底框(每行)");
-                ui.radio_value(&mut s.box_style, "background-box".to_string(), "底框(整段)");
+                ui.radio_value(&mut s.box_style, "outline-and-shadow".to_string(), t!("外框", "Outline"));
+                ui.radio_value(&mut s.box_style, "opaque-box".to_string(), t!("底框(每行)", "Box (per line)"));
+                ui.radio_value(&mut s.box_style, "background-box".to_string(), t!("底框(整段)", "Box (whole block)"));
             });
             if s.box_style == "outline-and-shadow" {
-                ui.add(Slider::new(&mut s.outline, 0.0..=15.0).step_by(0.5).text("外框粗細"));
-                color_row(ui, "外框顏色", &mut s.outline_color);
+                ui.add(Slider::new(&mut s.outline, 0.0..=15.0).step_by(0.5).text(t!("外框粗細", "Outline width")));
+                color_row(ui, t!("外框顏色", "Outline color"), &mut s.outline_color);
             } else {
-                color_row(ui, "底框顏色", &mut s.back_color);
-                ui.add(Slider::new(&mut s.outline, 0.0..=15.0).step_by(0.5).text("底框留白"));
+                color_row(ui, t!("底框顏色", "Box color"), &mut s.back_color);
+                ui.add(Slider::new(&mut s.outline, 0.0..=15.0).step_by(0.5).text(t!("底框留白", "Box padding")));
             }
-            ui.label(RichText::new("陰影").strong());
-            ui.add(Slider::new(&mut s.shadow, 0.0..=15.0).step_by(0.5).text("陰影距離"));
+            ui.label(RichText::new(t!("陰影", "Shadow")).strong());
+            ui.add(Slider::new(&mut s.shadow, 0.0..=15.0).step_by(0.5).text(t!("陰影距離", "Shadow offset")));
             if s.box_style == "outline-and-shadow" {
-                color_row(ui, "陰影顏色", &mut s.shadow_color);
+                color_row(ui, t!("陰影顏色", "Shadow color"), &mut s.shadow_color);
             } else {
                 // mpv 在底框模式下,陰影與底框共用同一個顏色
-                ui.label(RichText::new("底框模式下,陰影使用底框顏色").small().weak());
+                ui.label(RichText::new(t!("底框模式下,陰影使用底框顏色", "In box mode the shadow uses the box color")).small().weak());
             }
             ui.separator();
-            ui.checkbox(&mut s.bilingual, "雙語字幕(上排繁中、下排原文)")
-                .on_hover_text("主字幕是中文、而且有對應的原文字幕時(翻譯 / 轉換產生的字幕、YouTube 字幕),兩種字幕都顯示在畫面下方:繁中在上、原文在下");
-            ui.add_enabled(s.bilingual, Slider::new(&mut s.secondary_scale, 0.5..=1.5).step_by(0.05).text("原文大小"));
-            ui.add_enabled(s.bilingual, Slider::new(&mut s.bilingual_gap, 0.0..=200.0).step_by(1.0).text("繁中與原文間距"));
-            ui.label(RichText::new("也可以在畫面上長按字幕、上下拖曳:拖下排(或單一字幕)改位置,拖上排繁中改間距").small().weak());
-            ui.checkbox(&mut s.ass_override, "也套用到 ASS 特效字幕")
-                .on_hover_text("ASS 字幕通常有自己設計好的樣式與位置;勾選後強制改用上面的樣式");
+            ui.checkbox(&mut s.bilingual, t!("雙語字幕(上排繁中、下排原文)", "Bilingual subtitles (Chinese on top, original below)"))
+                .on_hover_text(t!("主字幕是中文、而且有對應的原文字幕時(翻譯 / 轉換產生的字幕、YouTube 字幕),兩種字幕都顯示在畫面下方:繁中在上、原文在下", "When the main subtitle is Chinese and a matching original subtitle exists (translated / converted subtitles, YouTube subtitles), both are shown at the bottom: Chinese above, original below"));
+            ui.add_enabled(s.bilingual, Slider::new(&mut s.secondary_scale, 0.5..=1.5).step_by(0.05).text(t!("原文大小", "Original size")));
+            ui.add_enabled(s.bilingual, Slider::new(&mut s.bilingual_gap, 0.0..=200.0).step_by(1.0).text(t!("繁中與原文間距", "Gap between Chinese and original")));
+            ui.label(RichText::new(t!("也可以在畫面上長按字幕、上下拖曳:拖下排(或單一字幕)改位置,拖上排繁中改間距", "You can also long-press a subtitle on screen and drag up/down: drag the lower line (or a single subtitle) to move it, drag the upper Chinese line to change the gap")).small().weak());
+            ui.checkbox(&mut s.ass_override, t!("也套用到 ASS 特效字幕", "Also apply to ASS styled subtitles"))
+                .on_hover_text(t!("ASS 字幕通常有自己設計好的樣式與位置;勾選後強制改用上面的樣式", "ASS subtitles usually have their own designed style and position; tick to force the style above"));
             ui.add_space(4.0);
-            if ui.button("恢復預設").clicked() {
+            if ui.button(t!("恢復預設", "Restore defaults")).clicked() {
                 let bil = s.bilingual;
                 s = SubStyle::default();
                 s.bilingual = bil;
@@ -587,11 +587,11 @@ impl App {
     fn local_translate_ui(&mut self, ui: &mut egui::Ui, changed: &mut bool) {
         let installed = localtr::installed();
         ui.horizontal(|ui| {
-            ui.label(format!("翻譯模型:{}", localtr::MODEL_LABEL));
+            ui.label(tf!("翻譯模型:{}", "Translation model: {}", localtr::MODEL_LABEL));
             if installed {
-                ui.label(RichText::new("已下載").color(Color32::LIGHT_GREEN));
+                ui.label(RichText::new(t!("已下載", "Downloaded")).color(Color32::LIGHT_GREEN));
             } else if self.local_install.is_none() {
-                ui.label(RichText::new("尚未下載").color(ACCENT));
+                ui.label(RichText::new(t!("尚未下載", "Not downloaded")).color(ACCENT));
             }
         });
         if let Some(job) = self.local_install.clone() {
@@ -601,17 +601,17 @@ impl App {
                 .map(|s| (localtr::progress_text(&s), if s.total > 0 { s.done as f32 / s.total as f32 } else { 0.0 }))
                 .unwrap_or_default();
             ui.add(egui::ProgressBar::new(frac).text(text));
-            if ui.button("取消下載").clicked() {
+            if ui.button(t!("取消下載", "Cancel download")).clicked() {
                 job.cancel.store(true, Ordering::Relaxed);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         } else {
             ui.horizontal(|ui| {
-                if !installed && ui.button(format!("下載(約 {:.1} GB)", localtr::DOWNLOAD_GB)).clicked() {
+                if !installed && ui.button(tf!("下載(約 {:.1} GB)", "Download (about {:.1} GB)", localtr::DOWNLOAD_GB)).clicked() {
                     self.local_msg.clear();
                     self.local_install = Some(localtr::spawn_install(self.wake.clone()));
                 }
-                if installed && self.local_test_rx.is_none() && ui.button("測試").clicked() {
+                if installed && self.local_test_rx.is_none() && ui.button(t!("測試", "Test")).clicked() {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let (wake, cpu) = (self.wake.clone(), self.settings.local_cpu_only);
                     std::thread::spawn(move || {
@@ -619,11 +619,11 @@ impl App {
                         wake();
                     });
                     self.local_test_rx = Some(rx);
-                    self.local_msg = "測試中(第一次啟動需要一點時間)…".into();
+                    self.local_msg = t!("測試中(第一次啟動需要一點時間)…", "Testing (the first start takes a moment)…").into();
                 }
-                if installed && ui.button("刪除模型").clicked() {
+                if installed && ui.button(t!("刪除模型", "Delete model")).clicked() {
                     self.local_msg = match localtr::uninstall() {
-                        Ok(()) => "已刪除本機翻譯模型".into(),
+                        Ok(()) => t!("已刪除本機翻譯模型", "Local translation model deleted").into(),
                         Err(e) => e,
                     };
                 }
@@ -633,12 +633,12 @@ impl App {
             ui.label(RichText::new(&self.local_msg).small());
         }
         *changed |= ui
-            .checkbox(&mut self.settings.local_cpu_only, "只用 CPU(較慢,不占用顯示卡)")
-            .on_hover_text("預設會盡量使用顯示卡(Vulkan,NVIDIA / AMD / Intel 都可以),顯示卡記憶體不夠時自動改用部分 CPU")
+            .checkbox(&mut self.settings.local_cpu_only, t!("只用 CPU(較慢,不占用顯示卡)", "CPU only (slower, leaves the graphics card free)"))
+            .on_hover_text(t!("預設會盡量使用顯示卡(Vulkan,NVIDIA / AMD / Intel 都可以),顯示卡記憶體不夠時自動改用部分 CPU", "By default the graphics card is used where possible (Vulkan; NVIDIA / AMD / Intel all work); if graphics memory runs short, part of the work moves to the CPU automatically"))
             .changed();
         ui.label(
-            RichText::new(format!(
-                "模型來源:Google Gemma 4 E4B(Apache 2.0 授權)與 llama.cpp,下載後驗證 SHA-256;存放在 {}",
+            RichText::new(tf!(
+                "模型來源:Google Gemma 4 E4B(Apache 2.0 授權)與 llama.cpp,下載後驗證 SHA-256;存放在 {}", "Model: Google Gemma 4 E4B (Apache 2.0 license) and llama.cpp, SHA-256 verified after download; stored in {}",
                 localtr::base_dir().map(|p| p.display().to_string()).unwrap_or_default()
             ))
             .small()
@@ -650,7 +650,7 @@ impl App {
         if let Some(rx) = &self.key_test_rx {
             if let Ok(r) = rx.try_recv() {
                 self.key_test_msg = match r {
-                    Ok(t) => format!("金鑰可以使用。測試譯文:{}", features::clip_text(&t, 60)),
+                    Ok(t) => tf!("金鑰可以使用。測試譯文:{}", "The key works. Test translation: {}", features::clip_text(&t, 60)),
                     Err(e) => e,
                 };
                 self.key_test_rx = None;
@@ -659,7 +659,7 @@ impl App {
         if let Some(rx) = &self.local_test_rx {
             if let Ok(r) = rx.try_recv() {
                 self.local_msg = match r {
-                    Ok(t) => format!("本機翻譯可以使用。測試譯文:{}", features::clip_text(&t, 60)),
+                    Ok(t) => tf!("本機翻譯可以使用。測試譯文:{}", "Local translation works. Test translation: {}", features::clip_text(&t, 60)),
                     Err(e) => e,
                 };
                 self.local_test_rx = None;
@@ -670,8 +670,8 @@ impl App {
             let (finished, err) = job.state.lock().map(|s| (s.finished, s.error.clone())).unwrap_or((true, None));
             if finished {
                 self.local_msg = match err {
-                    Some(e) => format!("下載失敗:{e}"),
-                    None => "下載完成,可以使用本機翻譯".into(),
+                    Some(e) => tf!("下載失敗:{e}", "Download failed: {e}"),
+                    None => t!("下載完成,可以使用本機翻譯", "Download complete; local translation is ready").into(),
                 };
                 self.local_install = None;
                 // 剛裝好:目前的影片也可以開始翻譯了
@@ -688,19 +688,19 @@ impl App {
         let has_key = translate::open_key(&self.settings.gct_key).is_some();
         let mut changed = false;
         let screen = ctx.content_rect();
-        egui::Window::new("字幕翻譯設定")
+        egui::Window::new(t!("字幕翻譯設定", "Subtitle translation settings"))
             .open(&mut open)
             .resizable(false)
             .default_width(420.0)
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
             .show(ctx, |ui| {
-            ui.label(RichText::new("簡體中文").strong());
-            changed |= ui.checkbox(&mut self.settings.sub_s2twp, "簡體字幕檔自動轉成繁體(台灣用語,在本機轉換、免費)").changed();
+            ui.label(RichText::new(t!("簡體中文", "Simplified Chinese")).strong());
+            changed |= ui.checkbox(&mut self.settings.sub_s2twp, t!("簡體字幕檔自動轉成繁體(台灣用語,在本機轉換、免費)", "Convert Simplified Chinese subtitle files to Traditional (Taiwan usage; done locally, free)")).changed();
             ui.separator();
-            ui.label(RichText::new("外語字幕翻譯").strong());
+            ui.label(RichText::new(t!("外語字幕翻譯", "Foreign-language subtitle translation")).strong());
             ui.horizontal(|ui| {
-                changed |= ui.radio_value(&mut self.settings.translate_engine, "local".to_string(), "本機翻譯(離線、免費)").changed();
+                changed |= ui.radio_value(&mut self.settings.translate_engine, "local".to_string(), t!("本機翻譯(離線、免費)", "Local translation (offline, free)")).changed();
                 changed |= ui.radio_value(&mut self.settings.translate_engine, "google".to_string(), "Google Cloud Translation").changed();
             });
             ui.add_space(4.0);
@@ -708,30 +708,30 @@ impl App {
                 self.local_translate_ui(ui, &mut changed);
             } else {
             ui.horizontal(|ui| {
-                ui.label("API 金鑰:");
-                ui.label(if has_key { RichText::new("已設定(加密存放)").color(Color32::LIGHT_GREEN) } else { RichText::new("未設定").color(ACCENT) });
+                ui.label(t!("API 金鑰:", "API key:"));
+                ui.label(if has_key { RichText::new(t!("已設定(加密存放)", "Set (stored encrypted)")).color(Color32::LIGHT_GREEN) } else { RichText::new(t!("未設定", "Not set")).color(ACCENT) });
             });
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut self.key_input).password(true).hint_text("貼上新的 API 金鑰").desired_width(240.0));
-                if ui.button("儲存").clicked() {
+                ui.add(TextEdit::singleline(&mut self.key_input).password(true).hint_text(t!("貼上新的 API 金鑰", "Paste a new API key")).desired_width(240.0));
+                if ui.button(t!("儲存", "Save")).clicked() {
                     let k = self.key_input.trim().to_string();
                     if !translate::valid_key(&k) {
-                        self.key_test_msg = "金鑰格式不正確(應為 Google Cloud 的 API 金鑰)".into();
+                        self.key_test_msg = t!("金鑰格式不正確(應為 Google Cloud 的 API 金鑰)", "Invalid key format (should be a Google Cloud API key)").into();
                     } else if let Some(sealed) = translate::seal_key(&k) {
                         self.settings.gct_key = sealed;
                         self.key_input.clear();
-                        self.key_test_msg = "已儲存(以 Windows DPAPI 加密,只有這台電腦的這個帳號能解開)".into();
+                        self.key_test_msg = t!("已儲存(以 Windows DPAPI 加密,只有這台電腦的這個帳號能解開)", "Saved (encrypted with Windows DPAPI; only this account on this PC can decrypt it)").into();
                         changed = true;
                     } else {
-                        self.key_test_msg = "無法加密金鑰".into();
+                        self.key_test_msg = t!("無法加密金鑰", "Couldn't encrypt the key").into();
                     }
                 }
-                if has_key && ui.button("清除").clicked() {
+                if has_key && ui.button(t!("清除", "Clear")).clicked() {
                     self.settings.gct_key.clear();
-                    self.key_test_msg = "已清除金鑰".into();
+                    self.key_test_msg = t!("已清除金鑰", "Key cleared").into();
                     changed = true;
                 }
-                if has_key && self.key_test_rx.is_none() && ui.button("測試").clicked() {
+                if has_key && self.key_test_rx.is_none() && ui.button(t!("測試", "Test")).clicked() {
                     if let Some(k) = translate::open_key(&self.settings.gct_key) {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let wake = self.wake.clone();
@@ -740,7 +740,7 @@ impl App {
                             wake();
                         });
                         self.key_test_rx = Some(rx);
-                        self.key_test_msg = "測試中…".into();
+                        self.key_test_msg = t!("測試中…", "Testing…").into();
                     }
                 }
             });
@@ -749,9 +749,9 @@ impl App {
             }
             }
             ui.add_space(4.0);
-            changed |= ui.checkbox(&mut self.settings.translate_auto, "沒有中文字幕時,自動翻譯外語字幕檔").changed();
+            changed |= ui.checkbox(&mut self.settings.translate_auto, t!("沒有中文字幕時,自動翻譯外語字幕檔", "Translate foreign subtitle files automatically when there are no Chinese subtitles")).changed();
             ui.horizontal(|ui| {
-                ui.label("要翻譯的語言:");
+                ui.label(t!("要翻譯的語言:", "Languages to translate:"));
                 for (code, name) in translate::SOURCE_LANGS {
                     let mut on = self.settings.translate_langs.iter().any(|l| l == code);
                     if ui.checkbox(&mut on, *name).changed() {
@@ -765,17 +765,17 @@ impl App {
             });
             ui.add_space(4.0);
             let engine_note = if self.settings.translate_engine == "local" {
-                "‧ 本機翻譯完全在這台電腦上執行,字幕不會傳送到網路。從目前播放的位置開始邊看邊翻,跳到別的時間點會從那裡接著翻。\n\
-                 ‧ 速度:有顯示卡約每秒 2~3 句(比對白快很多);只用 CPU 約每秒 0.7 句。第一次使用顯示卡時要先準備約 20 秒。\n"
+                t!("‧ 本機翻譯完全在這台電腦上執行,字幕不會傳送到網路。從目前播放的位置開始邊看邊翻,跳到別的時間點會從那裡接著翻。\n\
+                 ‧ 速度:有顯示卡約每秒 2~3 句(比對白快很多);只用 CPU 約每秒 0.7 句。第一次使用顯示卡時要先準備約 20 秒。\n", "‧ Local translation runs entirely on this PC; subtitles are never sent over the network. It translates from the current position as you watch; jumping elsewhere continues from there.\n‧ Speed: about 2–3 lines per second with a graphics card (much faster than dialogue); about 0.7 lines per second on CPU only. The first use of the graphics card needs about 20 seconds to prepare.\n")
             } else {
-                "‧ 字幕文字會傳送到 Google 進行翻譯,並依字數計費(一部電影約 3~8 萬字)。\n"
+                t!("‧ 字幕文字會傳送到 Google 進行翻譯,並依字數計費(一部電影約 3~8 萬字)。\n", "‧ Subtitle text is sent to Google for translation and billed per character (about 30,000–80,000 characters per movie).\n")
             };
             ui.label(
-                RichText::new(format!(
+                RichText::new(tf!(
                     "‧ 翻譯外部字幕檔(SRT / ASS / VTT)與 YouTube 字幕(沒有人工中文字幕時翻譯原文;YouTube 自己的機器翻譯目前常無法下載);影片內嵌的字幕不支援。\n\
                      {engine_note}\
                      ‧ 翻譯結果存在本機快取,同一個字幕檔只翻譯一次;30 天沒用到自動刪除。\n\
-                     ‧ 也可以在「音軌 / 字幕」選單手動翻譯目前的字幕。"
+                     ‧ 也可以在「音軌 / 字幕」選單手動翻譯目前的字幕。", "‧ Translates external subtitle files (SRT / ASS / VTT) and YouTube subtitles (the original is translated when there are no human Chinese subtitles; YouTube's own machine translation often can't be downloaded); subtitles embedded in the video aren't supported.\n{engine_note}‧ Results are cached locally, so each subtitle file is translated only once; unused entries are deleted after 30 days.\n‧ You can also translate the current subtitles manually from the 'Audio / Subtitles' menu."
                 ))
                 .small()
                 .weak(),

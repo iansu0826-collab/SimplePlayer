@@ -39,14 +39,14 @@ impl App {
         let overflow = hide_vol || hide_ch || hide_speed || hide_ab || fold_menus;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, Icon::Prev, "上一個 (PageUp / P)").clicked() {
+            if icon_button(ui, Icon::Prev, t!("上一個 (PageUp / P)", "Previous (PageUp / P)")).clicked() {
                 self.prev_file();
             }
-            let (icon, tip) = if self.st.paused { (Icon::Play, "播放 (空白鍵)") } else { (Icon::Pause, "暫停 (空白鍵)") };
+            let (icon, tip) = if self.st.paused { (Icon::Play, t!("播放 (空白鍵)", "Play (Space)")) } else { (Icon::Pause, t!("暫停 (空白鍵)", "Pause (Space)")) };
             if icon_button(ui, icon, tip).clicked() {
                 self.toggle_pause();
             }
-            if icon_button(ui, Icon::Next, "下一個 (PageDown / N)").clicked() {
+            if icon_button(ui, Icon::Next, t!("下一個 (PageDown / N)", "Next (PageDown / N)")).clicked() {
                 self.next_file();
             }
             ui.add_space(6.0);
@@ -62,18 +62,18 @@ impl App {
             let time = if short_time { fmt_time(pos) } else { format!("{} / {}", fmt_time(pos), fmt_time(self.st.dur)) };
             ui.label(RichText::new(time).monospace()).on_hover_text(format!("{} / {}", fmt_time(pos), fmt_time(self.st.dur)));
             if self.st.buffering && !short_time {
-                ui.label(RichText::new("緩衝中…").color(ACCENT));
+                ui.label(RichText::new(t!("緩衝中…", "Buffering…")).color(ACCENT));
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let fs_icon = if self.fullscreen { Icon::ExitFullscreen } else { Icon::Fullscreen };
                 let ctx = ui.ctx().clone();
-                if icon_button(ui, fs_icon, "全螢幕 (F / F11 / 雙擊畫面)").clicked() {
+                if icon_button(ui, fs_icon, t!("全螢幕 (F / F11 / 雙擊畫面)", "Fullscreen (F / F11 / double-click)")).clicked() {
                     self.toggle_fullscreen(&ctx);
                 }
                 if overflow {
-                    ui.menu_button("更多", |ui| {
+                    ui.menu_button(t!("更多", "More"), |ui| {
                         ui.set_min_width(180.0);
                         if fold_menus {
                             self.tracks_menu(ui);
@@ -82,12 +82,12 @@ impl App {
                         }
                         if hide_vol {
                             let mut vol = self.st.volume as f32;
-                            if ui.add(Slider::new(&mut vol, 0.0..=100.0).text("音量")).changed() {
+                            if ui.add(Slider::new(&mut vol, 0.0..=100.0).text(t!("音量", "Volume"))).changed() {
                                 self.set_volume(vol as f64);
                             }
                         }
                         if hide_speed {
-                            ui.menu_button(format!("速度 {:.2}x", self.st.speed), |ui| {
+                            ui.menu_button(tf!("速度 {:.2}x", "Speed {:.2}x", self.st.speed), |ui| {
                                 for &s in SPEEDS {
                                     if ui.selectable_label((s - self.st.speed).abs() < 1e-6, format!("{s:.2}x")).clicked() {
                                         self.set_speed(s);
@@ -99,12 +99,12 @@ impl App {
                         if hide_ch {
                             self.chapters_menu(ui);
                         }
-                        if hide_ab && ui.button("A-B 循環 (A)").clicked() {
+                        if hide_ab && ui.button(t!("A-B 循環 (A)", "A-B loop (A)")).clicked() {
                             self.ab_cycle();
                         }
                     })
                     .response
-                    .on_hover_text("更多");
+                    .on_hover_text(t!("更多", "More"));
                 } else {
                     self.settings_menu(ui);
                     self.quality_menu(ui);
@@ -115,10 +115,10 @@ impl App {
                     self.quality_menu(ui);
                     self.tracks_menu(ui);
                 }
-                if icon_button(ui, Icon::List, "播放清單 (L)").clicked() {
+                if icon_button(ui, Icon::List, t!("播放清單 (L)", "Playlist (L)")).clicked() {
                     self.toggle_playlist();
                 }
-                let tip = format!("最上層顯示:{}(點一下切換:不置頂 → 播放時 → 永遠)", crate::settingswin::on_top_label(&self.settings.on_top));
+                let tip = tf!("最上層顯示:{}(點一下切換:不置頂 → 播放時 → 永遠)", "Always on top: {} (click to cycle: off → while playing → always)", crate::settingswin::on_top_label(&self.settings.on_top));
                 if pin_button(ui, &self.settings.on_top, &tip).clicked() {
                     self.cycle_on_top();
                 }
@@ -128,7 +128,7 @@ impl App {
                         (Some(_), None) => RichText::new("A-").color(ACCENT),
                         _ => RichText::new("A-B"),
                     };
-                    if ui.add(Button::new(ab_label).frame(false)).on_hover_text("A-B 循環 (A):按一次設 A 點、再按設 B 點、第三次取消").clicked() {
+                    if ui.add(Button::new(ab_label).frame(false)).on_hover_text(t!("A-B 循環 (A):按一次設 A 點、再按設 B 點、第三次取消", "A-B loop (A): press once to set A, again to set B, a third time to clear")).clicked() {
                         self.ab_cycle();
                     }
                 }
@@ -159,7 +159,7 @@ impl App {
                     }
                 }
                 let vi = if self.st.mute || self.st.volume <= 0.0 { Icon::VolumeOff } else { Icon::VolumeOn };
-                if icon_button(ui, vi, "靜音 (M)").clicked() {
+                if icon_button(ui, vi, t!("靜音 (M)", "Mute (M)")).clicked() {
                     self.toggle_mute();
                 }
             });
@@ -170,7 +170,7 @@ impl App {
     /// 章節選單
     pub(crate) fn chapters_menu(&mut self, ui: &mut egui::Ui) {
         let mut jump = None;
-        ui.menu_button("章節", |ui| {
+        ui.menu_button(t!("章節", "Chapters"), |ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (i, c) in self.chapters.iter().enumerate() {
                     let label = format!("{:02}   {}   {}", i + 1, fmt_time(c.time), c.title);
@@ -188,73 +188,73 @@ impl App {
 
     /// 「設定」選單:開啟設定視窗,加上常用的動作(選項都在設定視窗裡,這裡保持很短)
     pub(crate) fn settings_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("設定", |ui| {
+        ui.menu_button(t!("設定", "Settings"), |ui| {
             ui.set_min_width(210.0);
             // 視窗很矮時也能捲動到每一項
             let max_h = (ui.ctx().content_rect().height() - 120.0).max(120.0);
             egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                if ui.button(RichText::new("偏好設定… (Ctrl+,)").strong()).clicked() {
+                if ui.button(RichText::new(t!("偏好設定… (Ctrl+,)", "Preferences… (Ctrl+,)")).strong()).clicked() {
                     ui.close();
                     self.show_settings = true;
                 }
                 ui.separator();
-                if ui.button("開啟檔案… (Ctrl+O)").clicked() {
+                if ui.button(t!("開啟檔案… (Ctrl+O)", "Open file… (Ctrl+O)")).clicked() {
                     ui.close();
                     self.open_dialog();
                 }
-                if ui.button("開啟網址… (Ctrl+U)").clicked() {
+                if ui.button(t!("開啟網址… (Ctrl+U)", "Open URL… (Ctrl+U)")).clicked() {
                     ui.close();
                     self.show_url = true;
                 }
-                if ui.button("開新播放器視窗 (Ctrl+N)").on_hover_text("另開一個獨立的播放器,可以同時播放不同的影片").clicked() {
+                if ui.button(t!("開新播放器視窗 (Ctrl+N)", "New player window (Ctrl+N)")).on_hover_text(t!("另開一個獨立的播放器,可以同時播放不同的影片", "Open another independent player to play a different video at the same time")).clicked() {
                     ui.close();
                     self.spawn_new_window();
                 }
-                if ui.button("匯入 YouTube 播放清單…").on_hover_text("貼上播放清單網址(含 list=)。從清單中某部影片開的網址,會從那部開始播放").clicked() {
+                if ui.button(t!("匯入 YouTube 播放清單…", "Import YouTube playlist…")).on_hover_text(t!("貼上播放清單網址(含 list=)。從清單中某部影片開的網址,會從那部開始播放", "Paste a playlist URL (containing list=). A URL opened from a video in the playlist starts from that video")).clicked() {
                     ui.close();
                     self.show_url = true;
                 }
-                if ui.button("載入字幕檔…").clicked() {
+                if ui.button(t!("載入字幕檔…", "Load subtitle file…")).clicked() {
                     ui.close();
                     self.open_sub_dialog();
                 }
                 ui.separator();
-                if ui.button("截圖 (S)").clicked() {
+                if ui.button(t!("截圖 (S)", "Screenshot (S)")).clicked() {
                     ui.close();
                     self.screenshot();
                 }
-                if ui.button("複製畫面到剪貼簿 (Ctrl+C)").clicked() {
+                if ui.button(t!("複製畫面到剪貼簿 (Ctrl+C)", "Copy frame to clipboard (Ctrl+C)")).clicked() {
                     ui.close();
                     let ctx = ui.ctx().clone();
                     self.copy_frame(&ctx);
                 }
-                if ui.button("匯出片段…").on_hover_text("把一段影片另存成 MP4 或 GIF(先用 A-B 循環標出範圍最方便)").clicked() {
+                if ui.button(t!("匯出片段…", "Export clip…")).on_hover_text(t!("把一段影片另存成 MP4 或 GIF(先用 A-B 循環標出範圍最方便)", "Save part of the video as MP4 or GIF (easiest to mark the range with the A-B loop first)")).clicked() {
                     ui.close();
                     self.open_export();
                 }
-                if ui.button("最近播放… (Ctrl+H)").on_hover_text("播放記錄:點兩下從上次的位置繼續").clicked() {
+                if ui.button(t!("最近播放… (Ctrl+H)", "Recently played… (Ctrl+H)")).on_hover_text(t!("播放記錄:點兩下從上次的位置繼續", "Playback history: double-click to continue where you left off")).clicked() {
                     ui.close();
                     self.toggle_history();
                 }
-                if ui.button("書籤… (Shift+B)").on_hover_text("在影片裡標記時間點並寫備註;按 B 在目前時間加書籤").clicked() {
+                if ui.button(t!("書籤… (Shift+B)", "Bookmarks… (Shift+B)")).on_hover_text(t!("在影片裡標記時間點並寫備註;按 B 在目前時間加書籤", "Mark points in the video and add notes; press B to bookmark the current time")).clicked() {
                     ui.close();
                     self.show_bookmarks = true;
                 }
-                if ui.button("A-B 循環 (A)").clicked() {
+                if ui.button(t!("A-B 循環 (A)", "A-B loop (A)")).clicked() {
                     ui.close();
                     self.ab_cycle();
                 }
-                if ui.button("播放資訊 (Tab)").clicked() {
+                if ui.button(t!("播放資訊 (Tab)", "Playback info (Tab)")).clicked() {
                     ui.close();
                     self.toggle_info();
                 }
-                if ui.button("迷你模式 (Ctrl+M)").on_hover_text("無邊框的小視窗,永遠在最上層;拖曳畫面移動、拖邊緣調整大小").clicked() {
+                if ui.button(t!("迷你模式 (Ctrl+M)", "Mini mode (Ctrl+M)")).on_hover_text(t!("無邊框的小視窗,永遠在最上層;拖曳畫面移動、拖邊緣調整大小", "Small borderless window that stays on top; drag the video to move it, drag the edges to resize")).clicked() {
                     ui.close();
                     let ctx = ui.ctx().clone();
                     self.toggle_mini(&ctx);
                 }
                 ui.separator();
-                if ui.button("快捷鍵說明 (F1)").clicked() {
+                if ui.button(t!("快捷鍵說明 (F1)", "Keyboard shortcuts (F1)")).clicked() {
                     self.show_help = true;
                     ui.close();
                 }

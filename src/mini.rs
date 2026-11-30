@@ -66,7 +66,7 @@ impl App {
 
     fn enter_mini(&mut self, ctx: &egui::Context) {
         if self.fullscreen || self.fs_animating() {
-            self.osd("請先離開全螢幕");
+            self.osd(t!("請先離開全螢幕", "Leave fullscreen first"));
             return;
         }
         let vp = ctx.input(|i| i.viewport().clone());
@@ -158,10 +158,10 @@ impl App {
                     ui.set_width(screen.width() - 16.0);
                     ui.horizontal(|ui| {
                         let playing = self.st.loaded && !self.st.paused;
-                        if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, if playing { "暫停" } else { "播放" }).clicked() {
+                        if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, if playing { t!("暫停", "Pause") } else { t!("播放", "Play") }).clicked() {
                             self.toggle_pause();
                         }
-                        if icon_button(ui, Icon::ExitFullscreen, "離開迷你模式 (Ctrl+M)").clicked() {
+                        if icon_button(ui, Icon::ExitFullscreen, t!("離開迷你模式 (Ctrl+M)", "Leave mini mode (Ctrl+M)")).clicked() {
                             let ctx = ui.ctx().clone();
                             self.exit_mini(&ctx);
                         }

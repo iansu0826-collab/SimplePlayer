@@ -52,18 +52,18 @@ impl ClipFmt {
 /// 檢查片段範圍:回傳錯誤訊息
 pub fn check_range(a: f64, b: f64, dur: f64, fmt: ClipFmt) -> Result<(), String> {
     if !a.is_finite() || !b.is_finite() || a < 0.0 {
-        return Err("起點或終點不正確".into());
+        return Err(t!("起點或終點不正確", "Invalid start or end point").into());
     }
     if b - a < 0.5 {
-        return Err("片段至少要 0.5 秒".into());
+        return Err(t!("片段至少要 0.5 秒", "The clip must be at least 0.5 s long").into());
     }
     if dur > 0.0 && a >= dur {
-        return Err("起點超過影片長度".into());
+        return Err(t!("起點超過影片長度", "The start point is past the end of the video").into());
     }
     if b - a > fmt.max_secs() + 1e-6 {
         return Err(match fmt {
-            ClipFmt::Gif => format!("GIF 最長 {} 秒", GIF_MAX_SECS as u32),
-            ClipFmt::Mp4 => format!("MP4 最長 {} 分鐘", (MP4_MAX_SECS / 60.0) as u32),
+            ClipFmt::Gif => tf!("GIF 最長 {} 秒", "GIF clips can be at most {} s", GIF_MAX_SECS as u32),
+            ClipFmt::Mp4 => tf!("MP4 最長 {} 分鐘", "MP4 clips can be at most {} min", (MP4_MAX_SECS / 60.0) as u32),
         });
     }
     Ok(())
@@ -162,15 +162,15 @@ fn encode_worker(api: Arc<mpv::Api>, opts: Vec<(&'static str, String)>, src: Str
     loop {
         if cancel.load(Ordering::Acquire) {
             let _ = m.command(&["stop"]);
-            return Err("已取消".into());
+            return Err(t!("已取消", "Cancelled").into());
         }
         let ev = m.wait_event(0.2);
         match ev.event_id {
-            mpv::EV_SHUTDOWN => return Err("編碼中斷".into()),
+            mpv::EV_SHUTDOWN => return Err(t!("編碼中斷", "Encoding interrupted").into()),
             mpv::EV_END_FILE => {
                 let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
                 if ef.reason == mpv::END_REASON_ERROR {
-                    return Err(format!("編碼失敗:{}", m.err_str(ef.error)));
+                    return Err(tf!("編碼失敗:{}", "Encoding failed: {}", m.err_str(ef.error)));
                 }
                 progress.store(1.0f64.to_bits(), Ordering::Release);
                 return Ok(());
@@ -213,51 +213,52 @@ impl App {
         let path = dir.join(name);
         let mode = if self.settings.shot_subs { "subtitles" } else { "video" };
         match self.mpv.command(&["screenshot-to-file", &path.to_string_lossy(), mode]) {
-            Ok(()) => self.osd(format!("已儲存截圖: {}", path.display())),
-            Err(e) => self.osd(format!("截圖失敗: {e}")),
+            Ok(()) => self.osd(tf!("已儲存截圖: {}", "Screenshot saved: {}", path.display())),
+            Err(e) => self.osd(tf!("截圖失敗: {e}", "Screenshot failed: {e}")),
         }
     }
 
     /// 「設定 → 畫面」裡的截圖選項
     pub(crate) fn screenshot_settings_ui(&mut self, ui: &mut egui::Ui) {
-        crate::settingswin::section(ui, "截圖");
+        crate::settingswin::section(ui, t!("截圖", "Screenshot"));
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("格式");
+            ui.label(t!("格式", "Format"));
             for (v, label) in SHOT_FORMATS {
+                let label = if v == "png" { t!("PNG(無損)", "PNG (lossless)") } else { label };
                 changed |= ui.radio_value(&mut self.settings.shot_format, v.to_string(), label).changed();
             }
         });
         if self.settings.shot_format != "png" {
             ui.horizontal(|ui| {
-                ui.label("品質");
+                ui.label(t!("品質", "Quality"));
                 changed |= ui.add(egui::Slider::new(&mut self.settings.shot_quality, 50..=100)).changed();
             });
         }
-        changed |= ui.checkbox(&mut self.settings.shot_subs, "包含字幕").on_hover_text("截圖裡也畫上目前顯示的字幕").changed();
+        changed |= ui.checkbox(&mut self.settings.shot_subs, t!("包含字幕", "Include subtitles")).on_hover_text(t!("截圖裡也畫上目前顯示的字幕", "Also draw the subtitles currently shown into the screenshot")).changed();
         let dir = self.shot_dir();
         ui.horizontal_wrapped(|ui| {
-            ui.label("存放位置");
+            ui.label(t!("存放位置", "Save to"));
             ui.label(RichText::new(dir.display().to_string()).weak());
         });
         ui.horizontal(|ui| {
             #[cfg(windows)]
-            if ui.button("選擇資料夾…").clicked() {
+            if ui.button(t!("選擇資料夾…", "Choose folder…")).clicked() {
                 if let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder() {
                     self.settings.shot_dir = d.to_string_lossy().into_owned();
                     changed = true;
                 }
             }
-            if !self.settings.shot_dir.is_empty() && ui.button("改回預設").clicked() {
+            if !self.settings.shot_dir.is_empty() && ui.button(t!("改回預設", "Reset to default")).clicked() {
                 self.settings.shot_dir.clear();
                 changed = true;
             }
-            if ui.button("開啟資料夾").clicked() {
+            if ui.button(t!("開啟資料夾", "Open folder")).clicked() {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::process::Command::new("explorer").arg(&dir).spawn();
             }
         });
-        crate::settingswin::note(ui, "按 S 截圖;Ctrl+C 複製畫面到剪貼簿。");
+        crate::settingswin::note(ui, t!("按 S 截圖;Ctrl+C 複製畫面到剪貼簿。", "Press S for a screenshot; Ctrl+C copies the frame to the clipboard."));
         if changed {
             self.settings.save();
         }
@@ -269,7 +270,7 @@ impl App {
 
     pub(crate) fn open_export(&mut self) {
         if !self.st.loaded {
-            self.osd("請先開啟影片");
+            self.osd(t!("請先開啟影片", "Open a video first"));
             return;
         }
         if self.export.job.is_none() {
@@ -301,7 +302,7 @@ impl App {
     /// 開始匯出到 out(已確認範圍)
     pub(crate) fn start_export(&mut self, out: PathBuf) {
         let Some(src) = self.export_source() else {
-            self.export.status = "只能匯出本機檔案".into();
+            self.export.status = t!("只能匯出本機檔案", "Only local files can be exported").into();
             return;
         };
         let (a, b, fmt) = (self.export.a, self.export.b, self.export.fmt);
@@ -322,10 +323,10 @@ impl App {
             let _ = tx.send(r);
         });
         if spawned.is_err() {
-            self.export.status = "無法開始匯出".into();
+            self.export.status = t!("無法開始匯出", "Couldn't start the export").into();
             return;
         }
-        self.export.status = "匯出中…".into();
+        self.export.status = t!("匯出中…", "Exporting…").into();
         self.export.last_out = None;
         self.export.job = Some(Job { out, progress, cancel, done: rx });
     }
@@ -337,13 +338,13 @@ impl App {
         #[cfg(windows)]
         {
             let dir = src.parent().map(Path::to_path_buf).unwrap_or_else(|| self.shot_dir());
-            let label = if fmt == ClipFmt::Mp4 { "MP4 影片" } else { "GIF 動畫" };
+            let label = if fmt == ClipFmt::Mp4 { t!("MP4 影片", "MP4 video") } else { t!("GIF 動畫", "GIF animation") };
             if let Some(mut f) = rfd::FileDialog::new().add_filter(label, &[fmt.ext()]).set_directory(dir).set_file_name(name).save_file() {
                 if f.extension().map(|e| !e.eq_ignore_ascii_case(fmt.ext())).unwrap_or(true) {
                     f.set_extension(fmt.ext());
                 }
                 if f == src {
-                    self.export.status = "不能覆蓋正在播放的檔案".into();
+                    self.export.status = t!("不能覆蓋正在播放的檔案", "Can't overwrite the file that's playing").into();
                     return;
                 }
                 self.start_export(f);
@@ -370,12 +371,12 @@ impl App {
                         let size = std::fs::metadata(&job.out).map(|m| m.len()).unwrap_or(0);
                         if size == 0 {
                             let _ = std::fs::remove_file(&job.out);
-                            self.export.status = "匯出失敗:沒有產生檔案".into();
+                            self.export.status = t!("匯出失敗:沒有產生檔案", "Export failed: no file was produced").into();
                         } else {
                             let name = job.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            self.export.status = format!("已匯出:{name}({:.1} MB)", size as f64 / 1048576.0);
+                            self.export.status = tf!("已匯出:{name}({:.1} MB)", "Exported: {name} ({:.1} MB)", size as f64 / 1048576.0);
                             self.export.last_out = Some(job.out.clone());
-                            self.osd("片段匯出完成");
+                            self.osd(t!("片段匯出完成", "Clip export finished"));
                         }
                     }
                     Err(e) => {
@@ -390,7 +391,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(150)),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.export.job = None;
-                self.export.status = "匯出中斷".into();
+                self.export.status = t!("匯出中斷", "Export interrupted").into();
             }
         }
     }
@@ -406,7 +407,7 @@ impl App {
         let dur = self.st.dur;
         let local = self.export_source().is_some();
         let mut act: Option<&str> = None;
-        egui::Window::new("匯出片段")
+        egui::Window::new(t!("匯出片段", "Export clip"))
             .open(&mut open)
             .pivot(Align2::CENTER_CENTER)
             .default_pos(screen.center())
@@ -414,40 +415,40 @@ impl App {
             .show(ctx, |ui| {
                 let busy = self.export.job.is_some();
                 if !local {
-                    ui.label(RichText::new("只能匯出本機檔案(網路串流不支援)").color(Color32::from_rgb(230, 160, 60)));
+                    ui.label(RichText::new(t!("只能匯出本機檔案(網路串流不支援)", "Only local files can be exported (network streams aren't supported)")).color(Color32::from_rgb(230, 160, 60)));
                 }
                 if !mp4_ok && !gif_ok {
-                    ui.label(RichText::new("這個 libmpv 沒有內建需要的編碼器").color(Color32::from_rgb(230, 160, 60)));
+                    ui.label(RichText::new(t!("這個 libmpv 沒有內建需要的編碼器", "This libmpv doesn't include the required encoders")).color(Color32::from_rgb(230, 160, 60)));
                 }
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("格式");
+                        ui.label(t!("格式", "Format"));
                         if mp4_ok {
                             ui.radio_value(&mut self.export.fmt, ClipFmt::Mp4, "MP4(H.264 + AAC)");
                         }
                         if gif_ok {
-                            ui.radio_value(&mut self.export.fmt, ClipFmt::Gif, "GIF(寬 480、15 fps、無聲)");
+                            ui.radio_value(&mut self.export.fmt, ClipFmt::Gif, t!("GIF(寬 480、15 fps、無聲)", "GIF (480 wide, 15 fps, no sound)"));
                         }
                     });
                     let max = if dur > 0.0 { dur } else { f64::MAX };
-                    for (label, i) in [("起點", 0), ("終點", 1)] {
+                    for (label, i) in [(t!("起點", "Start"), 0), (t!("終點", "End"), 1)] {
                         ui.horizontal(|ui| {
                             ui.label(label);
                             let v = if i == 0 { &mut self.export.a } else { &mut self.export.b };
                             ui.add(egui::DragValue::new(v).range(0.0..=max).speed(0.1).max_decimals(2).custom_formatter(|n, _| fmt_time(n)).custom_parser(parse_time));
-                            if ui.button("設為目前位置").clicked() {
+                            if ui.button(t!("設為目前位置", "Set to current position")).clicked() {
                                 *v = self.st.pos;
                             }
                         });
                     }
-                    if self.ab.0.is_some() && self.ab.1.is_some() && ui.button("使用 A-B 循環的範圍").clicked() {
+                    if self.ab.0.is_some() && self.ab.1.is_some() && ui.button(t!("使用 A-B 循環的範圍", "Use the A-B loop range")).clicked() {
                         self.export.a = self.ab.0.unwrap_or(0.0);
                         self.export.b = self.ab.1.unwrap_or(0.0);
                     }
                 });
                 let len = self.export.b - self.export.a;
                 let check = check_range(self.export.a, self.export.b, dur, self.export.fmt);
-                ui.label(RichText::new(format!("長度 {}", fmt_time(len.max(0.0)))).weak());
+                ui.label(RichText::new(tf!("長度 {}", "Length {}", fmt_time(len.max(0.0)))).weak());
                 if let Err(e) = &check {
                     ui.label(RichText::new(e).color(Color32::from_rgb(230, 160, 60)));
                 }
@@ -455,12 +456,12 @@ impl App {
                 if let Some(job) = self.export.job.as_ref() {
                     let p = f64::from_bits(job.progress.load(Ordering::Acquire)) as f32;
                     ui.add(egui::ProgressBar::new(p).show_percentage());
-                    if ui.button("取消").clicked() {
+                    if ui.button(t!("取消", "Cancel")).clicked() {
                         act = Some("cancel");
                     }
                 } else {
                     let can = local && check.is_ok() && (mp4_ok || gif_ok);
-                    if ui.add_enabled(can, egui::Button::new("匯出…")).clicked() {
+                    if ui.add_enabled(can, egui::Button::new(t!("匯出…", "Export…"))).clicked() {
                         act = Some("export");
                     }
                 }
@@ -468,7 +469,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&self.export.status).small());
                         if let Some(f) = self.export.last_out.as_ref() {
-                            if ui.small_button("在資料夾中顯示").clicked() {
+                            if ui.small_button(t!("在資料夾中顯示", "Show in folder")).clicked() {
                                 let mut arg = std::ffi::OsString::from("/select,");
                                 arg.push(f.as_os_str());
                                 let _ = std::process::Command::new("explorer").arg(arg).spawn();
