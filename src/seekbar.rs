@@ -130,7 +130,7 @@ impl App {
                     .or_else(|| self.chapters.iter().rposition(|c| c.time <= t + 0.05).map(|i| self.chapters[i].title.clone()));
                 // 游標在書籤附近:預覽顯示書籤備註
                 let px_secs = dur / (x1 - x0).max(1.0) as f64;
-                let bm = self.bookmark_near(t_of(pp.x), 6.0 * px_secs).map(|m| if m.note.is_empty() { t!("書籤", "Bookmarks").to_string() } else { tf!("書籤:{}", "Bookmark: {}", m.note) });
+                let bm = self.bookmark_near(t_of(pp.x), 6.0 * px_secs).map(|m| if m.note.is_empty() { t!("書籤", "Bookmark").to_string() } else { tf!("書籤:{}", "Bookmark: {}", m.note) });
                 let title = match (bm, title) {
                     (Some(b), Some(c)) => Some(format!("{b} · {c}")),
                     (Some(b), None) => Some(b),

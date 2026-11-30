@@ -1058,7 +1058,14 @@ impl App {
             if let Some(f) = d.src_file.clone() {
                 if self.sub_seen.insert(f.clone()) {
                     let lang = self.tracks.iter().find(|t| t.kind == "sub" && Path::new(&t.external_filename) == d.src).map(|t| t.lang.trim_end_matches("-orig").to_string()).unwrap_or_default();
-                    let title = format!("{}原文(整理)", localtr_lang(lang.split('-').next().unwrap_or("")));
+                    // 字幕軌標題是資料(substyle 用「原文(整理)」結尾辨識),和其他字幕軌標題一樣固定用中文
+                    let zh_lang = match lang.split('-').next().unwrap_or("") {
+                        "en" => r"英文",
+                        "ja" => r"日文",
+                        "ko" => r"韓文",
+                        _ => r"外語",
+                    };
+                    let title = format!("{zh_lang}原文(整理)");
                     let flag = if d.out.is_none() { sub_add_flag(self.sub_user_off, src_selected, none_selected) } else { "auto" };
                     self.sub_titles.insert(f.clone(), title.clone());
                     self.mpv.command_async(&["sub-add", &f.to_string_lossy(), flag, &title, &lang]);

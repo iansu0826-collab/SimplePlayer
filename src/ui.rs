@@ -133,7 +133,9 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn osd(&mut self, text: impl Into<String>) {
-        self.osd = Some((text.into(), Instant::now()));
+        let text = text.into();
+        dbg_t(&format!("osd: {text}"));
+        self.osd = Some((text, Instant::now()));
     }
 
     pub(crate) fn toggle_pause(&mut self) {

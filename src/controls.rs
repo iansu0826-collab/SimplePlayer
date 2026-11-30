@@ -15,7 +15,13 @@ impl App {
         let w = ui.available_width();
         let long = self.st.dur >= 3600.0;
         let fixed = 3.0 * 34.0 + 14.0 + 4.0 * 34.0 + 24.0; // 上一個 / 暫停 / 下一個、全螢幕 / 清單 / 置頂 / 靜音、間距
-        let mut need = fixed + if long { 150.0 } else { 110.0 } + 94.0 + 84.0 + 36.0 + 176.0;
+        // 選單按鈕的寬度依介面語言而不同(英文比中文寬很多):用實際文字量
+        let button_w = |ui: &egui::Ui, text: &str| {
+            egui::WidgetText::from(text).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x + 2.0 * ui.spacing().button_padding.x + 4.0
+        };
+        let menus_w: f32 = [t!("音軌 / 字幕", "Audio / Subtitles"), t!("畫面", "Video"), t!("設定", "Settings")].iter().map(|s| button_w(ui, s)).sum();
+        let more_w = button_w(ui, t!("更多", "More"));
+        let mut need = fixed + if long { 150.0 } else { 110.0 } + 94.0 + 84.0 + 36.0 + menus_w;
         let has_ch = !self.chapters.is_empty();
         if has_ch {
             need += 46.0;
@@ -34,8 +40,8 @@ impl App {
         let hide_speed = drop(84.0);
         let hide_ab = drop(36.0);
         let short_time = drop(if long { 70.0 } else { 50.0 });
-        // 三個選單收成一個「⋯」(約 34)
-        let fold_menus = drop(176.0 - 34.0);
+        // 三個選單收成一個「更多」
+        let fold_menus = drop((menus_w - more_w).max(0.0));
         let overflow = hide_vol || hide_ch || hide_speed || hide_ab || fold_menus;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
