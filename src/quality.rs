@@ -1,0 +1,241 @@
+//! 畫質選單、畫面調整、音訊濾鏡與音量平衡(AGC)。
+
+use super::*;
+use eframe::egui::Slider;
+use crate::features::*;
+
+impl App {
+    pub(crate) fn apply_quality(&mut self) {
+        let mut failed: Vec<String> = Vec::new();
+        match quality_values(&self.settings.render_quality) {
+            Some(vals) => {
+                for (k, v) in vals {
+                    if !self.mpv.set_str(k, v) {
+                        failed.push(k.to_string());
+                    }
+                }
+            }
+            None => {
+                for (k, v) in self.quality_defaults.clone() {
+                    if !self.mpv.set_str(&k, &v) {
+                        failed.push(k);
+                    }
+                }
+            }
+        }
+        if !self.mpv.set_flag("deband", self.settings.deband) {
+            failed.push("deband".into());
+        }
+        if !failed.is_empty() {
+            self.osd(format!("部分畫質選項不支援: {}", failed.join(", ")));
+        }
+        self.redraw.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn apply_adjust(&mut self) {
+        for (i, k) in ["brightness", "contrast", "saturation", "gamma"].iter().enumerate() {
+            self.mpv.set_f64(k, self.adjust[i].round());
+        }
+        self.redraw.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn apply_af(&mut self) {
+        let af = af_chain(&self.settings.audio_norm);
+        if !self.mpv.set_str("af", &af) {
+            self.osd("音量平衡濾鏡無法套用");
+        }
+        self.agc_reset();
+    }
+
+    // -----------------------------------------------------------------------
+    // YouTube 標準音量:自己的自動增益控制
+    //
+    // 和 YouTube 一樣依「整體響度」(integrated loudness)決定增益;
+    // 影片剛開始、還沒量到足夠內容時先用短期響度。靜音時維持目前增益。
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn agc_reset(&mut self) {
+        self.agc_gain = 0.0;
+        self.agc_valid = false;
+        self.agc_pending = false;
+        if self.settings.audio_norm == "youtube" {
+            self.mpv.command_async(&["af-command", "spgain", "volume", "1.0"]);
+        }
+    }
+
+    /// 偵錯:每秒印出濾鏡輸出的瞬間響度(-120 以下 = 沒有聲音)
+    /// 偵錯(SP_DEBUG_IP):每秒印出 mpv 的畫面同步 / 插幀狀態
+    pub(crate) fn ip_debug_tick(&mut self) {
+        if std::env::var_os("SP_DEBUG_IP").is_none() || !self.st.loaded || self.ip_debug_last.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.ip_debug_last = Instant::now();
+        let g = |k: &str| self.mpv.get_string(k).unwrap_or_else(|| "-".into());
+        eprintln!(
+            "ip pos={:.1} interpolation={} video-sync={} display-sync-active={} vsync-ratio={} est-display-fps={} display-fps={} container-fps={} mistimed={} delayed={} drops={} speed-corr={}",
+            self.st.pos,
+            g("interpolation"),
+            g("video-sync"),
+            g("display-sync-active"),
+            g("vsync-ratio"),
+            g("estimated-display-fps"),
+            g("display-fps"),
+            g("container-fps"),
+            g("mistimed-frame-count"),
+            g("vo-delayed-frame-count"),
+            g("frame-drop-count"),
+            g("video-speed-correction"),
+        );
+    }
+
+    pub(crate) fn af_debug_tick(&mut self) {
+        if std::env::var_os("SP_DEBUG_AF").is_none() || !self.st.loaded {
+            return;
+        }
+        if self.af_debug_last.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.af_debug_last = Instant::now();
+        let out = self.mpv.get_string("af-metadata/outmeter").unwrap_or_default();
+        let m = serde_json::from_str::<serde_json::Value>(&out).ok().and_then(|v| v.get("lavfi.r128.M").and_then(|x| x.as_str()).map(str::to_string));
+        let apts = self.mpv.get_f64("audio-pts").unwrap_or(f64::NAN);
+        let ao = self.mpv.get_string("current-ao").unwrap_or_default();
+        let params = self.mpv.get_string("audio-out-params/samplerate").unwrap_or_default();
+        eprintln!("af-out idx={} pos={:.1} apts={apts:.1} paused={} M={:?} aid={} ao={ao} rate={params} vol={} mute={}", self.idx, self.st.pos, self.st.paused, m, self.aid, self.st.volume, self.st.mute);
+    }
+
+    pub(crate) fn agc_tick(&mut self) {
+        if self.settings.audio_norm != "youtube" || !self.st.loaded || self.st.paused {
+            return;
+        }
+        let wait = if self.agc_pending { Duration::from_millis(1000) } else { Duration::from_millis(200) };
+        if self.agc_last.elapsed() >= wait {
+            self.mpv.get_string_async("af-metadata/spmeter", AGC_UD);
+            self.agc_pending = true;
+            self.agc_last = Instant::now();
+        }
+    }
+
+    pub(crate) fn agc_on_reply(&mut self, json: &str) {
+        self.agc_pending = false;
+        if self.settings.audio_norm != "youtube" {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let num = |k: &str| v.get(k).and_then(|x| x.as_str()).and_then(|x| x.trim().parse::<f64>().ok()).filter(|x| x.is_finite());
+        let (i, st) = (num("lavfi.r128.I"), num("lavfi.r128.S"));
+        // -60 LUFS 以下視為靜音 / 尚無資料
+        let loud = i.filter(|x| *x > -60.0).or(st.filter(|x| *x > -60.0));
+        let Some(l) = loud else { return };
+        let target = (TARGET_LUFS - l).clamp(MAX_CUT_DB, MAX_BOOST_DB);
+        let new_gain = if self.agc_valid {
+            // 不對稱平滑:降低要快(每次 2 dB,約每秒 10 dB),放大要慢(每次 0.3 dB,約每秒 1.5 dB)。
+            // 安靜的前奏量到很低的響度時不會一下子放大太多,等副歌進來再靠限幅器硬壓而破音。
+            self.agc_gain + (target - self.agc_gain).clamp(-AGC_CUT_STEP_DB, AGC_BOOST_STEP_DB)
+        } else {
+            // 第一次量到:需要降低就直接降,需要放大則從 0 dB 慢慢加上去
+            target.min(0.0)
+        };
+        self.agc_valid = true;
+        if (new_gain - self.agc_gain).abs() > 0.05 || std::env::var_os("SP_DEBUG_LOG").is_some() {
+            if std::env::var_os("SP_DEBUG_LOG").is_some() {
+                eprintln!("agc I={i:?} S={st:?} target={target:.1}dB gain={new_gain:.1}dB");
+            }
+            self.agc_gain = new_gain;
+            self.mpv.command_async(&["af-command", "spgain", "volume", &format!("{new_gain:.2}dB")]);
+        }
+    }
+
+    pub(crate) fn apply_stream_quality(&mut self) {
+        let f = self.ytdl_fmt();
+        self.mpv.set_str("ytdl-format", &f);
+        // 正在播放串流:從目前位置重新載入以套用新畫質
+        if self.cur_path.as_deref().map(is_url_path).unwrap_or(false) && self.st.loaded {
+            let pos = self.st.pos;
+            if let Some(p) = self.cur_path.clone() {
+                self.load_start = format!("{pos:.3}");
+                let _ = self.loadfile(&p);
+                self.st.loaded = false;
+                self.osd("以新畫質重新載入串流…");
+            }
+        }
+    }
+
+    pub(crate) fn quality_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("畫質", |ui| {
+            ui.set_min_width(240.0);
+            ui.label(RichText::new("渲染品質").strong());
+            let mut q = self.settings.render_quality.clone();
+            ui.radio_value(&mut q, "fast".to_string(), "流暢(低耗電,適合弱顯示卡)");
+            ui.radio_value(&mut q, "standard".to_string(), "標準(mpv 預設)");
+            ui.radio_value(&mut q, "high".to_string(), "高品質(較耗顯示卡)");
+            if q != self.settings.render_quality {
+                self.settings.render_quality = q;
+                self.apply_quality();
+                self.settings.save();
+            }
+            let mut db = self.settings.deband;
+            if ui.checkbox(&mut db, "去色帶(改善漸層的條紋)").changed() {
+                self.settings.deband = db;
+                self.apply_quality();
+                self.settings.save();
+            }
+            ui.separator();
+
+            ui.label(RichText::new("串流畫質(YouTube 等)").strong());
+            let mut sq = self.settings.stream_quality.clone();
+            for (v, l) in [
+                ("best", "最佳"),
+                ("2160", "2160p (4K)"),
+                ("1440", "1440p"),
+                ("1080", "1080p"),
+                ("720", "720p"),
+                ("480", "480p"),
+                ("audio", "僅音訊"),
+            ] {
+                ui.radio_value(&mut sq, v.to_string(), l);
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("AV1 編碼").strong());
+            let mut am = self.settings.av1_mode.clone();
+            ui.radio_value(&mut am, "auto".to_string(), "自動(顯示卡不能硬體解碼時避開)");
+            ui.radio_value(&mut am, "avoid".to_string(), "一律避開");
+            ui.radio_value(&mut am, "allow".to_string(), "不避開");
+            let via = self.settings.av1_hw_via.as_str();
+            let status = match (self.settings.av1_hw, self.settings.av1_hw_gpu == self.gl_renderer) {
+                (Some(true), true) => "這張顯示卡:可以硬體解碼 AV1",
+                (Some(false), true) if via.starts_with("nvdec") || via.starts_with("cuda") => {
+                    "AV1 只能交給 NVIDIA 獨顯解碼(會喚醒獨顯、較耗電):自動模式會避開"
+                }
+                (Some(false), true) => "這張顯示卡:無法硬體解碼 AV1(自動模式會避開)",
+                _ => "這張顯示卡:尚未偵測(第一次播放 AV1 串流時偵測)",
+            };
+            ui.label(RichText::new(status).small().weak());
+            if sq != self.settings.stream_quality || am != self.settings.av1_mode {
+                self.settings.stream_quality = sq;
+                self.settings.avoid_av1 = am == "avoid";
+                self.settings.av1_mode = am;
+                self.apply_stream_quality();
+                self.settings.save();
+            }
+            ui.separator();
+
+            ui.label(RichText::new("畫面調整").strong());
+            let mut changed = false;
+            for (i, name) in ["亮度", "對比", "飽和度", "Gamma"].iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{name:<4}"));
+                    ui.spacing_mut().slider_width = 150.0;
+                    changed |= ui.add(Slider::new(&mut self.adjust[i], -50.0..=50.0).step_by(1.0)).changed();
+                });
+            }
+            if ui.button("重設畫面調整").clicked() {
+                self.adjust = [0.0; 4];
+                changed = true;
+            }
+            if changed {
+                self.apply_adjust();
+            }
+        });
+    }
+}

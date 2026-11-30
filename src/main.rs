@@ -29,6 +29,14 @@ mod mpv;
 mod store;
 mod thumb;
 mod ui;
+mod playback;
+mod events;
+mod input;
+mod controls;
+mod seekbar;
+mod tracks;
+mod yt;
+mod quality;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,

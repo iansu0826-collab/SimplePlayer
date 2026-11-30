@@ -1,0 +1,490 @@
+//! 載入檔案、上一個 / 下一個、章節、解碼與插幀設定、播完與串流中斷後的重試。
+
+use super::*;
+
+impl App {
+    pub(crate) fn load_current(&mut self) {
+        self.save_resume();
+        // 前一部影片的背景翻譯停下來(進度已存檔)
+        self.video_gen.fetch_add(1, Ordering::Relaxed);
+        self.play_pos.store(0f64.to_bits(), Ordering::Relaxed);
+        let Some(path) = self.playlist.get(self.idx).cloned() else { return };
+        let ps = path.to_string_lossy().into_owned();
+        let mut resumed = None;
+        if let Some(sec) = self.resume.get(&ps) {
+            if sec > 5.0 {
+                self.load_start = format!("{sec:.3}");
+                resumed = Some(sec);
+            }
+        }
+        if resumed.is_none() {
+            // 前一部的續播位置或串流重連的位置(開啟失敗時不會被清掉)不能帶到這一部
+            self.load_start = "none".into();
+        }
+        // 換了一部:這部的外部字幕要重新檢查(轉換結果有快取,不會重做)
+        self.sub_seen.clear();
+        self.sub_user_off = false;
+        self.sub_autoselected_for = None;
+        self.sub_reloading = false;
+        self.sub_needs_reload.clear();
+        // 換了一部:上一部的串流重連狀態不再適用
+        if self.stream_retry.as_ref().map(|(p, ..)| *p != path).unwrap_or(false) {
+            self.stream_retry = None;
+        }
+        self.st.pos = 0.0;
+        self.st.dur = 0.0;
+        self.st.chapter = -1;
+        self.st.loaded = false;
+        self.st.dw = 0;
+        self.st.dh = 0;
+        self.chapters.clear();
+        self.chap_osd = None;
+        self.reset_zoom();
+        self.thumb_cache.clear();
+        self.preview_last = None;
+        self.danmaku = None;
+        self.thumb_order.clear();
+        self.last_thumb = None;
+        self.last_thumb_req = i64::MIN;
+        self.tracks.clear();
+        self.last_errors.clear();
+        self.ab_clear(false);
+        self.agc_reset();
+        self.mpv.set_f64("sub-delay", 0.0);
+        self.mpv.set_f64("audio-delay", 0.0);
+        // 音軌 / 字幕回到自動選擇。執行中選過的音軌編號(例如 YouTube 多語音軌的第 5 條)mpv 會沿用到下一部,
+        // 下一部沒有那條音軌就完全沒有聲音(實測)。串流重連、換畫質不經過這裡,使用者的選擇會保留
+        self.mpv.set_str("aid", "auto");
+        self.mpv.set_str("sid", "auto");
+        self.sid = "auto".into();
+        self.mpv.set_flag("pause", false);
+        self.st.paused = false;
+        let net = !is_url_path(&path) && netfs::is_network(&path);
+        self.apply_net_profile(net);
+        self.subs_added_for = None;
+        self.stream_open_url = None;
+        if self.advancing.take().as_ref() == Some(&path) {
+            // mpv 已經自己接到這部(排好的下一部):不必再開
+        } else if self.mpv_next.as_ref() == Some(&path) {
+            // 下一部已經排進 mpv 的清單(串流可能已經開好):直接切過去
+            self.mpv_next_requested = true;
+            self.mpv.command_async(&["playlist-next", "force"]);
+        } else if let Err(e) = self.loadfile(&path) {
+            self.error = Some(format!("{}\n\n{}", path.display(), e));
+        }
+        self.cur_path = Some(path.clone());
+        self.sponsor_load(&path);
+        // 網路串流不做縮圖預覽(每次預覽都要重新連線解析,太慢)
+        if is_url_path(&path) {
+            self.thumbs.set_source(None);
+            self.osd("正在載入網址…");
+        } else {
+            self.thumbs.set_source(Some(thumb::Source::file(&path)));
+        }
+        if let Some(sec) = resumed {
+            self.osd(format!("從 {} 繼續播放", fmt_time(sec)));
+        }
+    }
+
+    /// 網路串流的縮圖來源:主播放器實際開啟的串流網址(ytdl hook 或直接開啟組出的 edl://…)
+    /// 加上同樣的 user-agent / Referer 等標頭。縮圖用的 mpv 不再執行 yt-dlp,直接向串流伺服器要畫面
+    pub(crate) fn set_stream_thumb_source(&mut self) {
+        let s = |k: &str| self.mpv.get_string(k).filter(|v| !v.is_empty() && v.len() < 64 * 1024);
+        // 直接開啟的(預先解析)path 就是 edl://;經過 ytdl hook 的,用開檔期間觀察到的實際串流網址
+        let Some(path) = s("path").filter(|p| p.starts_with("edl://")).or_else(|| self.stream_open_url.clone()).filter(|p| p.starts_with("edl://") || p.starts_with("https://") || p.starts_with("http://")) else {
+            dbg_t("stream thumbnails: no resolved stream url");
+            return;
+        };
+        let mut opts = vec!["access-references=yes".to_string()];
+        for (prop, key) in [("user-agent", "user-agent"), ("referrer", "referrer"), ("http-header-fields", "http-header-fields")] {
+            if let Some(v) = s(prop) {
+                opts.push(format!("{key}={}", features::mpv_escape(&v)));
+            }
+        }
+        dbg_t(&format!("stream thumbnails: {} ({} bytes)", if path.starts_with("edl://") { "edl" } else { "url" }, path.len()));
+        if crate::dbg_on() {
+            for k in ["user-agent", "referrer", "http-header-fields", "file-local-options/http-header-fields", "file-local-options/referrer", "cookies-file", "stream-lavf-o"] {
+                eprintln!("thumb src prop {k} = {:?}", s(k).map(|v| v.chars().take(120).collect::<String>()));
+            }
+        }
+        self.thumbs.set_source(Some(thumb::Source { path, opts: opts.join(",") }));
+    }
+
+    /// 交給 mpv 播放。
+    ///
+    /// 全域設定 `access-references=no`:本機檔案不跟隨檔案內的參照(偽裝成影片的播放清單等)。
+    /// 但網址播放需要參照:YouTube 的 ytdl hook 會把分開的影像 / 聲音串流組成 `edl://`,
+    /// HLS / DASH 串流也要開啟片段網址。所以只對「這一個網址」用 mpv 的 per-file 選項開啟;
+    /// mpv 另外會限制來自網路的內容不能開啟本機檔案(stream origin)。
+    ///
+    /// YouTube 清單的下一部如果已經預先解析好,另外帶上 `ytdl-raw-options=...,load-info-json=<檔案>`,
+    /// yt-dlp 就直接讀結果檔,不必再連網解析。
+    pub(crate) fn loadfile(&mut self, path: &Path) -> Result<(), String> {
+        let ps = path.to_string_lossy().into_owned();
+        self.yt_prefetch_used = None;
+        // replace 會清掉 mpv 清單裡排好的下一部
+        self.mpv_next = None;
+        self.mpv_next_requested = false;
+        // 開始位置用這個檔案自己的選項(per-file),不設全域的 start:
+        // 上一個檔案若帶有 per-file 選項(排好的下一部),它結束時 mpv 會把那些選項還原,蓋掉剛設的全域值(實測)
+        let start = format!("start={}", std::mem::replace(&mut self.load_start, "none".into()));
+        if is_url_path(path) {
+            match self.prefetch_plan(path) {
+                Some(features::LoadPlan::Direct { url, opts, subs }) => {
+                    dbg_t("loadfile url (prefetched, direct)");
+                    self.yt_pending_subs.insert(path.to_path_buf(), subs);
+                    self.mpv.command(&["loadfile", &url, "replace", "-1", &format!("{opts},{start}")])
+                }
+                Some(features::LoadPlan::Hook(opts)) => {
+                    dbg_t("loadfile url (prefetched, via yt-dlp)");
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &format!("{opts},{start}")])
+                }
+                None => {
+                    dbg_t("loadfile url (prefetched: false)");
+                    // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
+                    let mut opts = format!("access-references=yes,{start}");
+                    self.bili_cookie_used = false;
+                    self.yt_cookie_used = false;
+                    if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
+                        if let Some(c) = features::bili_cookie_opt(&self.settings) {
+                            let raw = format!("{},{c}", features::ytdl_raw_base());
+                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                            dbg_t("loadfile: bilibili with login cookies");
+                            self.bili_cookie_used = true;
+                        }
+                    }
+                    // YouTube:有設定登入狀態時帶給 yt-dlp(YouTube 要求「確認你不是機器人」時);只用在 YouTube 網址
+                    if features::is_youtube(path) && !self.yt_cookie_failed {
+                        if let Some(c) = features::yt_cookies(&self.settings) {
+                            let raw = format!("{},{}", features::ytdl_raw_base(), c.raw_opt());
+                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                            dbg_t("loadfile: youtube with login cookies");
+                            self.yt_cookie_used = true;
+                        }
+                    }
+                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
+                }
+            }
+        } else {
+            self.mpv.command(&["loadfile", &ps, "replace", "-1", &start])
+        }
+    }
+
+    pub(crate) fn play_index(&mut self, i: usize) {
+        if i < self.playlist.len() {
+            self.idx = i;
+            self.load_current();
+        }
+    }
+
+    pub(crate) fn next_file(&mut self) {
+        if self.idx + 1 < self.playlist.len() {
+            self.play_index(self.idx + 1);
+        } else {
+            self.osd("已經是最後一個");
+        }
+    }
+
+    pub(crate) fn prev_file(&mut self) {
+        // 播放超過 3 秒時,「上一個」先回到開頭(與一般播放器行為一致)
+        if self.st.pos > 3.0 || self.idx == 0 {
+            self.seek_abs(0.0, true);
+        } else {
+            self.play_index(self.idx - 1);
+        }
+    }
+
+    pub(crate) fn open_dialog(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("影片", VIDEO_EXTS)
+                .add_filter("所有檔案", &["*"])
+                .pick_files()
+            {
+                self.open_paths(files, false);
+            }
+        }
+        #[cfg(not(windows))]
+        self.osd("此平台沒有檔案對話框,請把檔案拖進視窗");
+    }
+
+    // -----------------------------------------------------------------------
+    // 章節
+    // -----------------------------------------------------------------------
+
+    /// 從 `chapter-list` 屬性(mpv_node 陣列,隨屬性變更事件送來)建立章節清單。
+    pub(crate) fn apply_chapters(&mut self, list: &mpv::Value) {
+        self.chapters.clear();
+        let items = list.as_array();
+        let n = items.len().min(MAX_CHAPTERS);
+        for (i, c) in items.iter().take(MAX_CHAPTERS).enumerate() {
+            let t = c.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let title = c
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("章節 {}", i + 1));
+            if crate::dbg_on() {
+                eprintln!("chapter-list[{i}/{n}] time={t} title={title:?}");
+            }
+            // 某些 MKV 的第一章時間會是極小的負數(檔案起始時間戳偏移),夾到 0 即可
+            if t.is_finite() {
+                self.chapters.push(Chapter { time: t.max(0.0), title: features::clip_text(&title, 200) });
+            }
+        }
+        self.chapters.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+        // 少於 2 章沒有意義
+        if self.chapters.len() < 2 {
+            self.chapters.clear();
+        }
+    }
+
+    pub(crate) fn chapter_jump(&mut self, i: usize) {
+        if let Some(c) = self.chapters.get(i) {
+            let (t, title) = (c.time, c.title.clone());
+            self.seek_abs(t, true);
+            self.chap_osd = Some((title, Instant::now()));
+        }
+    }
+
+    pub(crate) fn chapter_step(&mut self, dir: i32) {
+        if self.chapters.is_empty() {
+            return;
+        }
+        let pos = self.st.pos;
+        let cur = self.chapters.iter().rposition(|c| c.time <= pos + 0.05);
+        let target = if dir > 0 {
+            self.chapters.iter().position(|c| c.time > pos + 0.3)
+        } else {
+            match cur {
+                // 離章節開頭超過 2 秒:先回到本章開頭
+                Some(i) if pos - self.chapters[i].time > 2.0 => Some(i),
+                Some(i) if i > 0 => Some(i - 1),
+                _ => Some(0),
+            }
+        };
+        if let Some(i) = target {
+            self.chapter_jump(i);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 設定
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn apply_hwdec(&mut self) {
+        let v = hwdec_value(&self.settings.hwdec);
+        self.mpv.set_str("hwdec", v);
+        self.osd(format!("解碼方式: {}", match self.settings.hwdec.as_str() {
+            "nvdec" => "NVIDIA NVDEC",
+            "intel" => "Intel Quick Sync",
+            "d3d11va" => "D3D11VA",
+            "no" => "軟體解碼",
+            _ => "自動",
+        }));
+    }
+
+    pub(crate) fn apply_interpolation(&mut self) {
+        if self.settings.interpolation {
+            self.mpv.set_f64("display-fps-override", self.effective_hz());
+            self.mpv.set_str("video-sync", "display-resample");
+            self.mpv.set_str("tscale", "oversample");
+            self.mpv.set_flag("interpolation", true);
+        } else {
+            self.mpv.set_flag("interpolation", false);
+            self.mpv.set_str("video-sync", "audio");
+        }
+    }
+
+    /// 插幀使用的螢幕更新率:手動設定優先,否則用偵測值,偵測不到用 60。
+    pub(crate) fn effective_hz(&self) -> f64 {
+        if self.settings.display_hz > 0.0 {
+            self.settings.display_hz
+        } else {
+            self.detected_hz.unwrap_or(60.0)
+        }
+    }
+
+    /// 定期偵測視窗所在螢幕的更新率(視窗被拖到另一個螢幕時會跟著更新)。
+    pub(crate) fn check_refresh(&mut self, frame: &eframe::Frame) {
+        if let Some(t) = self.hz_check {
+            if t.elapsed() < Duration::from_secs(3) {
+                return;
+            }
+        }
+        self.hz_check = Some(Instant::now());
+        let hz = display::refresh_rate(display::hwnd_of(frame));
+        if hz.is_some() && hz != self.detected_hz {
+            self.detected_hz = hz;
+            if self.settings.interpolation && self.settings.display_hz == 0.0 {
+                self.apply_interpolation();
+            }
+        }
+    }
+
+    pub(crate) fn apply_loop(&mut self) {
+        self.mpv.set_str("loop-file", if self.settings.end_action == "loop" { "inf" } else { "no" });
+    }
+
+    // -----------------------------------------------------------------------
+    // mpv 事件
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn on_eof(&mut self) {
+        // 網址播放在還沒播完的地方就「結束」:串流中斷(例如 YouTube 回 HTTP 403、網路斷線、網址過期)。
+        // mpv 會把它當成播完,keep-open 又讓畫面停在那裡,使用者看不到任何錯誤;改成自動重連
+        if self.stream_interrupted() {
+            if self.retry_stream() {
+                return;
+            }
+            // 重試都失敗:清單裡的 YouTube 影片跳下一部,其他顯示錯誤
+            dbg_t("stream retries exhausted");
+            if self.yt_skip_failed() {
+                return;
+            }
+            let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+            let mut msg = format!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。");
+            if !self.last_errors.is_empty() {
+                msg += "\n\n詳細訊息:\n";
+                msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
+            }
+            self.error = Some(msg);
+            return;
+        }
+        if self.settings.end_action == "next" && self.idx + 1 < self.playlist.len() {
+            self.play_index(self.idx + 1);
+        }
+    }
+
+    /// 串流中斷後的自動重開,自己又在開啟時就失敗(例如又被拒絕):算同一次中斷,繼續重試。
+    /// 回傳 true 表示已處理(重試中,或重試用完已顯示錯誤 / 跳下一部)。
+    pub(crate) fn retry_after_open_failure(&mut self) -> bool {
+        let retrying = matches!(&self.stream_retry,
+            Some((p, _, at, _)) if Some(p) == self.cur_path.as_ref() && at.elapsed() < Duration::from_secs(60));
+        if !retrying {
+            return false;
+        }
+        if self.retry_stream() {
+            return true;
+        }
+        dbg_t("stream retries exhausted");
+        if self.yt_skip_failed() {
+            return true;
+        }
+        let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let mut msg = format!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。");
+        if !self.last_errors.is_empty() {
+            msg += "\n\n詳細訊息:\n";
+            msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
+        }
+        self.error = Some(msg);
+        true
+    }
+
+    /// 網址播放時,聲音串流可能開不起來(例如 YouTube 對聲音的網址回 HTTP 403):mpv 會只播畫面、完全沒有聲音,
+    /// 也不算錯誤。有音軌、正在播放、畫面往前走了 2 秒以上,但一直沒有聲音輸出 → 從目前位置重新連線(重新解析網址)。
+    /// 每秒呼叫一次
+    pub(crate) fn audio_watchdog(&mut self) {
+        let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
+        let has_audio = self.aid != "no" && self.tracks.iter().any(|t| t.kind == "audio");
+        if !url || !self.st.loaded || self.st.paused || !has_audio {
+            self.audio_dead = None;
+            return;
+        }
+        // 聲音的時間(audio-pts)有值 = 有在解碼聲音。不能看 current-ao:接續播放時上一部的音訊輸出會留著
+        if self.mpv.get_f64("audio-pts").is_some_and(|t| t.is_finite()) {
+            self.audio_dead = None;
+            return;
+        }
+        let (since, pos0) = *self.audio_dead.get_or_insert((Instant::now(), self.st.pos));
+        if since.elapsed() < Duration::from_secs(3) || self.st.pos - pos0 < 2.0 {
+            return;
+        }
+        self.audio_dead = None;
+        dbg_t(&format!("audio stream not playing at {:.1} s (aid={}): reconnecting", self.st.pos, self.aid));
+        if !self.retry_stream() {
+            self.osd("無法載入這部影片的聲音(串流被拒絕)。可按「下一部」或稍後再試");
+        }
+    }
+
+    /// 網址播放、知道影片長度,而且停在離結尾 3 秒以上的地方 → 串流中斷,不是真的播完
+    pub(crate) fn stream_interrupted(&self) -> bool {
+        let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
+        url && self.st.loaded && self.st.dur > 10.0 && self.st.pos < self.st.dur - 3.0
+    }
+
+    /// 從中斷的位置重新載入(重新執行 yt-dlp 取得新的串流網址)。同一部最多連續重試 2 次;
+    /// 重試後正常播放超過 60 秒才重新計算。回傳 false 表示已經用完重試次數。
+    pub(crate) fn retry_stream(&mut self) -> bool {
+        let Some(path) = self.cur_path.clone() else { return false };
+        // 同一次中斷的後續重試沿用第一次記下的位置(不要每次再往回退)
+        let (count, pos) = match &self.stream_retry {
+            Some((p, n, at, pos)) if *p == path && at.elapsed() < Duration::from_secs(60) => (*n, *pos),
+            _ => (0, (self.st.pos - 2.0).max(0.0)),
+        };
+        if count >= 2 {
+            self.stream_retry = None;
+            self.mpv.set_str("start", "none");
+            return false;
+        }
+        dbg_t(&format!("stream interrupted at {:.1}/{:.1} s, retry {} from {pos:.1} s", self.st.pos, self.st.dur, count + 1));
+        self.stream_retry = Some((path.clone(), count + 1, Instant::now(), pos));
+        self.osd(format!("串流中斷,正在重新連線…({}/2)", count + 1));
+        if pos > 1.0 {
+            self.load_start = format!("{pos:.3}");
+        }
+        self.mpv.set_flag("pause", false);
+        self.st.loaded = false;
+        self.last_errors.clear();
+        // 預先解析的串流網址可能就是失效的那組:重新解析
+        self.prefetch_mark_bad(&path);
+        if let Err(e) = self.loadfile(&path) {
+            self.error = Some(format!("{}\n\n{}", path.display(), e));
+        }
+        true
+    }
+
+    /// 實際播放 AV1 時,記下這張顯示卡能不能硬體解碼 AV1(自動模式依此決定串流要不要避開 AV1)。
+    /// `hwdec` 是播放開始後非同步讀到的 hwdec-current(這部影片實際用的解碼方式)。
+    pub(crate) fn learn_av1_hw(&mut self, hwdec: &str) {
+        // 使用者選了「軟體解碼」時看不出顯示卡的能力
+        if !self.st.loaded || self.vcodec != "av1" || self.settings.hwdec == "no" {
+            return;
+        }
+        // 「由另一張顯示卡解碼」不算:例如 AMD 內顯繪圖、AV1 卻交給 NVIDIA 獨顯的 NVDEC(nvdec-copy),
+        // 會喚醒獨顯、多一次複製,在筆電上比讓內顯直接解碼 VP9 更耗電(實測這台就是這樣)
+        let other_gpu = (hwdec.starts_with("nvdec") || hwdec.starts_with("cuda")) && !self.gl_renderer.to_ascii_uppercase().contains("NVIDIA");
+        let hw = !hwdec.is_empty() && hwdec != "no" && !other_gpu;
+        if self.settings.av1_hw == Some(hw) && self.settings.av1_hw_gpu == self.gl_renderer && self.settings.av1_hw_via == hwdec {
+            return;
+        }
+        let was_avoiding = features::avoid_av1(&self.settings, &self.gl_renderer);
+        self.settings.av1_hw = Some(hw);
+        self.settings.av1_hw_gpu = self.gl_renderer.clone();
+        self.settings.av1_hw_via = features::clip_text(hwdec, 32);
+        self.settings.save();
+        dbg_t(&format!("AV1 hardware decoding on this GPU: {hw} (hwdec-current={hwdec:?})"));
+        let avoiding = features::avoid_av1(&self.settings, &self.gl_renderer);
+        if avoiding != was_avoiding {
+            // 之後的串流(含預先解析的下一部)改用新的格式;正在播的這部不中斷
+            let f = self.ytdl_fmt();
+            self.mpv.set_str("ytdl-format", &f);
+            self.cancel_prefetch();
+            self.start_prefetch_next();
+            if avoiding {
+                self.osd(if other_gpu {
+                    "AV1 只能交給另一張顯示卡解碼(較耗電):之後的串流改用 VP9 / H.264(可在「畫質」選單調整)"
+                } else {
+                    "這張顯示卡無法硬體解碼 AV1:之後的串流改用 VP9 / H.264(可在「畫質」選單調整)"
+                });
+            }
+        }
+    }
+
+    /// 目前設定下給 yt-dlp 的格式
+    pub(crate) fn ytdl_fmt(&self) -> String {
+        features::ytdl_format(&self.settings.stream_quality, features::avoid_av1(&self.settings, &self.gl_renderer))
+    }
+}
