@@ -15,15 +15,21 @@ pub fn data_dir() -> PathBuf {
         .join(if cfg!(windows) { "SimplePlayer" } else { "simpleplayer" })
 }
 
+/// 設定檔 / 續播記錄的大小上限:超過一律視為損毀
+const FILE_MAX: u64 = 2 * 1024 * 1024;
+
 fn read_limited(path: &PathBuf) -> Option<String> {
-    // 設定檔不該很大;超過 2MB 一律視為損毀
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > 2 * 1024 * 1024 {
+    if meta.len() > FILE_MAX {
         return None;
     }
-    // 去掉 UTF-8 BOM:用舊版記事本或 PowerShell 編輯存檔時會加上,serde_json 不接受,
-    // 否則整份設定會被當成損毀而默默回到預設值
-    std::fs::read_to_string(path).ok().map(|t| t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t))
+    std::fs::read_to_string(path).ok().map(strip_bom)
+}
+
+/// 去掉 UTF-8 BOM:用舊版記事本或 PowerShell 編輯存檔時會加上,serde_json 不接受,
+/// 否則整份設定會被當成損毀而默默回到預設值
+fn strip_bom(t: String) -> String {
+    t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t)
 }
 
 pub(crate) fn write_atomic(path: &PathBuf, text: &str) {
@@ -203,10 +209,14 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let text = read_limited(&Self::path());
-        let mut s: Settings = text.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+        Self::from_text(read_limited(&Self::path()).as_deref())
+    }
+
+    /// 由設定檔內容建立設定(None = 沒有檔案):移轉舊版欄位,不合格的值回到預設
+    pub(crate) fn from_text(text: Option<&str>) -> Self {
+        let mut s: Settings = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         // 舊版只有 single_instance:關閉的人移轉成「開新視窗播放」
-        let raw = text.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+        let raw = text.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
         let has = |k: &str| raw.as_ref().map(|v| v.get(k).is_some()).unwrap_or(false);
         // 以磁碟上原本的內容為基準:移轉或修正過的欄位和它不同,下次存檔時會寫回
         s.base = raw.clone().filter(|v| v.is_object());
@@ -322,22 +332,7 @@ impl Settings {
         let path = Self::path();
         let primary = crate::is_primary();
         with_file_lock("settings", || {
-            let mut disk = read_limited(&path)
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|v| match v {
-                    serde_json::Value::Object(m) => Some(m),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            for (k, v) in &cur {
-                if !primary && k.starts_with("win_") && disk.contains_key(k) {
-                    continue;
-                }
-                let changed = self.base.as_ref().map(|b| b.get(k) != Some(v)).unwrap_or(true);
-                if changed || !disk.contains_key(k) {
-                    disk.insert(k.clone(), v.clone());
-                }
-            }
+            let disk = merge_settings(&cur, self.base.as_ref(), read_limited(&path).as_deref(), primary);
             if let Ok(t) = serde_json::to_string_pretty(&disk) {
                 write_atomic(&path, &t);
             }
@@ -345,6 +340,30 @@ impl Settings {
         // 本視窗目前的值都已經處理過:之後只有再改過的欄位才會寫回
         self.base = Some(serde_json::Value::Object(cur));
     }
+}
+
+type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// 存檔的合併規則:以磁碟上最新的內容為底,只寫入本視窗改過(和 base 不同)或磁碟上沒有的欄位;
+/// 不是第一個視窗時,磁碟上已有的視窗位置與大小(win_*)不覆蓋。
+fn merge_settings(cur: &JsonMap, base: Option<&serde_json::Value>, disk_text: Option<&str>, primary: bool) -> JsonMap {
+    let mut disk = disk_text
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    for (k, v) in cur {
+        if !primary && k.starts_with("win_") && disk.contains_key(k) {
+            continue;
+        }
+        let changed = base.map(|b| b.get(k) != Some(v)).unwrap_or(true);
+        if changed || !disk.contains_key(k) {
+            disk.insert(k.clone(), v.clone());
+        }
+    }
+    disk
 }
 
 /// 跨程式的檔案鎖(多個播放器同時「讀取 → 合併 → 寫回」同一個檔案時避免互相蓋掉)。
@@ -397,9 +416,11 @@ impl ResumeDb {
     }
 
     fn read_items() -> Vec<(String, f64)> {
-        let raw: Vec<(String, f64)> = read_limited(&Self::path())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        Self::parse_items(read_limited(&Self::path()).as_deref())
+    }
+
+    fn parse_items(text: Option<&str>) -> Vec<(String, f64)> {
+        let raw: Vec<(String, f64)> = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
         let mut items: Vec<(String, f64)> = raw
             .into_iter()
             .filter(|(p, s)| !p.is_empty() && s.is_finite() && *s > 0.0 && *s < 1e7)
@@ -497,4 +518,149 @@ fn default_danmaku_secs() -> f32 {
 
 fn default_danmaku_area() -> f32 {
     0.75
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(v: serde_json::Value) -> JsonMap {
+        match v {
+            serde_json::Value::Object(m) => m,
+            _ => panic!("not an object"),
+        }
+    }
+
+    #[test]
+    fn missing_or_corrupt_file_gives_defaults() {
+        let d = Settings::default();
+        for text in [None, Some(""), Some("not json"), Some("[1,2]")] {
+            let s = Settings::from_text(text);
+            assert_eq!(s.volume, d.volume);
+            assert_eq!(s.hwdec, d.hwdec);
+            assert_eq!(s.open_mode, "replace");
+        }
+    }
+
+    #[test]
+    fn bom_is_stripped() {
+        let t = strip_bom("\u{feff}{\"volume\":33}".to_string());
+        assert_eq!(Settings::from_text(Some(&t)).volume, 33.0);
+        assert_eq!(strip_bom("abc".into()), "abc");
+    }
+
+    #[test]
+    fn out_of_range_values_fall_back() {
+        let s = Settings::from_text(Some(
+            r#"{"volume":500,"hwdec":"evil","end_action":"x","ui_scale":9,"danmaku_weight":7,
+               "display_hz":10,"win_w":5,"win_x":1e9,"win_y":0,"on_top":"?","bili_cookies":"safari",
+               "gct_key":"zz","translate_langs":["en","fr","en"],"render_backend":"vulkan"}"#,
+        ));
+        assert_eq!(s.volume, 80.0);
+        assert_eq!(s.hwdec, "auto");
+        assert_eq!(s.end_action, "next");
+        assert_eq!(s.ui_scale, 1.0);
+        assert_eq!(s.danmaku_weight, 0);
+        assert_eq!(s.display_hz, 0.0);
+        assert_eq!(s.win_w, 1100.0);
+        assert_eq!((s.win_x, s.win_y), (None, None));
+        assert_eq!(s.on_top, "off");
+        assert_eq!(s.bili_cookies, "off");
+        assert!(s.gct_key.is_empty());
+        assert_eq!(s.translate_langs, vec!["en".to_string()]);
+        assert_eq!(s.render_backend, "d3d11");
+    }
+
+    #[test]
+    fn legacy_fields_migrate() {
+        let s = Settings::from_text(Some(r#"{"single_instance":false,"avoid_av1":true}"#));
+        assert_eq!(s.open_mode, "new_window");
+        assert!(!s.single_instance);
+        assert_eq!(s.av1_mode, "avoid");
+        let s = Settings::from_text(Some(r#"{"single_instance":false,"open_mode":"replace","avoid_av1":false}"#));
+        assert_eq!(s.open_mode, "replace");
+        assert_eq!(s.av1_mode, "auto");
+    }
+
+    #[test]
+    fn merge_keeps_fields_changed_by_other_window() {
+        let base = serde_json::json!({"volume": 80.0, "mute": false, "hwdec": "auto"});
+        // 本視窗只改了音量
+        let cur = obj(serde_json::json!({"volume": 50.0, "mute": false, "hwdec": "auto"}));
+        // 另一個視窗在這之間把 hwdec 改成 nvdec
+        let disk = r#"{"volume": 80.0, "mute": false, "hwdec": "nvdec"}"#;
+        let m = merge_settings(&cur, Some(&base), Some(disk), true);
+        assert_eq!(m["volume"], 50.0);
+        assert_eq!(m["hwdec"], "nvdec");
+    }
+
+    #[test]
+    fn merge_without_base_writes_everything() {
+        let cur = obj(serde_json::json!({"volume": 50.0, "hwdec": "auto"}));
+        let m = merge_settings(&cur, None, Some(r#"{"volume": 10.0, "hwdec": "nvdec"}"#), true);
+        assert_eq!(m["volume"], 50.0);
+        assert_eq!(m["hwdec"], "auto");
+    }
+
+    #[test]
+    fn merge_adds_missing_keys_and_tolerates_corrupt_disk() {
+        let base = serde_json::json!({"volume": 50.0, "new_field": 1});
+        let cur = obj(serde_json::json!({"volume": 50.0, "new_field": 1}));
+        let m = merge_settings(&cur, Some(&base), Some(r#"{"volume": 50.0}"#), true);
+        assert_eq!(m["new_field"], 1);
+        let m = merge_settings(&cur, Some(&base), Some("garbage"), true);
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn secondary_window_does_not_overwrite_geometry() {
+        let cur = obj(serde_json::json!({"win_w": 400.0, "volume": 20.0}));
+        let disk = r#"{"win_w": 1200.0, "volume": 80.0}"#;
+        let m = merge_settings(&cur, None, Some(disk), false);
+        assert_eq!(m["win_w"], 1200.0);
+        assert_eq!(m["volume"], 20.0);
+        // 磁碟上沒有時照樣寫入;第一個視窗則一律寫入
+        assert_eq!(merge_settings(&cur, None, Some("{}"), false)["win_w"], 400.0);
+        assert_eq!(merge_settings(&cur, None, Some(disk), true)["win_w"], 400.0);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let mut s = Settings::default();
+        s.volume = 42.0;
+        s.hwdec = "nvdec".into();
+        let t = serde_json::to_string(&s).unwrap();
+        let r = Settings::from_text(Some(&t));
+        assert_eq!(r.volume, 42.0);
+        assert_eq!(r.hwdec, "nvdec");
+    }
+
+    #[test]
+    fn resume_parse_filters_bad_entries_and_caps() {
+        let t = r#"[["a",10],["",5],["b",-1],["c",1e9],["d",3]]"#;
+        let items = ResumeDb::parse_items(Some(t));
+        assert_eq!(items, vec![("a".to_string(), 10.0), ("d".to_string(), 3.0)]);
+        assert!(ResumeDb::parse_items(Some("{oops")).is_empty());
+        let many: Vec<(String, f64)> = (0..150).map(|i| (format!("f{i}"), 1.0)).collect();
+        let items = ResumeDb::parse_items(Some(&serde_json::to_string(&many).unwrap()));
+        assert_eq!(items.len(), RESUME_MAX);
+        assert_eq!(items[0].0, "f50");
+    }
+
+    #[test]
+    fn resume_ops_merge_onto_latest() {
+        // 磁碟上有另一個視窗寫的 x;本視窗設定 y、刪掉 a、更新 x
+        let mut disk = vec![("a".to_string(), 1.0), ("x".to_string(), 2.0)];
+        for op in [ResumeOp::Set("y".into(), 5.0), ResumeOp::Remove("a".into()), ResumeOp::Set("x".into(), 9.0)] {
+            ResumeDb::apply(&mut disk, &op);
+        }
+        assert_eq!(disk, vec![("y".to_string(), 5.0), ("x".to_string(), 9.0)]);
+        ResumeDb::apply(&mut disk, &ResumeOp::Clear);
+        assert!(disk.is_empty());
+        for i in 0..(RESUME_MAX + 5) {
+            ResumeDb::apply(&mut disk, &ResumeOp::Set(format!("f{i}"), 1.0));
+        }
+        assert_eq!(disk.len(), RESUME_MAX);
+        assert_eq!(disk.last().unwrap().0, format!("f{}", RESUME_MAX + 4));
+    }
 }

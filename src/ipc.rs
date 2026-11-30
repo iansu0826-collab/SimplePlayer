@@ -501,3 +501,46 @@ mod imp {
 }
 
 pub use imp::{serve, try_forward};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_keeps_order_and_unicode() {
+        let paths: Vec<PathBuf> = [r"C:\影片\第 1 集.mkv", r"\\nas\share\a b.mp4", "https://youtu.be/abc"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(decode(&encode(&paths)), Some(paths));
+        assert_eq!(decode(&encode(&[])), Some(vec![]));
+    }
+
+    #[test]
+    fn paths_with_newlines_are_dropped() {
+        let paths = vec![PathBuf::from("ok.mp4"), PathBuf::from("bad\nC:/evil.mp4"), PathBuf::from("ok2.mp4")];
+        assert_eq!(decode(&encode(&paths)), Some(vec![PathBuf::from("ok.mp4"), PathBuf::from("ok2.mp4")]));
+    }
+
+    #[test]
+    fn rejects_bad_header_or_encoding() {
+        assert_eq!(decode(b""), None);
+        assert_eq!(decode(b"SPv2\na.mp4\n"), None);
+        assert_eq!(decode(b"a.mp4\n"), None);
+        assert_eq!(decode(b"SPv1\n\xff\xfe\n"), None);
+    }
+
+    #[test]
+    fn crlf_and_blank_lines() {
+        assert_eq!(decode(b"SPv1\r\na.mp4\r\n\r\nb.mp4"), Some(vec![PathBuf::from("a.mp4"), PathBuf::from("b.mp4")]));
+    }
+
+    #[test]
+    fn limits() {
+        let mut big = b"SPv1\n".to_vec();
+        big.resize(MAX_MSG + 1, b'a');
+        assert_eq!(decode(&big), None);
+        let many: String = std::iter::once("SPv1".to_string()).chain((0..MAX_PATHS + 10).map(|i| i.to_string())).collect::<Vec<_>>().join("\n");
+        assert_eq!(decode(many.as_bytes()).unwrap().len(), MAX_PATHS);
+    }
+}

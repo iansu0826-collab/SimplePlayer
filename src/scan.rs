@@ -175,3 +175,101 @@ pub fn matching_subs(video: &Path, subs: &HashMap<PathBuf, Vec<PathBuf>>) -> Vec
         })
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 測試用暫存資料夾(結束時刪除)
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("sp-test-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Self(d)
+        }
+        fn touch(&self, rel: &str) -> PathBuf {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            p
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn names(v: &[PathBuf]) -> Vec<String> {
+        v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut v: Vec<PathBuf> = ["ep10.mp4", "ep2.mp4", "EP1.mp4", "ep2b.mp4", "a.mp4", "第3集.mkv", "第12集.mkv"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        sort_natural(&mut v);
+        assert_eq!(names(&v), ["a.mp4", "EP1.mp4", "ep2.mp4", "ep2b.mp4", "ep10.mp4", "第3集.mkv", "第12集.mkv"]);
+    }
+
+    #[test]
+    fn list_dir_finds_videos_and_subs() {
+        let t = TempDir::new("list");
+        t.touch("b 10.mkv");
+        t.touch("b 2.MP4");
+        t.touch("notes.txt");
+        t.touch("b 2.srt");
+        t.touch("Subs/b 10.ass");
+        t.touch("字幕/b 2.zh.srt");
+        t.touch("other/b 2.srt"); // 不是字幕資料夾
+        let mut subs = HashMap::new();
+        let v = list_dir(&t.0, &mut subs);
+        assert_eq!(names(&v), ["b 2.MP4", "b 10.mkv"]);
+        let found = &subs[&t.0];
+        assert_eq!(found.len(), 3);
+        let m = matching_subs(&t.0.join("b 2.MP4"), &subs);
+        assert_eq!(m.len(), 2);
+        let m = matching_subs(&t.0.join("b 10.mkv"), &subs);
+        assert_eq!(names(&m), ["b 10.ass"]);
+    }
+
+    #[test]
+    fn build_single_file_uses_folder() {
+        let t = TempDir::new("single");
+        t.touch("1.mp4");
+        let two = t.touch("2.mp4");
+        t.touch("3.mp4");
+        let mut subs = HashMap::new();
+        let (list, focus) = build(&[two.clone()], &mut subs);
+        assert_eq!(names(&list), ["1.mp4", "2.mp4", "3.mp4"]);
+        assert_eq!(focus, Some(two));
+    }
+
+    #[test]
+    fn build_multiple_inputs_only_uses_selection() {
+        let t = TempDir::new("multi");
+        let a = t.touch("a.mp4");
+        t.touch("b.mp4");
+        let c = t.touch("c.mp4");
+        t.touch("d/1.mkv");
+        let mut subs = HashMap::new();
+        let (list, focus) = build(&[c.clone(), a.clone(), c.clone(), t.0.join("d")], &mut subs);
+        assert_eq!(names(&list), ["c.mp4", "a.mp4", "1.mkv"]);
+        assert_eq!(focus, None);
+    }
+
+    #[test]
+    fn build_folder_and_url() {
+        let t = TempDir::new("folder");
+        t.touch("x.webm");
+        let mut subs = HashMap::new();
+        assert_eq!(names(&build(&[t.0.clone()], &mut subs).0), ["x.webm"]);
+        let url = PathBuf::from("https://www.youtube.com/watch?v=abc");
+        assert_eq!(build(&[url.clone()], &mut subs), (vec![url.clone()], Some(url)));
+        assert!(build(&[t.0.join("missing")], &mut subs).0.is_empty());
+    }
+}

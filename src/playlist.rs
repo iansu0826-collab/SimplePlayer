@@ -562,3 +562,19 @@ impl App {
         self.rename_window(ctx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_scheme;
+
+    #[test]
+    fn scheme_detection() {
+        for s in ["lavfi://x", "av://dshow", "edl://a", "file:///c:/x", "memory://", "a+b-c.d:x"] {
+            assert!(looks_like_scheme(s), "{s}");
+        }
+        for s in ["video.mp4", "dir/a:b.mp4", ":x", "1abc:x", ""] {
+            assert!(!looks_like_scheme(s), "{s}");
+        }
+        assert_eq!(looks_like_scheme("C:/a.mp4"), !cfg!(windows));
+    }
+}
