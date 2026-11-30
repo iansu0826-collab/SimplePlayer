@@ -133,6 +133,11 @@ pub struct Settings {
     pub sponsor_enabled: bool,
     #[serde(default)]
     pub sponsor_modes: std::collections::BTreeMap<String, String>,
+    /// OpenSubtitles.com 的 API 金鑰(DPAPI 加密後的十六進位字串)與要搜尋的語言
+    #[serde(default)]
+    pub opensubs_key: String,
+    #[serde(default = "default_opensubs_langs")]
+    pub opensubs_langs: Vec<String>,
     /// 記錄播放記錄(「最近播放」視窗)
     #[serde(default = "default_true")]
     pub history_enabled: bool,
@@ -232,6 +237,8 @@ impl Default for Settings {
             danmaku_area: 0.75,
             sponsor_enabled: true,
             sponsor_modes: Default::default(),
+            opensubs_key: String::new(),
+            opensubs_langs: default_opensubs_langs(),
             history_enabled: true,
             media_controls: true,
             taskbar_progress: true,
@@ -296,6 +303,11 @@ impl Settings {
         if s.gct_key.len() > 16_384 || !s.gct_key.bytes().all(|b| b.is_ascii_hexdigit()) {
             s.gct_key.clear();
         }
+        if s.opensubs_key.len() > 16_384 || !s.opensubs_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            s.opensubs_key.clear();
+        }
+        s.opensubs_langs.retain(|l| crate::opensubs::valid_lang(l));
+        s.opensubs_langs.dedup();
         if s.av1_hw_gpu.len() > 512 || s.av1_hw_via.len() > 64 {
             s.av1_hw = None;
             s.av1_hw_gpu.clear();
@@ -612,6 +624,10 @@ fn default_danmaku_area() -> f32 {
 
 pub const MINI_W_MIN: f32 = 200.0;
 pub const MINI_W_MAX: f32 = 1600.0;
+
+fn default_opensubs_langs() -> Vec<String> {
+    vec!["zh-tw".into(), "zh-cn".into(), "en".into()]
+}
 
 fn default_eq_preset() -> String {
     "flat".into()

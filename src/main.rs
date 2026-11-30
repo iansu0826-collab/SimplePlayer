@@ -49,6 +49,7 @@ mod audio;
 mod m3u;
 mod bookmarks;
 mod history;
+mod opensubs;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -469,6 +470,8 @@ struct App {
     show_history: bool,
     history_filter: String,
     history_missing: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+    /// 線上搜尋字幕(OpenSubtitles)
+    os: opensubs::OsState,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -929,6 +932,7 @@ impl App {
             show_history: false,
             history_filter: String::new(),
             history_missing: Default::default(),
+            os: Default::default(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,

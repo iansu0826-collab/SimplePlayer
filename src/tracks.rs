@@ -222,6 +222,10 @@ impl App {
                 pick = Some(("load", None));
                 ui.close();
             }
+            if ui.button("線上搜尋字幕…").on_hover_text("在 OpenSubtitles.com 搜尋並下載字幕(需要免費的 API 金鑰)").clicked() {
+                pick = Some(("search", None));
+                ui.close();
+            }
             ui.separator();
             if ui
                 .button("翻譯目前字幕為繁體中文")
@@ -250,6 +254,7 @@ impl App {
                 Some(("sdelay-", _)) => self.adjust_delay("sub-delay", -0.1),
                 Some(("sdelay+", _)) => self.adjust_delay("sub-delay", 0.1),
                 Some(("load", _)) => self.open_sub_dialog(),
+                Some(("search", _)) => self.open_subs_search(),
                 Some(("translate", _)) => self.translate_current_sub(),
                 Some(("bilingual", _)) => {
                     self.settings.sub_style.bilingual = !self.settings.sub_style.bilingual;

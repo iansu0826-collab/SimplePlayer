@@ -523,6 +523,7 @@ impl eframe::App for App {
         self.poll_thumbs(&ctx);
         self.poll_bg_messages();
         self.poll_crop();
+        self.poll_opensubs();
         self.poll_scan();
         self.poll_ipc(&ctx);
         self.poll_yt();
@@ -652,6 +653,7 @@ impl eframe::App for App {
         self.playlist_window(&ctx);
         self.bookmarks_window(&ctx);
         self.history_window(&ctx);
+        self.opensubs_window(&ctx);
         self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
@@ -940,6 +942,15 @@ impl App {
                     } else if *act == "bmnext" {
                         self.bookmark_step(1);
                         eprintln!("bmnext -> pos {:.1}", self.st.pos);
+                    } else if *act == "os" {
+                        self.open_subs_search();
+                    } else if let Some(k) = act.strip_prefix("oskey:") {
+                        // 測試用:直接設定 OpenSubtitles 金鑰並搜尋
+                        if let Some(sealed) = crate::translate::seal_key(k) {
+                            self.settings.opensubs_key = sealed;
+                        }
+                        self.open_subs_search();
+                        self.os_start_search();
                     } else if *act == "hist" {
                         self.toggle_history();
                     } else if *act == "bmwin" {
