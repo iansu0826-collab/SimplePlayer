@@ -12,7 +12,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-const MAX_TABS: usize = 50;
+pub(crate) const MAX_TABS: usize = 50;
 const MAX_ITEMS: usize = 100_000;
 const MAX_NAME: usize = 100;
 /// playlists.json 上限(幾萬個路徑也夠用)
@@ -36,11 +36,13 @@ pub struct Tab {
     /// YouTube 清單項目的標題
     pub titles: HashMap<PathBuf, String>,
     pub idx: usize,
+    /// 一起看:鏡像主持人清單的分頁(不存檔;找不到的本機檔案以「只有檔名」的相對路徑佔位)
+    pub wt: bool,
 }
 
 impl Tab {
     pub fn new(name: String) -> Self {
-        Self { name, custom_name: false, saved: false, items: Vec::new(), titles: HashMap::new(), idx: 0 }
+        Self { name, custom_name: false, saved: false, items: Vec::new(), titles: HashMap::new(), idx: 0, wt: false }
     }
 }
 
@@ -117,6 +119,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
             items,
             titles,
             idx,
+            wt: false,
         });
     }
     let active = data.active.min(tabs.len().saturating_sub(1));
@@ -483,7 +486,78 @@ impl App {
     }
 
     /// 在清單視窗點了某分頁的第 i 項
+    /// 播放中清單的版本號:分頁、清單內容(含順序)、標題數的雜湊。最多每 0.5 秒重算一次。
+    /// 手機遙控與一起看用它判斷清單有沒有變(1.3.0)。
+    pub(crate) fn pl_rev(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if let Some((t, v)) = self.pl_rev_cache {
+            if t.elapsed() < Duration::from_millis(500) {
+                return v;
+            }
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.play_tab.hash(&mut h);
+        self.playlist.hash(&mut h);
+        self.yt_titles.len().hash(&mut h);
+        let v = h.finish();
+        self.pl_rev_cache = Some((Instant::now(), v));
+        v
+    }
+
+    /// 清單被改過:下次 pl_rev 立刻重算
+    pub(crate) fn pl_touched(&mut self) {
+        self.pl_rev_cache = None;
+        self.pl_dirty = true;
+    }
+
+    /// 刪除分頁 `tab` 的第 i 項。播放中的項目被刪除時繼續播放,「下一個」接原本的下一項。
+    pub(crate) fn tab_remove(&mut self, tab: usize, i: usize) -> bool {
+        let playing = tab == self.play_tab;
+        let (items, idx, titles) = if playing {
+            (&mut self.playlist, &mut self.idx, &mut self.yt_titles)
+        } else {
+            match self.tabs.get_mut(tab) {
+                Some(t) => (&mut t.items, &mut t.idx, &mut t.titles),
+                None => return false,
+            }
+        };
+        let Some(p) = vec_remove(items, idx, i, playing) else { return false };
+        if !items.contains(&p) {
+            titles.remove(&p);
+        }
+        self.after_tab_edit(tab);
+        true
+    }
+
+    /// 把分頁 `tab` 的第 from 項移到第 to 項的位置
+    pub(crate) fn tab_move(&mut self, tab: usize, from: usize, to: usize) -> bool {
+        let (items, idx) = if tab == self.play_tab {
+            (&mut self.playlist, &mut self.idx)
+        } else {
+            match self.tabs.get_mut(tab) {
+                Some(t) => (&mut t.items, &mut t.idx),
+                None => return false,
+            }
+        };
+        if !vec_move(items, idx, from, to) {
+            return false;
+        }
+        self.after_tab_edit(tab);
+        true
+    }
+
+    fn after_tab_edit(&mut self, tab: usize) {
+        if self.tabs.get(tab).is_some_and(|t| t.saved) {
+            self.tabs_dirty = Some(Instant::now());
+        }
+        self.pl_touched();
+    }
+
     pub(crate) fn play_from_view(&mut self, i: usize) {
+        // 一起看的鏡像分頁:請主持人播放
+        if self.wt_intercept_play(self.view_tab, i) {
+            return;
+        }
         if self.view_tab != self.play_tab {
             let v = self.view_tab;
             self.switch_play_tab(v);
@@ -492,9 +566,65 @@ impl App {
     }
 }
 
+/// 刪除第 i 項並調整目前位置 idx。`playing`:idx 是正在播放的項目,刪掉它時 idx 退一格,
+/// 讓「下一個」接原本的下一項。
+pub(crate) fn vec_remove<T>(items: &mut Vec<T>, idx: &mut usize, i: usize, playing: bool) -> Option<T> {
+    if i >= items.len() {
+        return None;
+    }
+    let p = items.remove(i);
+    if i < *idx || (playing && i == *idx && i > 0) {
+        *idx -= 1;
+    }
+    *idx = (*idx).min(items.len().saturating_sub(1));
+    Some(p)
+}
+
+/// 第 from 項移到第 to 項的位置,idx 跟著原本的項目
+pub(crate) fn vec_move<T>(items: &mut Vec<T>, idx: &mut usize, from: usize, to: usize) -> bool {
+    let n = items.len();
+    if from >= n || to >= n || from == to {
+        return false;
+    }
+    let p = items.remove(from);
+    items.insert(to, p);
+    *idx = moved_index(*idx, from, to);
+    true
+}
+
+/// 第 from 項移到 to 之後,原本在 i 的項目現在在哪裡
+pub(crate) fn moved_index(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_index_follows_item() {
+        // [a b c d e],播放 c(2)
+        assert_eq!(moved_index(2, 2, 4), 4);
+        assert_eq!(moved_index(2, 0, 3), 1); // a 移到 c 之後
+        assert_eq!(moved_index(2, 4, 0), 3); // e 移到最前面
+        assert_eq!(moved_index(2, 3, 4), 2);
+        let mut v = vec!['a', 'b', 'c', 'd', 'e'];
+        for (from, to) in [(0, 3), (4, 1), (2, 2), (1, 0)] {
+            let cur = 2;
+            let x = v[cur];
+            let p = v.remove(from);
+            v.insert(to, p);
+            assert_eq!(v[moved_index(cur, from, to)], x);
+        }
+    }
 
     #[test]
     fn saved_items_are_validated() {

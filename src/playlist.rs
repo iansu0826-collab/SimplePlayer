@@ -39,6 +39,13 @@ pub(crate) fn looks_like_scheme(s: &str) -> bool {
         && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// 清單項目的編輯(右鍵選單)
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RowEdit {
+    Remove(usize),
+    Move(usize, usize),
+}
+
 /// 分頁列上的操作(畫完 UI 才執行)
 pub(crate) enum TabAction {
     View(usize),
@@ -103,6 +110,10 @@ impl App {
     pub(crate) fn open_paths(&mut self, paths: Vec<PathBuf>, append: bool) {
         let paths = self.sanitize_inputs(paths);
         if paths.is_empty() {
+            return;
+        }
+        // 一起看(加入的人)的鏡像分頁:請主持人加入
+        if self.wt_intercept_open(&paths) {
             return;
         }
         // 播放清單檔(.m3u / .m3u8)由播放器自己解析,不交給 mpv
@@ -475,12 +486,28 @@ impl App {
         }
     }
 
+    /// 清單項目的右鍵選單動作。一起看的分頁交給主持人處理(together.rs)。
+    pub(crate) fn row_edit(&mut self, tab: usize, e: RowEdit) {
+        if self.wt_intercept_edit(tab, &e) {
+            return;
+        }
+        match e {
+            RowEdit::Remove(i) => {
+                self.tab_remove(tab, i);
+            }
+            RowEdit::Move(a, b) => {
+                self.tab_move(tab, a, b);
+            }
+        }
+    }
+
     pub(crate) fn playlist_window(&mut self, ctx: &egui::Context) {
         if !self.show_playlist {
             return;
         }
         let mut open = true;
         let mut goto = None;
+        let mut edit = None;
         let mut tab_act = None;
         let screen = ctx.content_rect();
         egui::Window::new(t!("播放清單", "Playlist"))
@@ -572,6 +599,7 @@ impl App {
                         sa = sa.vertical_scroll_offset((pos as f32 * full_h - 4.0 * full_h).max(0.0));
                     }
                 }
+                let wt_tab = self.tabs.get(self.view_tab).is_some_and(|t| t.wt);
                 sa.show_rows(ui, row_h, self.pl_view.len(), |ui, range| {
                     let w = ui.available_width();
                     for vi in range {
@@ -585,13 +613,35 @@ impl App {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| p.to_string_lossy().into_owned()),
                         };
-                        let r = ui.add(
-                            egui::Button::selectable(Some(i) == cur, format!("{:>4}. {}", i + 1, name))
-                                .min_size(Vec2::new(w, row_h)),
-                        );
+                        let label = format!("{:>4}. {}", i + 1, name);
+                        let missing = wt_tab && crate::together::is_placeholder(p);
+                        let text = if missing { RichText::new(label).weak().strikethrough() } else { RichText::new(label) };
+                        let mut r = ui.add(egui::Button::selectable(Some(i) == cur, text).min_size(Vec2::new(w, row_h)));
+                        if missing {
+                            r = r.on_hover_text(t!("這台電腦找不到這個檔案(依檔名尋找)。可在「一起看」視窗加入搜尋資料夾。", "This file isn't on this computer (looked up by file name). Add search folders in the Watch together window."));
+                        }
                         if r.clicked() {
                             goto = Some(i);
                         }
+                        r.context_menu(|ui| {
+                            if ui.add_enabled(i > 0, egui::Button::new(t!("上移", "Move up"))).clicked() {
+                                edit = Some(RowEdit::Move(i, i - 1));
+                                ui.close();
+                            }
+                            if ui.add_enabled(i + 1 < items.len(), egui::Button::new(t!("下移", "Move down"))).clicked() {
+                                edit = Some(RowEdit::Move(i, i + 1));
+                                ui.close();
+                            }
+                            if ui.add_enabled(i > 0, egui::Button::new(t!("移到最前面", "Move to top"))).clicked() {
+                                edit = Some(RowEdit::Move(i, 0));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button(t!("從清單移除", "Remove from list")).clicked() {
+                                edit = Some(RowEdit::Remove(i));
+                                ui.close();
+                            }
+                        });
                     }
                 });
             });
@@ -603,6 +653,9 @@ impl App {
         if let Some(i) = goto {
             // 點了別的分頁的項目:那個分頁變成播放中的分頁
             self.play_from_view(i);
+        }
+        if let Some(e) = edit {
+            self.row_edit(self.view_tab, e);
         }
         self.rename_window(ctx);
     }

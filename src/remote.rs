@@ -25,6 +25,17 @@ pub enum Cmd {
     /// 分鐘數;0 = 關閉、-1 = 播完這部
     Sleep(i32),
     Play(usize),
+    /// 選音軌 / 字幕("audio" / "sub",None = 關閉字幕)
+    Track(&'static str, Option<i64>),
+    /// 播放完畢後:stop / next / loop
+    EndAction(&'static str),
+    Chapter(usize),
+    /// 換播放中的分頁
+    Tab(usize),
+    Remove(usize),
+    Move(usize, usize),
+    /// 字幕延遲增減(秒)
+    SubDelay(f64),
 }
 
 /// 遙控網頁可以觸發的動作(開檔案對話框之類會卡在電腦上的不開放)
@@ -54,6 +65,15 @@ const ALLOWED: &[Act] = &[
     Act::AudioOnly,
     Act::Screenshot,
     Act::SponsorSkip,
+    Act::AbLoop,
+    Act::FrameBack,
+    Act::FrameFwd,
+    Act::BookmarkAdd,
+    Act::BookmarkNext,
+    Act::BookmarkPrev,
+    Act::ZoomReset,
+    Act::RotateCw,
+    Act::Danmaku,
 ];
 
 /// 命令的 JSON → Cmd
@@ -78,6 +98,39 @@ pub fn parse_cmd(body: &str) -> Option<Cmd> {
     }
     if let Some(x) = num("play") {
         return (x >= 0.0).then_some(Cmd::Play(x as usize));
+    }
+    let index = |k: &str| num(k).filter(|x| *x >= 0.0 && *x < 1e6).map(|x| x as usize);
+    if let Some(k) = v.get("track").and_then(|x| x.as_str()) {
+        let kind = match k {
+            "audio" => "audio",
+            "sub" => "sub",
+            _ => return None,
+        };
+        let id = match v.get("id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(x) => Some(x.as_i64().filter(|i| (0..10_000).contains(i))?),
+        };
+        // 音軌不能「關閉」
+        return (kind == "sub" || id.is_some()).then_some(Cmd::Track(kind, id));
+    }
+    if let Some(e) = v.get("end").and_then(|x| x.as_str()) {
+        return ["stop", "next", "loop"].into_iter().find(|x| *x == e).map(Cmd::EndAction);
+    }
+    if v.get("chapter").is_some() {
+        return index("chapter").map(Cmd::Chapter);
+    }
+    if v.get("tab").is_some() {
+        return index("tab").map(Cmd::Tab);
+    }
+    if v.get("remove").is_some() {
+        return index("remove").map(Cmd::Remove);
+    }
+    if let Some(m) = v.get("move").and_then(|x| x.as_array()) {
+        let f = |i: usize| m.get(i).and_then(|x| x.as_u64()).filter(|x| *x < 1_000_000).map(|x| x as usize);
+        return (m.len() == 2).then(|| Some(Cmd::Move(f(0)?, f(1)?))).flatten();
+    }
+    if let Some(d) = num("subdelay") {
+        return Some(Cmd::SubDelay(d.clamp(-5.0, 5.0)));
     }
     None
 }
@@ -219,8 +272,16 @@ fn page(token: &str) -> String {
     let strings = serde_json::json!({
         "speed": l("速度", "Speed"), "sleep": l("睡眠定時", "Sleep timer"), "off": l("關閉", "Off"), "min": l("分鐘", "min"),
         "eof": l("播完這部", "After this one"), "fs": l("全螢幕", "Fullscreen"), "ao": l("只播聲音", "Audio only"),
-        "sub": l("切換字幕", "Subtitles"), "aud": l("切換音軌", "Audio track"), "list": l("播放清單", "Playlist"),
+        "sub": l("字幕", "Subtitles"), "aud": l("音軌", "Audio track"), "list": l("播放清單", "Playlist"),
         "lost": l("和播放器的連線中斷", "Lost connection to the player"), "nothing": l("沒有播放中的影片", "Nothing playing"),
+        "playback": l("播放", "Playback"), "as": l("音訊與字幕", "Audio & subtitles"), "video": l("畫面", "Video"),
+        "start": l("開頭", "Start"), "fback": l("上一格", "◂ Frame"), "ffwd": l("下一格", "Frame ▸"), "ab": l("A-B 循環", "A-B loop"),
+        "end": l("播放完畢後", "When it ends"), "e_stop": l("停止", "Stop"), "e_next": l("播放下一個", "Play next"), "e_loop": l("單檔循環", "Loop this file"),
+        "chapter": l("章節", "Chapter"), "pchap": l("上一章", "Prev chapter"), "nchap": l("下一章", "Next chapter"), "skip": l("略過片段", "Skip segment"),
+        "bprev": l("上一個書籤", "Prev bookmark"), "badd": l("加書籤", "Add bookmark"), "bnext": l("下一個書籤", "Next bookmark"),
+        "sdelay": l("字幕延遲", "Subtitle delay"), "svis": l("顯示 / 隱藏字幕", "Show / hide subs"), "danmaku": l("彈幕", "Danmaku"),
+        "zreset": l("重置縮放", "Reset zoom"), "rot": l("旋轉 90°", "Rotate 90°"), "shot": l("截圖", "Screenshot"),
+        "tab": l("播放中的分頁", "Playing tab"), "rmq": l("從清單移除?", "Remove from the playlist?"),
     });
     PAGE.replace("{{LANG}}", if en { "en" } else { "zh-Hant" }).replace("{{TOKEN}}", token).replace("{{STRINGS}}", &strings.to_string())
 }
@@ -259,9 +320,6 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
     }
 }
 
-/// 播放清單有沒有變(分頁、長度、第一個與最後一個、標題數)
-type ListSig = (usize, usize, Option<PathBuf>, Option<PathBuf>, usize);
-
 /// 遙控視窗與伺服器的狀態
 #[derive(Default)]
 pub struct RemoteUi {
@@ -271,7 +329,8 @@ pub struct RemoteUi {
     /// 網址與它的 QR code
     qr: Option<(String, Vec<Vec<bool>>)>,
     last_push: Option<Instant>,
-    list_sig: Option<ListSig>,
+    /// 上次送出的清單版本(App::pl_rev)
+    list_sig: Option<u64>,
     list_ver: u64,
 }
 
@@ -335,16 +394,43 @@ impl App {
                 Cmd::Sleep(0) => self.sleep_set(None),
                 Cmd::Sleep(m) if m < 0 => self.sleep_set(Some(crate::sleep::SleepMode::EndOfFile)),
                 Cmd::Sleep(m) => self.sleep_minutes(m as u32),
-                Cmd::Play(i) => self.play_index(i),
+                Cmd::Play(i) => {
+                    if !self.wt_intercept_play(self.play_tab, i) {
+                        self.play_index(i);
+                    }
+                }
+                Cmd::Track(kind, id) => {
+                    if id.is_none_or(|i| self.tracks.iter().any(|t| t.kind == kind && t.id == i)) {
+                        self.select_track(kind, id);
+                    }
+                }
+                Cmd::EndAction(e) => {
+                    if self.settings.end_action != e {
+                        self.settings.end_action = e.to_string();
+                        self.apply_loop();
+                        self.settings_dirty = Some(Instant::now());
+                    }
+                }
+                Cmd::Chapter(i) => self.chapter_jump(i),
+                Cmd::Tab(i) => {
+                    if i < self.tabs.len() {
+                        self.switch_play_tab(i);
+                        self.view_tab = i;
+                        self.pl_touched();
+                    }
+                }
+                Cmd::Remove(i) => self.row_edit(self.play_tab, crate::playlist::RowEdit::Remove(i)),
+                Cmd::Move(a, b) => self.row_edit(self.play_tab, crate::playlist::RowEdit::Move(a, b)),
+                Cmd::SubDelay(d) => self.adjust_delay("sub-delay", d),
             }
         }
         if self.remote_ui.last_push.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
             return;
         }
         self.remote_ui.last_push = Some(Instant::now());
-        let sig = (self.play_tab, self.playlist.len(), self.playlist.first().cloned(), self.playlist.last().cloned(), self.yt_titles.len());
-        let list = if self.remote_ui.list_sig.as_ref() != Some(&sig) {
-            self.remote_ui.list_sig = Some(sig);
+        let rev = self.pl_rev();
+        let list = if self.remote_ui.list_sig != Some(rev) {
+            self.remote_ui.list_sig = Some(rev);
             self.remote_ui.list_ver += 1;
             let names: Vec<String> = self.playlist.iter().take(3000).map(|p| self.yt_titles.get(p).cloned().unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned()))).collect();
             Some(serde_json::to_string(&names).unwrap_or_default())
@@ -357,6 +443,12 @@ impl App {
             "title": title, "artist": m.artist, "pos": self.st.pos, "dur": self.st.dur, "paused": self.st.paused,
             "vol": self.st.volume.round(), "mute": self.st.mute, "speed": self.st.speed, "sleep": self.sleep.badge(),
             "idx": self.idx, "n": self.playlist.len(), "lv": self.remote_ui.list_ver, "fs": self.fullscreen, "ao": self.audio.forced,
+            "audio": self.remote_tracks("audio"), "subs": self.remote_tracks("sub"),
+            "aid": self.aid.parse::<i64>().ok(), "sid": self.sid.parse::<i64>().ok(),
+            "chapters": self.chapters.iter().take(500).map(|c| serde_json::json!({"t": c.title, "at": c.time})).collect::<Vec<_>>(),
+            "chapter": self.st.chapter, "end": self.settings.end_action, "ab": [self.ab.0, self.ab.1],
+            "tabs": self.tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), "tab": self.play_tab,
+            "subdelay": self.sub_delay, "loaded": self.st.loaded,
         })
         .to_string();
         if let Some(srv) = &self.remote_ui.server {
@@ -369,6 +461,11 @@ impl App {
         }
         // 背景執行緒收到命令時會喚醒畫面;這裡只需要定期更新狀態
         ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// 給網頁的軌道清單:[{id, label}]
+    fn remote_tracks(&self, kind: &str) -> Vec<serde_json::Value> {
+        self.tracks.iter().filter(|t| t.kind == kind).take(100).map(|t| serde_json::json!({"id": t.id, "l": t.label()})).collect()
     }
 
     pub(crate) fn remote_window(&mut self, ctx: &egui::Context) {
@@ -447,6 +544,24 @@ mod tests {
         assert_eq!(parse_cmd(r#"{"play":3}"#), Some(Cmd::Play(3)));
         assert_eq!(parse_cmd(r#"{"play":-3}"#), None);
         assert_eq!(parse_cmd("garbage"), None);
+        assert_eq!(parse_cmd(r#"{"a":"ab_loop"}"#), Some(Cmd::Act(Act::AbLoop)));
+        assert_eq!(parse_cmd(r#"{"a":"open_url"}"#), None);
+        assert_eq!(parse_cmd(r#"{"a":"settings"}"#), None);
+        assert_eq!(parse_cmd(r#"{"track":"audio","id":2}"#), Some(Cmd::Track("audio", Some(2))));
+        assert_eq!(parse_cmd(r#"{"track":"sub","id":null}"#), Some(Cmd::Track("sub", None)));
+        assert_eq!(parse_cmd(r#"{"track":"audio"}"#), None, "audio can't be turned off");
+        assert_eq!(parse_cmd(r#"{"track":"video","id":1}"#), None);
+        assert_eq!(parse_cmd(r#"{"track":"sub","id":"x"}"#), None);
+        assert_eq!(parse_cmd(r#"{"end":"loop"}"#), Some(Cmd::EndAction("loop")));
+        assert_eq!(parse_cmd(r#"{"end":"rm -rf"}"#), None);
+        assert_eq!(parse_cmd(r#"{"chapter":2}"#), Some(Cmd::Chapter(2)));
+        assert_eq!(parse_cmd(r#"{"chapter":-1}"#), None);
+        assert_eq!(parse_cmd(r#"{"tab":1}"#), Some(Cmd::Tab(1)));
+        assert_eq!(parse_cmd(r#"{"remove":0}"#), Some(Cmd::Remove(0)));
+        assert_eq!(parse_cmd(r#"{"move":[3,1]}"#), Some(Cmd::Move(3, 1)));
+        assert_eq!(parse_cmd(r#"{"move":[3]}"#), None);
+        assert_eq!(parse_cmd(r#"{"move":[-1,2]}"#), None);
+        assert_eq!(parse_cmd(r#"{"subdelay":-9}"#), Some(Cmd::SubDelay(-5.0)));
     }
 
     #[test]

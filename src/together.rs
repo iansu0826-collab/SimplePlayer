@@ -6,6 +6,10 @@
 //! 任何人暫停 / 跳轉都會送給主持人,主持人執行後再廣播給所有人。
 //!
 //! 網址(YouTube 等)會自動開啟主持人正在看的那一部;本機檔案只比對檔名,每個人要自己有同一個檔案。
+//!
+//! 1.3.0(協定第 2 版):主持人的整個播放清單也會同步(`List`),加入的人在「一起看」分頁看到同一份清單;
+//! 任何人都可以編輯(`Edit`:播放某一項、加入、移除、排序),由主持人套用後再廣播。
+//! 本機檔案依檔名在自己的其他分頁、播放記錄與指定的資料夾裡尋找。
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -14,9 +18,35 @@ use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, Sender};
 
 pub const DEFAULT_PORT: u16 = 8781;
-const PROTO: u32 = 1;
+const PROTO: u32 = 2;
 const MAX_PEERS: usize = 16;
-const MAX_LINE: usize = 64 * 1024;
+const MAX_LINE: usize = 2 * 1024 * 1024;
+/// 同步的清單最多幾項
+const MAX_LIST: usize = 3000;
+/// 掃描搜尋資料夾:深度與檔案數上限
+const SCAN_DEPTH: usize = 8;
+const SCAN_CAP: usize = 100_000;
+
+/// 清單裡的一項:網址是完整網址,本機檔案只有檔名
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Item {
+    pub media: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: bool,
+}
+
+/// 對清單的編輯(加入的人送給主持人;主持人套用到自己播放中的清單)
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum EditOp {
+    Play { i: usize },
+    /// 網址或檔名
+    Add { items: Vec<String> },
+    Remove { i: usize },
+    Move { from: usize, to: usize },
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -28,6 +58,9 @@ pub enum Msg {
     /// 加入的人要求主持人:op = "pause" | "play" | "seek"
     Req { op: String, pos: f64 },
     Peers { names: Vec<String> },
+    /// 主持人播放中的清單(rev = 版本、idx = 正在播的項目)
+    List { rev: u64, idx: usize, items: Vec<Item> },
+    Edit { op: EditOp },
     Ping { ts: u64 },
     Pong { ts: u64 },
 }
@@ -241,7 +274,7 @@ fn host_conn(
             Some(Ok(Msg::Ping { ts })) => {
                 let _ = out.send(Msg::Pong { ts }.line());
             }
-            Some(Ok(m @ Msg::Req { .. })) => {
+            Some(Ok(m @ (Msg::Req { .. } | Msg::Edit { .. }))) => {
                 let _ = tx.send(Ev::Msg(id, m));
                 wake();
             }
@@ -391,12 +424,86 @@ pub struct WtState {
     mismatch: Option<String>,
     /// 已經為了跟上主持人而開啟的網址
     opened: Option<String>,
+    /// 主持人:上次廣播的清單(版本, 位置)
+    list_sent: Option<(u64, usize)>,
+    /// 加入的人:主持人最新的清單與正在播的項目
+    list: Option<(Vec<Item>, usize)>,
+    /// 加入的人:上次為了跟上主持人而播放的項目與時間
+    follow: Option<(PathBuf, Instant)>,
+    /// 已經提示過找不到的檔名
+    missing_note: Option<String>,
+    /// 搜尋資料夾裡的檔案(小寫檔名 → 路徑)與背景掃描
+    dir_index: HashMap<String, PathBuf>,
+    scan_rx: Option<Receiver<HashMap<String, PathBuf>>>,
 }
 
 impl WtState {
     pub fn active(&self) -> bool {
         !matches!(self.role, Role::None)
     }
+}
+
+/// 從路徑清單建立「小寫檔名 → 路徑」索引(只收本機絕對路徑;先出現的優先)
+fn index_paths<'a>(map: &mut HashMap<String, PathBuf>, paths: impl IntoIterator<Item = &'a Path>) {
+    for p in paths {
+        if is_url_path(p) || !p.is_absolute() {
+            continue;
+        }
+        if let Some(n) = p.file_name() {
+            map.entry(n.to_string_lossy().to_lowercase()).or_insert_with(|| p.to_path_buf());
+        }
+    }
+}
+
+/// 只接受單純的檔名(不含路徑分隔、不是 . / ..)
+fn bare_name(s: &str) -> Option<&str> {
+    let s = s.trim();
+    (!s.is_empty() && s.len() <= 255 && !s.contains(['/', '\\', ':', '\0']) && s != "." && s != "..").then_some(s)
+}
+
+/// 依檔名找本機檔案
+fn resolve_name(index: &HashMap<String, PathBuf>, name: &str) -> Option<PathBuf> {
+    index.get(&bare_name(name)?.to_lowercase()).cloned()
+}
+
+/// 掃描資料夾裡的影音檔(遞迴,有深度與數量上限)
+fn scan_media_dirs(dirs: &[PathBuf], max_depth: usize, cap: usize) -> HashMap<String, PathBuf> {
+    let mut found = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = dirs.iter().map(|d| (d.clone(), 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            if found.len() >= cap {
+                break;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            let p = e.path();
+            if ft.is_dir() {
+                if depth < max_depth {
+                    stack.push((p, depth + 1));
+                }
+            } else if is_media(&p) {
+                found.push(p);
+            }
+        }
+    }
+    let mut map = HashMap::new();
+    index_paths(&mut map, found.iter().map(|p| p.as_path()));
+    map
+}
+
+/// 一起看裡這個項目的名稱:網址用完整網址,本機檔案用檔名
+fn media_of(p: &Path) -> String {
+    if is_url_path(p) {
+        p.to_string_lossy().into_owned()
+    } else {
+        p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// 鏡像分頁裡找不到的本機檔案(以檔名佔位的相對路徑)
+pub(crate) fn is_placeholder(p: &Path) -> bool {
+    !is_url_path(p) && !p.is_absolute()
 }
 
 /// 自己這邊的變化
@@ -426,11 +533,265 @@ fn expected_pos(host_pos: f64, paused: bool, speed: f64, since_recv: f64, rtt: f
 impl App {
     /// 這部影片在「一起看」裡的名稱:網址用完整網址,本機檔案用檔名
     fn wt_media(&self) -> String {
-        match &self.cur_path {
-            Some(p) if is_url_path(p) => p.to_string_lossy().into_owned(),
-            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            None => String::new(),
+        self.cur_path.as_deref().map(media_of).unwrap_or_default()
+    }
+
+    /// 找本機檔案用的索引:分頁(含播放中的清單)優先,再來是播放記錄、搜尋資料夾
+    fn wt_name_index(&self) -> HashMap<String, PathBuf> {
+        let mut m = HashMap::new();
+        index_paths(&mut m, self.playlist.iter().map(|p| p.as_path()));
+        for t in self.tabs.iter().filter(|t| !t.wt) {
+            index_paths(&mut m, t.items.iter().map(|p| p.as_path()));
         }
+        let hist: Vec<PathBuf> = self.history.items().iter().map(|h| PathBuf::from(&h.path)).collect();
+        index_paths(&mut m, hist.iter().map(|p| p.as_path()));
+        for (k, v) in &self.wt.dir_index {
+            m.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        m
+    }
+
+    /// 在背景重新掃描搜尋資料夾
+    pub(crate) fn wt_rescan(&mut self) {
+        let dirs: Vec<PathBuf> = self.settings.wt_media_dirs.iter().map(PathBuf::from).collect();
+        if dirs.is_empty() {
+            self.wt.dir_index.clear();
+            self.wt.scan_rx = None;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        let _ = std::thread::Builder::new().name("wt-scan".into()).spawn(move || {
+            let _ = tx.send(scan_media_dirs(&dirs, SCAN_DEPTH, SCAN_CAP));
+            wake();
+        });
+        self.wt.scan_rx = Some(rx);
+    }
+
+    fn wt_poll_scan(&mut self) {
+        let Some(rx) = &self.wt.scan_rx else { return };
+        if let Ok(m) = rx.try_recv() {
+            dbg_t(&format!("watch together: indexed {} files in search folders", m.len()));
+            self.wt.dir_index = m;
+            self.wt.scan_rx = None;
+            // 找到新的檔案:重新對應主持人的清單
+            if let Some((items, idx)) = self.wt.list.clone() {
+                self.wt_apply_list(items, idx);
+            }
+        }
+    }
+
+    /// 主持人:播放中清單的訊息
+    fn wt_list_msg(&self, rev: u64) -> Msg {
+        let items = self
+            .playlist
+            .iter()
+            .take(MAX_LIST)
+            .map(|p| Item { media: media_of(p), title: self.yt_titles.get(p).map(|t| features::clip_text(t, 200)).unwrap_or_default(), url: is_url_path(p) })
+            .collect();
+        Msg::List { rev, idx: self.idx, items }
+    }
+
+    /// 一起看的鏡像分頁(加入的人)
+    fn wt_tab(&self) -> Option<usize> {
+        self.tabs.iter().position(|t| t.wt)
+    }
+
+    /// 加入的人、已連線,而且分頁 `tab` 是鏡像分頁:編輯要送給主持人
+    fn wt_guest_owns(&self, tab: usize) -> bool {
+        matches!(self.wt.role, Role::Guest(_)) && self.wt.connected && self.tabs.get(tab).is_some_and(|t| t.wt)
+    }
+
+    fn wt_send_edit(&mut self, op: EditOp) {
+        dbg_t(&format!("watch together: send edit {op:?}"));
+        if let Role::Guest(g) = &self.wt.role {
+            g.send(&Msg::Edit { op });
+        }
+    }
+
+    /// 清單視窗 / 手機遙控對鏡像分頁的移除、排序:交給主持人
+    pub(crate) fn wt_intercept_edit(&mut self, tab: usize, e: &crate::playlist::RowEdit) -> bool {
+        if !self.wt_guest_owns(tab) {
+            return false;
+        }
+        let op = match *e {
+            crate::playlist::RowEdit::Remove(i) => EditOp::Remove { i },
+            crate::playlist::RowEdit::Move(from, to) => EditOp::Move { from, to },
+        };
+        self.wt_send_edit(op);
+        true
+    }
+
+    /// 點鏡像分頁的項目:請主持人播放那一項
+    pub(crate) fn wt_intercept_play(&mut self, tab: usize, i: usize) -> bool {
+        if !self.wt_guest_owns(tab) {
+            return false;
+        }
+        self.wt_send_edit(EditOp::Play { i });
+        true
+    }
+
+    /// 加入的人在鏡像分頁開啟檔案 / 網址:請主持人加到清單
+    pub(crate) fn wt_intercept_open(&mut self, paths: &[PathBuf]) -> bool {
+        if !self.wt_guest_owns(self.play_tab) {
+            return false;
+        }
+        let items: Vec<String> = paths.iter().filter(|p| is_url_path(p) || is_media(p)).take(500).map(|p| media_of(p)).filter(|s| !s.is_empty()).collect();
+        if items.is_empty() {
+            self.osd(t!("一起看:只能加入影音檔或網址", "Watch together: only media files or URLs can be added"));
+        } else {
+            let n = items.len();
+            self.wt_send_edit(EditOp::Add { items });
+            self.osd(tf!("一起看:已請主持人加入 {n} 項", "Watch together: asked the host to add {n} item(s)"));
+        }
+        true
+    }
+
+    /// 主持人:套用加入的人的編輯
+    fn wt_host_apply_edit(&mut self, who: &str, op: EditOp) {
+        dbg_t(&format!("watch together: edit from {who}: {op:?}"));
+        let t = self.play_tab;
+        match op {
+            EditOp::Play { i } if i < self.playlist.len() => {
+                self.play_index(i);
+                self.osd(tf!("{who}:播放第 {} 項", "{who}: playing item {}", i + 1));
+            }
+            EditOp::Add { items } => {
+                let index = self.wt_name_index();
+                let (mut added, mut missing) = (0, 0);
+                for s in items.iter().take(500) {
+                    let s = s.trim();
+                    let p = if features::is_url(s) { Some(PathBuf::from(s)) } else { resolve_name(&index, s) };
+                    match p {
+                        Some(p) if self.playlist.len() < MAX_LIST => {
+                            self.playlist.push(p);
+                            added += 1;
+                        }
+                        _ => missing += 1,
+                    }
+                }
+                self.pl_touched();
+                self.osd(if missing > 0 {
+                    tf!("{who}:加入 {added} 項({missing} 項在這台電腦找不到)", "{who}: added {added} item(s) ({missing} not found on this computer)")
+                } else {
+                    tf!("{who}:加入 {added} 項", "{who}: added {added} item(s)")
+                });
+            }
+            EditOp::Remove { i } => {
+                if self.tab_remove(t, i) {
+                    self.osd(tf!("{who}:從清單移除一項", "{who}: removed an item"));
+                }
+            }
+            EditOp::Move { from, to } => {
+                if self.tab_move(t, from, to) {
+                    self.osd(tf!("{who}:調整了清單順序", "{who}: reordered the list"));
+                }
+            }
+            EditOp::Play { .. } => {}
+        }
+    }
+
+    /// 加入的人:把主持人的清單鏡像到「一起看」分頁
+    fn wt_apply_list(&mut self, items: Vec<Item>, idx: usize) {
+        let index = self.wt_name_index();
+        let mut paths = Vec::with_capacity(items.len());
+        let mut titles = HashMap::new();
+        for it in &items {
+            let p = if it.url {
+                PathBuf::from(&it.media)
+            } else {
+                // 找不到:用檔名佔位(相對路徑,清單上顯示成灰色)
+                resolve_name(&index, &it.media).unwrap_or_else(|| PathBuf::from(&it.media))
+            };
+            if !it.title.is_empty() && it.url {
+                titles.insert(p.clone(), it.title.clone());
+            }
+            paths.push(p);
+        }
+        let idx = idx.min(paths.len().saturating_sub(1));
+        let tab = match self.wt_tab() {
+            Some(t) => t,
+            None => {
+                let mut t = crate::tabs::Tab::new(t!("一起看", "Watch together").into());
+                t.custom_name = true;
+                t.wt = true;
+                if self.tabs.len() >= crate::tabs::MAX_TABS {
+                    // 分頁已滿:換掉最後一個沒有保存、也不是播放中的分頁
+                    match (0..self.tabs.len()).rev().find(|&i| !self.tabs[i].saved && i != self.play_tab) {
+                        Some(i) => self.tabs[i] = t,
+                        None => {
+                            self.wt.list = Some((items, idx));
+                            return;
+                        }
+                    }
+                } else {
+                    self.tabs.push(t);
+                }
+                let i = self.tabs.iter().position(|t| t.wt).unwrap_or(0);
+                self.switch_play_tab(i);
+                self.view_tab = i;
+                i
+            }
+        };
+        if tab == self.play_tab {
+            self.playlist = paths;
+            self.yt_titles = titles;
+            self.idx = idx;
+        } else if let Some(t) = self.tabs.get_mut(tab) {
+            t.items = paths;
+            t.titles = titles;
+            t.idx = idx;
+        }
+        self.pl_touched();
+        self.wt.list = Some((items, idx));
+        self.wt_follow();
+    }
+
+    /// 加入的人:播放主持人正在播的那一項
+    fn wt_follow(&mut self) {
+        let Some(tab) = self.wt_tab() else { return };
+        let Some((items, idx)) = &self.wt.list else { return };
+        let idx = *idx;
+        let Some(item) = items.get(idx) else { return };
+        let media = item.media.clone();
+        if media == self.wt_media() {
+            return;
+        }
+        let target = if tab == self.play_tab { self.playlist.get(idx) } else { self.tabs[tab].items.get(idx) }.cloned();
+        let Some(target) = target else { return };
+        if is_placeholder(&target) {
+            if self.wt.missing_note.as_deref() != Some(media.as_str()) {
+                self.wt.missing_note = Some(media.clone());
+                self.osd(tf!("一起看:這台電腦找不到 {media}", "Watch together: {media} isn't on this computer"));
+            }
+            return;
+        }
+        if !self.settings.wt_auto_open {
+            return;
+        }
+        if self.wt.follow.as_ref().is_some_and(|(p, t)| *p == target && t.elapsed() < Duration::from_secs(10)) {
+            return; // 剛開始讀取,還沒載入完成
+        }
+        if tab != self.play_tab {
+            self.switch_play_tab(tab);
+        }
+        dbg_t(&format!("watch together: follow host -> #{idx} {}", target.display()));
+        self.wt.follow = Some((target, Instant::now()));
+        self.play_index(idx);
+        self.wt_suppress(3.0);
+    }
+
+    /// 離開房間:鏡像分頁變回一般分頁,去掉找不到的項目
+    fn wt_release_tab(&mut self) {
+        let Some(tab) = self.wt_tab() else { return };
+        let playing = tab == self.play_tab;
+        let t = &mut self.tabs[tab];
+        t.wt = false;
+        let (items, idx) = if playing { (&mut self.playlist, &mut self.idx) } else { (&mut t.items, &mut t.idx) };
+        let cur = items.get(*idx).cloned();
+        items.retain(|p| !is_placeholder(p));
+        *idx = cur.and_then(|c| items.iter().position(|p| *p == c)).unwrap_or(0);
+        self.pl_touched();
     }
 
     fn wt_state_msg(&self, pos: Option<f64>) -> Msg {
@@ -453,6 +814,11 @@ impl App {
     }
 
     fn wt_reset_tracking(&mut self) {
+        self.wt_release_tab();
+        self.wt.list = None;
+        self.wt.list_sent = None;
+        self.wt.follow = None;
+        self.wt.missing_note = None;
         self.wt.last = None;
         self.wt.host_state = None;
         self.wt.mismatch = None;
@@ -470,6 +836,7 @@ impl App {
             Ok(h) => {
                 self.wt.status = tf!("房間已開啟(連接埠 {})", "Room open (port {})", h.port);
                 self.wt.role = Role::Host(h);
+                self.wt_rescan();
             }
             Err(e) => self.wt.status = e,
         }
@@ -491,6 +858,7 @@ impl App {
         self.settings.save();
         self.wt.status = tf!("正在連線到 {host}:{port}…", "Connecting to {host}:{port}…");
         self.wt.role = Role::Guest(Guest::connect(host, port, code, self.wt_name(), self.wake.clone()));
+        self.wt_rescan();
     }
 
     pub(crate) fn wt_leave(&mut self) {
@@ -536,6 +904,7 @@ impl App {
 
     /// 每一幀(含最小化時)
     pub(crate) fn wt_tick(&mut self, ctx: &egui::Context) {
+        self.wt_poll_scan();
         match &self.wt.role {
             Role::None => {}
             Role::Host(_) => self.wt_host_tick(),
@@ -558,6 +927,8 @@ impl App {
                     self.wt.peers.push((id, name));
                     peers_changed = true;
                     send_now.get_or_insert(None);
+                    // 新加入的人要拿到完整清單
+                    self.wt.list_sent = None;
                 }
                 Ev::Left(id) => {
                     if let Some(i) = self.wt.peers.iter().position(|(p, _)| *p == id) {
@@ -587,12 +958,27 @@ impl App {
                     }
                     self.wt_suppress(1.0);
                 }
+                Ev::Msg(id, Msg::Edit { op }) => {
+                    let who = self.wt.peers.iter().find(|(p, _)| *p == id).map(|(_, n)| n.clone()).unwrap_or_default();
+                    self.wt_host_apply_edit(&who, op);
+                    send_now.get_or_insert(None);
+                }
                 Ev::Msg(..) | Ev::Closed(_) => {}
             }
         }
         if peers_changed {
             let Role::Host(h) = &self.wt.role else { return };
             h.broadcast(&Msg::Peers { names: h.names() });
+        }
+        // 清單變了(內容、順序、播到第幾項):先送清單,再送狀態
+        let key = (self.pl_rev(), self.idx);
+        if self.wt.list_sent != Some(key) && !self.wt.peers.is_empty() {
+            self.wt.list_sent = Some(key);
+            let m = self.wt_list_msg(key.0);
+            if let Role::Host(h) = &self.wt.role {
+                h.broadcast(&m);
+            }
+            send_now.get_or_insert(None);
         }
         match self.wt_detect_local() {
             Some(Local::Seek(p)) => send_now = Some(Some(p)),
@@ -634,6 +1020,21 @@ impl App {
                     }
                 }
                 Ev::Msg(_, Msg::Peers { names }) => self.wt.host_names = names,
+                Ev::Msg(_, Msg::List { idx, items, .. }) => {
+                    let items: Vec<Item> = items
+                        .into_iter()
+                        .take(MAX_LIST)
+                        .map(|it| {
+                            let url = features::is_url(&it.media);
+                            // 本機檔案只接受檔名
+                            let media = if url { features::clip_text(&it.media, 8192) } else { bare_name(&it.media).map(str::to_string).unwrap_or_default() };
+                            Item { media, title: features::clip_text(&it.title, 200), url }
+                        })
+                        .filter(|it| !it.media.is_empty())
+                        .collect();
+                    dbg_t(&format!("watch together: list from host ({} items, idx {idx})", items.len()));
+                    self.wt_apply_list(items, idx);
+                }
                 Ev::Msg(_, Msg::State { pos, paused, speed, media, title, .. }) => {
                     if pos.is_finite() && speed.is_finite() && speed > 0.0 {
                         self.wt.host_state = Some(HostState { pos, paused, speed, media: features::clip_text(&media, 8192), title: features::clip_text(&title, 200), at: Instant::now() });
@@ -679,7 +1080,10 @@ impl App {
         }
         if media != self.wt_media() {
             let is_url = features::is_url(&media);
-            if is_url && self.settings.wt_auto_open && self.wt.opened.as_deref() != Some(media.as_str()) {
+            if self.wt.list.is_some() {
+                // 有清單:播放清單裡對應的那一項
+                self.wt_follow();
+            } else if is_url && self.settings.wt_auto_open && self.wt.opened.as_deref() != Some(media.as_str()) {
                 self.wt.opened = Some(media.clone());
                 self.osd(tf!("一起看:開啟主持人正在看的 {}", "Watch together: opening what the host is watching: {}", if title.is_empty() { &media } else { &title }));
                 self.open_paths(vec![PathBuf::from(&media)], false);
@@ -721,7 +1125,15 @@ impl App {
         match &self.wt.role {
             Role::None => format!("none status={:?}", self.wt.status),
             Role::Host(h) => format!("host port={} code={} peers={:?}", h.port, h.code, self.wt.peers),
-            Role::Guest(_) => format!("guest connected={} status={:?} mismatch={:?} rtt={:?}", self.wt.connected, self.wt.status, self.wt.mismatch, self.wt.rtt),
+            Role::Guest(_) => format!(
+                "guest connected={} status={:?} mismatch={:?} rtt={:?} list={:?} tab={:?}",
+                self.wt.connected,
+                self.wt.status,
+                self.wt.mismatch,
+                self.wt.rtt,
+                self.wt.list.as_ref().map(|(l, i)| (l.len(), *i)),
+                self.wt_tab().map(|t| if t == self.play_tab { self.playlist.clone() } else { self.tabs[t].items.clone() })
+            ),
         }
     }
 
@@ -768,7 +1180,8 @@ impl App {
                     } else {
                         ui.label(tf!("{} 人一起看:{}", "{} watching with you: {}", self.wt.peers.len(), self.wt.peers.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join("、")));
                     }
-                    crate::settingswin::note(ui, t!("把位址與房間代碼告訴對方。你播放的網址會自動在對方那裡開啟;本機檔案要每個人都有同一個檔案(依檔名比對)。", "Give the others the address and room code. URLs you play open automatically for them; for local files everyone needs the same file (matched by file name)."));
+                    crate::settingswin::note(ui, t!("把位址與房間代碼告訴對方。你的播放清單會同步給每個人,大家都可以點播、加入、移除與排序。本機檔案要每個人都有同一個檔案(依檔名比對)。", "Give the others the address and room code. Your playlist is shared with everyone, and anyone can play, add, remove or reorder items. For local files everyone needs the same file (matched by file name)."));
+                    self.wt_dirs_ui(ui);
                     if ui.button(t!("結束房間", "Close room")).clicked() {
                         self.wt_leave();
                     }
@@ -792,6 +1205,9 @@ impl App {
                             ui.spinner();
                             ui.label(&self.wt.status);
                         });
+                    }
+                    if self.wt.connected {
+                        self.wt_dirs_ui(ui);
                     }
                     if ui.button(t!("離開", "Leave")).clicked() {
                         self.wt_leave();
@@ -839,14 +1255,59 @@ impl App {
             ui.end_row();
         });
         let mut auto = self.settings.wt_auto_open;
-        if ui.checkbox(&mut auto, t!("自動開啟主持人正在看的網址", "Automatically open the URL the host is watching")).changed() {
+        if ui.checkbox(&mut auto, t!("自動播放主持人正在播的項目", "Automatically play what the host is playing")).changed() {
             self.settings.wt_auto_open = auto;
             self.settings.save();
         }
         if ui.button(t!("加入", "Join")).clicked() {
             self.wt_join();
         }
+        self.wt_dirs_ui(ui);
         crate::settingswin::note(ui, t!("要在同一個區域網路(或 Tailscale、ZeroTier 等虛擬網路)。主持人第一次開房間時 Windows 防火牆可能會詢問,請允許「私人網路」。", "Everyone must be on the same local network (or a virtual network such as Tailscale or ZeroTier). The first time the host opens a room, Windows Firewall may ask: allow 'Private networks'."));
+    }
+}
+
+impl App {
+    /// 依檔名尋找本機檔案時另外搜尋的資料夾
+    fn wt_dirs_ui(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(tf!("本機檔案的搜尋資料夾({})", "Folders to search for local files ({})", self.settings.wt_media_dirs.len())).id_salt("wt_dirs").show(ui, |ui| {
+            crate::settingswin::note(ui, t!("清單裡的本機檔案會依檔名,在你的其他播放清單、播放記錄與這些資料夾(含子資料夾)裡尋找。", "Local files in the list are looked up by file name in your other playlists, your history and these folders (including subfolders)."));
+            let mut remove = None;
+            for (i, d) in self.settings.wt_media_dirs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.label(RichText::new(d).small());
+                });
+            }
+            let mut changed = false;
+            if let Some(i) = remove {
+                self.settings.wt_media_dirs.remove(i);
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                #[cfg(windows)]
+                if self.settings.wt_media_dirs.len() < 20 && ui.button(t!("加入資料夾…", "Add folder…")).clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        let d = d.to_string_lossy().into_owned();
+                        if !self.settings.wt_media_dirs.contains(&d) {
+                            self.settings.wt_media_dirs.push(d);
+                            changed = true;
+                        }
+                    }
+                }
+                if self.wt.scan_rx.is_some() {
+                    ui.spinner();
+                } else if !self.wt.dir_index.is_empty() {
+                    ui.label(RichText::new(tf!("{} 個檔案", "{} files", self.wt.dir_index.len())).small().weak());
+                }
+            });
+            if changed {
+                self.settings.save();
+                self.wt_rescan();
+            }
+        });
     }
 }
 
@@ -879,11 +1340,64 @@ mod tests {
             Msg::State { pos: 1.5, paused: false, speed: 1.0, media: "x.mp4".into(), title: "X".into(), dur: 10.0 },
             Msg::Req { op: "seek".into(), pos: 3.0 },
             Msg::Peers { names: vec!["a".into()] },
+            Msg::List { rev: 7, idx: 1, items: vec![Item { media: "a.mkv".into(), title: String::new(), url: false }, Item { media: "https://youtu.be/x".into(), title: "X".into(), url: true }] },
+            Msg::Edit { op: EditOp::Play { i: 2 } },
+            Msg::Edit { op: EditOp::Add { items: vec!["b.mp4".into(), "https://example.com/v.m3u8".into()] } },
+            Msg::Edit { op: EditOp::Remove { i: 0 } },
+            Msg::Edit { op: EditOp::Move { from: 3, to: 0 } },
         ] {
             let l = m.line();
             assert!(!l.contains('\n'));
             assert_eq!(serde_json::from_str::<Msg>(&l).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn bad_edits_are_rejected() {
+        assert!(serde_json::from_str::<Msg>(r#"{"t":"edit","op":{"k":"remove","i":-1}}"#).is_err());
+        assert!(serde_json::from_str::<Msg>(r#"{"t":"edit","op":{"k":"format_disk"}}"#).is_err());
+    }
+
+    /// 移除 / 排序套用在清單上,目前播放的位置跟著項目
+    #[test]
+    fn edit_ops_on_a_vec() {
+        use crate::tabs::{vec_move, vec_remove};
+        let mut v = vec!["a", "b", "c", "d"];
+        let mut idx = 2; // c
+        assert!(vec_move(&mut v, &mut idx, 3, 0));
+        assert_eq!((v.as_slice(), v[idx]), (["d", "a", "b", "c"].as_slice(), "c"));
+        assert_eq!(vec_remove(&mut v, &mut idx, 0, true), Some("d"));
+        assert_eq!(v[idx], "c");
+        // 刪除正在播的 c:idx 退到 b,「下一個」就是原本的下一項
+        assert_eq!(vec_remove(&mut v, &mut idx, 2, true), Some("c"));
+        assert_eq!((v.len(), idx), (2, 1));
+        assert!(vec_remove(&mut v, &mut idx, 9, true).is_none());
+        assert!(!vec_move(&mut v, &mut idx, 0, 5));
+    }
+
+    #[test]
+    fn resolves_local_files_by_name() {
+        let base = std::env::temp_dir().join(format!("sp_wt_test_{}", std::process::id()));
+        let deep = base.join("Season 1").join("extra");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(base.join("Season 1").join("Ep01.MKV"), b"x").unwrap();
+        std::fs::write(deep.join("bonus.mp4"), b"x").unwrap();
+        std::fs::write(base.join("notes.txt"), b"x").unwrap();
+        let idx = scan_media_dirs(std::slice::from_ref(&base), 8, 100);
+        assert_eq!(resolve_name(&idx, "ep01.mkv"), Some(base.join("Season 1").join("Ep01.MKV")));
+        assert_eq!(resolve_name(&idx, "bonus.mp4"), Some(deep.join("bonus.mp4")));
+        assert_eq!(resolve_name(&idx, "notes.txt"), None, "only media files are indexed");
+        assert_eq!(resolve_name(&idx, "..\\bonus.mp4"), None, "names with paths are refused");
+        // 深度上限
+        assert_eq!(resolve_name(&scan_media_dirs(std::slice::from_ref(&base), 1, 100), "bonus.mp4"), None);
+        // 其他分頁的項目:網址與相對路徑不收
+        let mut m = HashMap::new();
+        let a = base.join("x.mkv");
+        index_paths(&mut m, [a.as_path(), Path::new("rel.mkv"), Path::new("https://e.com/y.mkv")]);
+        assert_eq!(m.len(), 1);
+        assert!(is_placeholder(Path::new("rel.mkv")) && !is_placeholder(&a) && !is_placeholder(Path::new("https://e.com/y.mkv")));
+        assert_eq!(media_of(&a), "x.mkv");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// 實際開房間、加入、送出要求(本機迴路)
@@ -904,6 +1418,11 @@ mod tests {
         assert!(matches!(wait(&g.rx), Ev::Msg(0, Msg::State { pos, .. }) if pos == 5.0));
         g.send(&Msg::Req { op: "seek".into(), pos: 30.0 });
         assert!(matches!(wait(&host.rx), Ev::Msg(_, Msg::Req { ref op, pos }) if op == "seek" && pos == 30.0));
+        g.send(&Msg::Edit { op: EditOp::Move { from: 1, to: 0 } });
+        assert!(matches!(wait(&host.rx), Ev::Msg(_, Msg::Edit { op: EditOp::Move { from: 1, to: 0 } })));
+        let big: Vec<Item> = (0..MAX_LIST).map(|i| Item { media: format!("video file number {i:05} with a long name.mkv"), title: String::new(), url: false }).collect();
+        host.broadcast(&Msg::List { rev: 1, idx: 5, items: big });
+        assert!(matches!(wait(&g.rx), Ev::Msg(0, Msg::List { idx: 5, ref items, .. }) if items.len() == MAX_LIST));
         g.send(&Msg::Ping { ts: 7 });
         assert!(matches!(wait(&g.rx), Ev::Msg(0, Msg::Pong { ts: 7 })));
         drop(g);

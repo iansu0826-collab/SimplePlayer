@@ -733,6 +733,8 @@ struct App {
     tabs_sig: (usize, usize, usize),
     /// 不是第一個視窗時:上次檢查能不能接手成為第一個視窗的時間
     promote_check: Instant,
+    /// pl_rev 的快取(計算時間、值)
+    pl_rev_cache: Option<(Instant, u64)>,
     /// 重新命名中的分頁與輸入框內容
     tab_rename: Option<(usize, String, bool)>,
     // 播放清單排序(見 sort.rs)
@@ -1152,6 +1154,7 @@ impl App {
             tabs_dirty: None,
             tabs_sig: (0, 0, 0),
             promote_check: Instant::now(),
+            pl_rev_cache: None,
             tab_rename: None,
             sort_tx,
             sort_rx,

@@ -236,6 +236,9 @@ pub struct Settings {
     pub wt_last_host: String,
     #[serde(default = "default_true")]
     pub wt_auto_open: bool,
+    /// 一起看:依檔名尋找本機檔案時另外搜尋的資料夾
+    #[serde(default)]
+    pub wt_media_dirs: Vec<String>,
     /// 上次讀取 / 寫入時磁碟上的內容。存檔時只寫回和它不同的欄位(本視窗改過的),
     /// 其他欄位保留磁碟上的值,多個播放器同時開著時才不會互相覆蓋設定。None = 全部寫回
     #[serde(skip)]
@@ -331,6 +334,7 @@ impl Default for Settings {
             wt_port: default_wt_port(),
             wt_last_host: String::new(),
             wt_auto_open: true,
+            wt_media_dirs: Vec::new(),
             base: None,
         }
     }
@@ -379,6 +383,8 @@ impl Settings {
             s.remote_token.clear();
         }
         s.wt_name = crate::features::clip_text(s.wt_name.trim(), 40);
+        s.wt_media_dirs.retain(|d| d.len() <= 1024 && !d.contains(char::is_control) && std::path::Path::new(d).is_absolute());
+        s.wt_media_dirs.truncate(20);
         if s.wt_last_host.len() > 255 || s.wt_last_host.contains(char::is_control) {
             s.wt_last_host.clear();
         }

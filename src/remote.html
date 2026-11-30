@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>SimplePlayer</title>
 <style>
-:root{--bg:#16181d;--panel:#22252e;--fg:#e8e8ea;--dim:#9a9ca5;--acc:#ff4545}
+:root{--bg:#16181d;--panel:#22252e;--btn:#2c303b;--fg:#e8e8ea;--dim:#9a9ca5;--acc:#ff4545}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI","Microsoft JhengHei",sans-serif;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-width:560px;margin:auto}
 header{margin:4px 0 14px}
@@ -16,21 +16,32 @@ header{margin:4px 0 14px}
 input[type=range]{width:100%;accent-color:var(--acc);height:28px}
 .times{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .main{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0;align-items:center}
-button,select{background:var(--panel);color:var(--fg);border:0;border-radius:12px;font:inherit;padding:12px 6px;min-height:48px;touch-action:manipulation}
+button,select{background:var(--btn);color:var(--fg);border:0;border-radius:12px;font:inherit;padding:10px 6px;min-height:46px;touch-action:manipulation}
 button:active{filter:brightness(1.4)}
 button.big{background:var(--acc);color:#fff;font-size:26px;min-height:64px;border-radius:50%;aspect-ratio:1}
 button.on{outline:2px solid var(--acc)}
-.vol{display:flex;gap:10px;align-items:center;margin:6px 0 14px}
+.vol{display:flex;gap:10px;align-items:center;margin:6px 0 10px}
 .vol button{flex:0 0 56px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.g2,.g3,.g4{display:grid;gap:8px;margin-bottom:8px}
+.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
 label{color:var(--dim);font-size:13px;display:block;margin:0 0 4px 4px}
-select{width:100%;padding:10px}
-details{margin-top:12px;background:var(--panel);border-radius:12px;padding:10px 12px}
-summary{cursor:pointer;color:var(--dim)}
-ol{margin:8px 0 0;padding-left:28px;max-height:50vh;overflow:auto}
-li{padding:8px 0;border-bottom:1px solid #2e313b;overflow-wrap:anywhere}
-li.cur{color:var(--acc);font-weight:600}
+select{width:100%;padding:10px;min-width:0}
+details{margin-top:10px;background:var(--panel);border-radius:12px;padding:10px 12px}
+details[open]{padding-bottom:4px}
+summary{cursor:pointer;color:var(--fg);font-weight:600;list-style:none;display:flex;justify-content:space-between}
+summary::after{content:"▾";color:var(--dim)}
+details[open] summary::after{content:"▴"}
+summary+*{margin-top:10px}
+.delay{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.delay span{flex:1;text-align:center;font-variant-numeric:tabular-nums}
+.delay button{flex:0 0 64px}
+ol{margin:0;padding:0;list-style:none;max-height:55vh;overflow:auto}
+li{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #2e313b}
+li .n{flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 2px;cursor:pointer}
+li.cur .n{color:var(--acc);font-weight:600}
+li button{min-height:38px;padding:4px 10px;flex:0 0 auto;font-size:14px}
 #err{position:fixed;left:16px;right:16px;bottom:16px;background:#5a1d1d;color:#fff;padding:12px;border-radius:12px;display:none;text-align:center}
+.hide{display:none!important}
 </style>
 </head>
 <body>
@@ -45,24 +56,63 @@ li.cur{color:var(--acc);font-weight:600}
   <button data-a="next_file" aria-label="next">⏭</button>
 </div>
 <div class="vol"><button id="mute" data-a="mute" aria-label="mute">🔊</button><input type="range" id="vol" min="0" max="100" aria-label="volume"></div>
-<div class="row">
-  <div><label id="l_speed"></label><select id="speed"></select></div>
-  <div><label id="l_sleep"></label><select id="sleep"></select></div>
-</div>
-<div class="row">
-  <button id="fs" data-a="fullscreen"></button>
-  <button id="ao" data-a="audio_only"></button>
-  <button id="cs" data-a="cycle_sub"></button>
-  <button id="ca" data-a="cycle_audio"></button>
-</div>
-<details id="det"><summary id="l_list"></summary><ol id="list"></ol></details>
+
+<details id="d_play" data-k="play"><summary data-l="playback"></summary><div>
+  <div class="g4">
+    <button data-a="seek_back_30">−30</button><button data-a="seek_back_5">−5</button>
+    <button data-a="seek_fwd_5">+5</button><button data-a="seek_fwd_30">+30</button>
+  </div>
+  <div class="g4">
+    <button data-a="seek_start" data-l="start"></button>
+    <button data-a="frame_back" data-l="fback"></button>
+    <button data-a="frame_fwd" data-l="ffwd"></button>
+    <button id="ab" data-a="ab_loop" data-l="ab"></button>
+  </div>
+  <div class="g2">
+    <div><label data-l="speed"></label><select id="speed"></select></div>
+    <div><label data-l="sleep"></label><select id="sleep"></select></div>
+  </div>
+  <div class="g2">
+    <div><label data-l="end"></label><select id="end"></select></div>
+    <div id="chapbox"><label data-l="chapter"></label><select id="chapter"></select></div>
+  </div>
+  <div class="g3" id="chapbtn">
+    <button data-a="prev_chapter" data-l="pchap"></button>
+    <button data-a="next_chapter" data-l="nchap"></button>
+    <button data-a="sponsor_skip" data-l="skip"></button>
+  </div>
+  <div class="g3">
+    <button data-a="bookmark_prev" data-l="bprev"></button>
+    <button data-a="bookmark_add" data-l="badd"></button>
+    <button data-a="bookmark_next" data-l="bnext"></button>
+  </div>
+</div></details>
+
+<details id="d_as" data-k="as"><summary data-l="as"></summary><div>
+  <div><label data-l="aud"></label><select id="audio"></select></div>
+  <div style="margin-top:8px"><label data-l="sub"></label><select id="subs"></select></div>
+  <label style="margin-top:8px" data-l="sdelay"></label>
+  <div class="delay"><button data-d="-0.1">−0.1</button><span id="sd">0.0 s</span><button data-d="0.1">+0.1</button></div>
+  <div class="g2"><button id="sv" data-a="sub_visible" data-l="svis"></button><button data-a="danmaku" data-l="danmaku"></button></div>
+</div></details>
+
+<details id="d_video" data-k="video"><summary data-l="video"></summary><div>
+  <div class="g2"><button id="fs" data-a="fullscreen" data-l="fs"></button><button id="ao" data-a="audio_only" data-l="ao"></button></div>
+  <div class="g3"><button data-a="zoom_reset" data-l="zreset"></button><button data-a="rotate_cw" data-l="rot"></button><button data-a="screenshot" data-l="shot"></button></div>
+</div></details>
+
+<details id="d_list" data-k="list"><summary data-l="list"></summary><div>
+  <div id="tabbox" style="margin-bottom:8px"><label data-l="tab"></label><select id="tab"></select></div>
+  <ol id="list"></ol>
+</div></details>
 <div id="err"></div>
 <script>
 "use strict";
 const T = "{{TOKEN}}", L = {{STRINGS}};
 const $ = id => document.getElementById(id);
 const api = p => "/api/" + T + "/" + p;
-let st = null, dragging = false, volDrag = false, listVer = -1;
+let st = null, dragging = false, volDrag = false, listVer = -1, names = [];
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
 async function cmd(o) {
@@ -70,26 +120,51 @@ async function cmd(o) {
   catch (e) {}
   setTimeout(poll, 150);
 }
+document.querySelectorAll("[data-l]").forEach(e => e.textContent = L[e.dataset.l] || e.dataset.l);
 document.querySelectorAll("[data-a]").forEach(b => b.addEventListener("click", () => cmd({ a: b.dataset.a })));
-$("l_speed").textContent = L.speed; $("l_sleep").textContent = L.sleep; $("l_list").textContent = L.list;
-$("fs").textContent = L.fs; $("ao").textContent = L.ao; $("cs").textContent = L.sub; $("ca").textContent = L.aud;
-for (const s of [0.5, 0.75, 1, 1.25, 1.5, 2, 3]) { const o = document.createElement("option"); o.value = s; o.textContent = s.toFixed(2) + "x"; $("speed").append(o); }
-for (const [v, t] of [[0, L.off], [15, "15 " + L.min], [30, "30 " + L.min], [60, "60 " + L.min], [90, "90 " + L.min], [120, "120 " + L.min], [-1, L.eof]]) {
-  const o = document.createElement("option"); o.value = v; o.textContent = t; $("sleep").append(o); }
+document.querySelectorAll("[data-d]").forEach(b => b.addEventListener("click", () => cmd({ subdelay: parseFloat(b.dataset.d) })));
+// 區塊開合記在這支手機上
+document.querySelectorAll("details").forEach(d => {
+  try { if (localStorage.getItem("sp_" + d.dataset.k) === "1") d.open = true; } catch (e) {}
+  d.addEventListener("toggle", () => { try { localStorage.setItem("sp_" + d.dataset.k, d.open ? "1" : "0"); } catch (e) {} });
+});
+const opt = (sel, v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); };
+for (const s of SPEEDS) opt($("speed"), s, s.toFixed(2) + "x");
+for (const [v, t] of [[0, L.off], [15, "15 " + L.min], [30, "30 " + L.min], [60, "60 " + L.min], [90, "90 " + L.min], [120, "120 " + L.min], [-1, L.eof]]) opt($("sleep"), v, t);
+for (const [v, t] of [["stop", L.e_stop], ["next", L.e_next], ["loop", L.e_loop]]) opt($("end"), v, t);
 $("speed").addEventListener("change", e => cmd({ speed: parseFloat(e.target.value) }));
 $("sleep").addEventListener("change", e => cmd({ sleep: parseInt(e.target.value, 10) }));
+$("end").addEventListener("change", e => cmd({ end: e.target.value }));
+$("chapter").addEventListener("change", e => cmd({ chapter: parseInt(e.target.value, 10) }));
+$("tab").addEventListener("change", e => cmd({ tab: parseInt(e.target.value, 10) }));
+$("audio").addEventListener("change", e => cmd({ track: "audio", id: parseInt(e.target.value, 10) }));
+$("subs").addEventListener("change", e => cmd({ track: "sub", id: e.target.value === "" ? null : parseInt(e.target.value, 10) }));
 const pos = $("pos");
 pos.addEventListener("input", () => { dragging = true; if (st) $("cur").textContent = fmt(pos.value / 1000 * st.dur); });
 pos.addEventListener("change", () => { dragging = false; if (st && st.dur > 0) cmd({ seek: pos.value / 1000 * st.dur }); });
 const vol = $("vol");
 vol.addEventListener("input", () => { volDrag = true; });
 vol.addEventListener("change", () => { volDrag = false; cmd({ vol: parseFloat(vol.value) }); });
+// 下拉選單:內容(key)變了才重建,使用者正在選的時候不動
+function fill(sel, items, key, cur) {
+  if (document.activeElement === sel) return;
+  if (sel.dataset.key !== key) { sel.textContent = ""; items.forEach(([v, t]) => opt(sel, v, t)); sel.dataset.key = key; }
+  sel.value = cur;
+}
+function btn(t, f) { const b = document.createElement("button"); b.textContent = t; b.addEventListener("click", e => { e.stopPropagation(); f(); }); return b; }
+function renderList() {
+  const ol = $("list"); ol.textContent = "";
+  names.forEach((n, i) => {
+    const li = document.createElement("li"), s = document.createElement("span");
+    s.className = "n"; s.textContent = (i + 1) + ". " + n; s.addEventListener("click", () => cmd({ play: i }));
+    li.append(s, btn("↑", () => i > 0 && cmd({ move: [i, i - 1] })), btn("↓", () => i + 1 < names.length && cmd({ move: [i, i + 1] })),
+      btn("✕", () => { if (confirm(L.rmq + "\n" + n)) cmd({ remove: i }); }));
+    ol.append(li);
+  });
+  markCur();
+}
 async function loadList() {
-  try {
-    const r = await fetch(api("list")); const names = await r.json(); const ol = $("list"); ol.textContent = "";
-    names.forEach((n, i) => { const li = document.createElement("li"); li.textContent = n; li.addEventListener("click", () => cmd({ play: i })); ol.append(li); });
-    markCur();
-  } catch (e) {}
+  try { const r = await fetch(api("list")); names = await r.json(); renderList(); } catch (e) {}
 }
 function markCur() { const items = $("list").children; for (let i = 0; i < items.length; i++) items[i].className = (st && i === st.idx) ? "cur" : ""; }
 async function poll() {
@@ -100,18 +175,32 @@ async function poll() {
     $("err").style.display = "none";
   } catch (e) { $("err").textContent = L.lost; $("err").style.display = "block"; return; }
   $("title").textContent = st.title || L.nothing;
-  $("sub").textContent = [st.artist, st.sleep].filter(Boolean).join("  ·  ");
+  const ab = st.ab || [];
+  const abTxt = ab[0] != null ? "A-B " + fmt(ab[0]) + (ab[1] != null ? "–" + fmt(ab[1]) : "–…") : "";
+  $("sub").textContent = [st.artist, st.sleep, abTxt].filter(Boolean).join("  ·  ");
   if (!dragging) { pos.value = st.dur > 0 ? Math.round(st.pos / st.dur * 1000) : 0; $("cur").textContent = fmt(st.pos); }
   $("dur").textContent = fmt(st.dur);
   $("pp").textContent = st.paused ? "▶" : "⏸";
   $("mute").textContent = st.mute ? "🔇" : "🔊";
   if (!volDrag) vol.value = st.vol;
-  const sp = $("speed"); if (document.activeElement !== sp) sp.value = [0.5, 0.75, 1, 1.25, 1.5, 2, 3].includes(st.speed) ? st.speed : 1;
-  $("fs").className = st.fs ? "on" : ""; $("ao").className = st.ao ? "on" : "";
-  if (st.lv !== listVer) { listVer = st.lv; if ($("det").open) loadList(); }
+  const sp = $("speed"); if (document.activeElement !== sp) sp.value = SPEEDS.includes(st.speed) ? st.speed : 1;
+  const en = $("end"); if (document.activeElement !== en) en.value = st.end;
+  $("fs").className = st.fs ? "on" : ""; $("ao").className = st.ao ? "on" : ""; $("ab").className = ab[0] != null ? "on" : "";
+  const ch = st.chapters || [];
+  $("chapbox").classList.toggle("hide", ch.length === 0);
+  $("chapbtn").children[0].classList.toggle("hide", ch.length === 0); $("chapbtn").children[1].classList.toggle("hide", ch.length === 0);
+  fill($("chapter"), ch.map((c, i) => [i, fmt(c.at) + "  " + (c.t || "#" + (i + 1))]), JSON.stringify(ch), st.chapter);
+  const au = st.audio || [], su = st.subs || [];
+  fill($("audio"), au.map(t => [t.id, t.l]), JSON.stringify(au), st.aid == null ? "" : st.aid);
+  fill($("subs"), [["", L.off]].concat(su.map(t => [t.id, t.l])), JSON.stringify(su), st.sid == null ? "" : st.sid);
+  $("sd").textContent = (st.subdelay >= 0 ? "+" : "") + (st.subdelay || 0).toFixed(1) + " s";
+  const tabs = st.tabs || [];
+  $("tabbox").classList.toggle("hide", tabs.length < 2);
+  fill($("tab"), tabs.map((t, i) => [i, t]), JSON.stringify(tabs), st.tab);
+  if (st.lv !== listVer) { listVer = st.lv; if ($("d_list").open) loadList(); }
   markCur();
 }
-$("det").addEventListener("toggle", () => { if ($("det").open) loadList(); });
+$("d_list").addEventListener("toggle", () => { if ($("d_list").open) loadList(); });
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 </script>
