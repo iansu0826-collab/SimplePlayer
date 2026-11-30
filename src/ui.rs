@@ -505,6 +505,7 @@ pub(crate) const HELP: &[(&str, &str)] = &[
     ("R / Shift + R", "順時針 / 逆時針旋轉 90°"),
     ("X", "裁切黑邊(開 / 關)"),
     ("Ctrl + H", "最近播放(播放記錄)"),
+    ("Ctrl + Shift + ← →", "字幕對齊:上一句 / 下一句在現在出現"),
     ("B / Shift + B", "加書籤 / 書籤清單"),
     ("Ctrl + B / Ctrl + Shift + B", "下一個 / 上一個書籤"),
     ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
@@ -654,6 +655,7 @@ impl eframe::App for App {
         self.bookmarks_window(&ctx);
         self.history_window(&ctx);
         self.opensubs_window(&ctx);
+        self.sub_sync_window(&ctx);
         self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
@@ -942,6 +944,27 @@ impl App {
                     } else if *act == "bmnext" {
                         self.bookmark_step(1);
                         eprintln!("bmnext -> pos {:.1}", self.st.pos);
+                    } else if let Some(v) = act.strip_prefix("sync:") {
+                        // 字幕校正測試:step+ / step- / cur / mark0 / mark1 / apply / nudge+2
+                        match v {
+                            "step+" => self.sub_step_align(1),
+                            "step-" => self.sub_step_align(-1),
+                            "cur" => self.sub_align_current(),
+                            "mark0" => self.sub_mark_point(0),
+                            "mark1" => self.sub_mark_point(1),
+                            "apply" => self.sub_apply_two_point(),
+                            "nudge+2" => self.nudge_sub_delay(2.0),
+                            _ => {}
+                        }
+                        eprintln!(
+                            "sync {v}: pos={:.2} sub-start={:?} delay={:?} speed={:?} secondary={:?} points={:?}",
+                            self.st.pos,
+                            self.mpv.get_f64("sub-start"),
+                            self.mpv.get_f64("sub-delay"),
+                            self.mpv.get_f64("sub-speed"),
+                            self.mpv.get_f64("secondary-sub-delay"),
+                            self.sync.points
+                        );
                     } else if *act == "os" {
                         self.open_subs_search();
                     } else if let Some(k) = act.strip_prefix("oskey:") {

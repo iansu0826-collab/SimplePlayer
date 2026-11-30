@@ -10,9 +10,14 @@ impl App {
         self.video_gen.fetch_add(1, Ordering::Relaxed);
         self.play_pos.store(0f64.to_bits(), Ordering::Relaxed);
         let Some(path) = self.playlist.get(self.idx).cloned() else { return };
-        // 換了一部:旋轉 / 裁切回到原狀(同一部串流重連時保留)
+        // 換了一部:旋轉 / 裁切回到原狀(同一部串流重連時保留);字幕速度校正只適用於原本那部
         if self.cur_path.as_ref() != Some(&path) {
             self.reset_transform();
+            if self.sync.speed != 0.0 && self.sync.speed != 1.0 {
+                self.mpv.set_f64("sub-speed", 1.0);
+            }
+            self.sync.points = [None, None];
+            self.sync.speed = 1.0;
         }
         let ps = path.to_string_lossy().into_owned();
         let mut resumed = None;
@@ -56,6 +61,7 @@ impl App {
         self.ab_clear(false);
         self.agc_reset();
         self.mpv.set_f64("sub-delay", 0.0);
+        self.mpv.set_f64("secondary-sub-delay", 0.0);
         self.mpv.set_f64("audio-delay", 0.0);
         // 音軌 / 字幕回到自動選擇。執行中選過的音軌編號(例如 YouTube 多語音軌的第 5 條)mpv 會沿用到下一部,
         // 下一部沒有那條音軌就完全沒有聲音(實測)。串流重連、換畫質不經過這裡,使用者的選擇會保留

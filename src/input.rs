@@ -58,6 +58,13 @@ impl App {
         if key(ctx, n, Key::Space) {
             self.toggle_pause();
         }
+        // 字幕對齊:Ctrl+Shift+← / → = 上一句 / 下一句在現在出現(要在 Ctrl+← → 之前判斷)
+        if key(ctx, ct | sh, Key::ArrowLeft) {
+            self.sub_step_align(-1);
+        }
+        if key(ctx, ct | sh, Key::ArrowRight) {
+            self.sub_step_align(1);
+        }
         // 跳轉:Ctrl ±30 / Shift ±10 / 一般 ±5
         for (m, secs) in [(ct, 30.0), (sh, 10.0), (n, 5.0)] {
             if key(ctx, m, Key::ArrowLeft) {

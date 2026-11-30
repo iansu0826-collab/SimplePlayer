@@ -161,6 +161,8 @@ impl App {
         let v = ((cur + d) * 10.0).round() / 10.0;
         self.mpv.set_f64(prop, v);
         if prop == "sub-delay" {
+            // 雙語字幕的第二條軌一起移動
+            self.mpv.set_f64("secondary-sub-delay", v);
             self.sub_delay = v;
             self.osd(format!("字幕延遲 {v:+.1} 秒"));
         } else {
@@ -222,6 +224,10 @@ impl App {
                 pick = Some(("load", None));
                 ui.close();
             }
+            if ui.button("字幕時間調整…").on_hover_text("對齊字幕與聲音:上一句 / 下一句在現在出現、兩點校正(越後面越不準時)").clicked() {
+                pick = Some(("sync", None));
+                ui.close();
+            }
             if ui.button("線上搜尋字幕…").on_hover_text("在 OpenSubtitles.com 搜尋並下載字幕(需要免費的 API 金鑰)").clicked() {
                 pick = Some(("search", None));
                 ui.close();
@@ -255,6 +261,7 @@ impl App {
                 Some(("sdelay+", _)) => self.adjust_delay("sub-delay", 0.1),
                 Some(("load", _)) => self.open_sub_dialog(),
                 Some(("search", _)) => self.open_subs_search(),
+                Some(("sync", _)) => self.sync.open = true,
                 Some(("translate", _)) => self.translate_current_sub(),
                 Some(("bilingual", _)) => {
                     self.settings.sub_style.bilingual = !self.settings.sub_style.bilingual;
