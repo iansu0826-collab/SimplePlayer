@@ -52,6 +52,7 @@ mod history;
 mod opensubs;
 mod subsync;
 mod mpvupdate;
+mod export;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -476,6 +477,7 @@ struct App {
     os: opensubs::OsState,
     /// 字幕時間調整視窗與兩點校正
     sync: subsync::SyncState,
+    export: export::ExportState,
     /// libmpv 更新
     upd: mpvupdate::UpdState,
     last_activity: Instant,
@@ -940,6 +942,7 @@ impl App {
             history_missing: Default::default(),
             os: Default::default(),
             sync: Default::default(),
+            export: Default::default(),
             upd: Default::default(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,

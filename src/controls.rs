@@ -228,6 +228,10 @@ impl App {
                     let ctx = ui.ctx().clone();
                     self.copy_frame(&ctx);
                 }
+                if ui.button("匯出片段…").on_hover_text("把一段影片另存成 MP4 或 GIF(先用 A-B 循環標出範圍最方便)").clicked() {
+                    ui.close();
+                    self.open_export();
+                }
                 if ui.button("最近播放… (Ctrl+H)").on_hover_text("播放記錄:點兩下從上次的位置繼續").clicked() {
                     ui.close();
                     self.toggle_history();

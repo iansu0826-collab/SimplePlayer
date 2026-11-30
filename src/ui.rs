@@ -208,28 +208,6 @@ impl App {
         self.st.paused = true;
     }
 
-    pub(crate) fn screenshot(&mut self) {
-        if !self.st.loaded {
-            return;
-        }
-        let dir = pictures_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let stem = self
-            .cur_path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "screenshot".into());
-        let safe: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let name = format!("{}_{}_{}.png", safe, fmt_time(self.st.pos).replace(':', "-"), std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 100000).unwrap_or(0));
-        let path = dir.join(name);
-        match self.mpv.command(&["screenshot-to-file", &path.to_string_lossy(), "video"]) {
-            Ok(()) => self.osd(format!("已儲存截圖: {}", path.display())),
-            Err(e) => self.osd(format!("截圖失敗: {e}")),
-        }
-    }
-
     // -----------------------------------------------------------------------
     // 縮放 / 平移
     // -----------------------------------------------------------------------
@@ -657,6 +635,7 @@ impl eframe::App for App {
         self.history_window(&ctx);
         self.opensubs_window(&ctx);
         self.sub_sync_window(&ctx);
+        self.export_window(&ctx);
         self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
@@ -984,6 +963,31 @@ impl App {
                         }
                         self.open_subs_search();
                         self.os_start_search();
+                    } else if let Some(v) = act.strip_prefix("export:") {
+                        // 片段匯出測試:export:mp4|gif:起點:終點:輸出檔
+                        let p: Vec<&str> = v.splitn(4, ':').collect();
+                        if p.len() == 4 {
+                            self.open_export();
+                            self.export.fmt = if p[0] == "gif" { crate::export::ClipFmt::Gif } else { crate::export::ClipFmt::Mp4 };
+                            self.export.a = p[1].parse().unwrap_or(0.0);
+                            self.export.b = p[2].parse().unwrap_or(0.0);
+                            eprintln!("export encoders={:?}", self.export.encoders);
+                            self.start_export(PathBuf::from(p[3]));
+                            eprintln!("export start: {}", self.export.status);
+                        }
+                    } else if *act == "exportcancel" {
+                        self.export.open = true;
+                        eprintln!("export cancel requested");
+                        self.export_cancel();
+                    } else if let Some(v) = act.strip_prefix("shot:") {
+                        // 截圖測試:shot:格式:品質:字幕(0/1)
+                        let p: Vec<&str> = v.split(':').collect();
+                        if p.len() == 3 {
+                            self.settings.shot_format = p[0].into();
+                            self.settings.shot_quality = p[1].parse().unwrap_or(90);
+                            self.settings.shot_subs = p[2] == "1";
+                        }
+                        self.screenshot();
                     } else if *act == "hist" {
                         self.toggle_history();
                     } else if *act == "bmwin" {

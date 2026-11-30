@@ -143,6 +143,15 @@ pub struct Settings {
     pub mpv_update_weekly: bool,
     #[serde(default)]
     pub mpv_update_last: u64,
+    /// 截圖:格式("png" | "jpg" | "webp")、JPG / WebP 品質、是否包含字幕、存放資料夾(空白 = 圖片\SimplePlayer)
+    #[serde(default = "default_shot_format")]
+    pub shot_format: String,
+    #[serde(default = "default_shot_quality")]
+    pub shot_quality: u8,
+    #[serde(default)]
+    pub shot_subs: bool,
+    #[serde(default)]
+    pub shot_dir: String,
     /// 記錄播放記錄(「最近播放」視窗)
     #[serde(default = "default_true")]
     pub history_enabled: bool,
@@ -247,6 +256,10 @@ impl Default for Settings {
             mpv_update_weekly: false,
             mpv_update_last: 0,
             history_enabled: true,
+            shot_format: default_shot_format(),
+            shot_quality: default_shot_quality(),
+            shot_subs: false,
+            shot_dir: String::new(),
             media_controls: true,
             taskbar_progress: true,
             default_prompt: "ask".into(),
@@ -430,6 +443,15 @@ impl Settings {
         if !pos_ok(s.mini_x) || !pos_ok(s.mini_y) {
             s.mini_x = None;
             s.mini_y = None;
+        }
+        if !crate::export::valid_shot_format(&s.shot_format) {
+            s.shot_format = default_shot_format();
+        }
+        if !(50..=100).contains(&s.shot_quality) {
+            s.shot_quality = default_shot_quality();
+        }
+        if s.shot_dir.len() > 1024 || s.shot_dir.contains(char::is_control) {
+            s.shot_dir.clear();
         }
         s
     }
@@ -646,6 +668,14 @@ fn default_auto() -> String {
 
 fn default_aspect() -> String {
     "-1".into()
+}
+
+fn default_shot_format() -> String {
+    "png".into()
+}
+
+fn default_shot_quality() -> u8 {
+    90
 }
 
 fn default_mini_w() -> f32 {

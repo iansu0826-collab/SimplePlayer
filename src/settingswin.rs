@@ -269,6 +269,7 @@ impl App {
         }
 
         self.video_opts_ui(ui);
+        self.screenshot_settings_ui(ui);
 
         section(ui, "畫面插幀(實驗性)");
         let mut ip = self.settings.interpolation;
