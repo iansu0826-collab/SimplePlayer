@@ -229,6 +229,56 @@ pub struct AudioView {
     pub bg: crate::musicbg::MusicBg,
     /// 這一首已經為了「歌詞來源」視窗搜尋過全部的來源
     picker_searched: bool,
+    /// 歌詞捲動的彈簧動畫
+    scroll: LyrScroll,
+}
+
+/// 歌詞捲動:臨界阻尼彈簧(起步與停下都很柔和,中途換句也不會突然轉向)
+#[derive(Default)]
+pub struct LyrScroll {
+    /// 目前捲到第幾句(有小數)與速度(句 / 秒)
+    pub x: f32,
+    pub v: f32,
+    last: Option<Instant>,
+    /// 歌詞換了(Arc 位址):直接跳到目標
+    lyrics_id: usize,
+}
+
+impl LyrScroll {
+    /// 往 target 前進一格;回傳 true = 還在動
+    pub fn step(&mut self, target: f32, lyrics_id: usize, now: Instant) -> bool {
+        let dt = self.last.map(|l| now.duration_since(l).as_secs_f32()).unwrap_or(0.0).min(0.1);
+        self.last = Some(now);
+        let new = self.lyrics_id != lyrics_id || dt == 0.0;
+        if new || (target - self.x).abs() > 6.0 {
+            // 換了歌詞:直接到位;跳轉很遠:不要一路捲過去,從附近開始
+            self.x = if new { target } else { target - 0.8 * (target - self.x).signum() };
+            self.lyrics_id = lyrics_id;
+            self.v = 0.0;
+        }
+        // 臨界阻尼彈簧,ω = 9(約 0.5 秒到位);細分步長讓低幀率時也穩定
+        const W: f32 = 9.0;
+        let mut t = dt;
+        while t > 0.0 {
+            let h = t.min(1.0 / 240.0);
+            let a = W * W * (target - self.x) - 2.0 * W * self.v;
+            self.v += a * h;
+            self.x += self.v * h;
+            t -= h;
+        }
+        let moving = (target - self.x).abs() > 0.002 || self.v.abs() > 0.01;
+        if !moving {
+            self.x = target;
+            self.v = 0.0;
+        }
+        moving
+    }
+}
+
+/// 0..1 的平滑曲線
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl AudioView {
@@ -924,9 +974,10 @@ impl App {
     }
 
     /// 歌詞:依設定的字級、字型、對齊、動畫畫在 area 裡
-    fn draw_lyrics(&self, ui: &egui::Ui, area: Rect, lyr: &Lyrics, pos: f64) {
+    fn draw_lyrics(&mut self, ui: &egui::Ui, area: Rect, lyr: &Lyrics, pos: f64) {
         let s = &self.settings;
-        let anim = s.lyr_anim.as_str();
+        let anim = s.lyr_anim.clone();
+        let anim = anim.as_str();
         let base = s.lyr_size;
         let big = base * s.lyr_scale;
         let [r, g, b] = s.lyr_color;
@@ -945,15 +996,30 @@ impl App {
             (None, f * n.saturating_sub(1) as f32)
         };
         let ctx = ui.ctx();
-        let shown = if anim == "none" { target } else { ctx.animate_value_with_time(egui::Id::unique("lyrics_scroll"), target, 0.3) };
-        // 每一句的強調程度(0..1):目前這句 1,換句時漸變
-        let emph = |i: usize| -> f32 {
-            let is_cur = Some(i) == cur;
-            match anim {
-                "fade" | "zoom" | "glow" => ctx.animate_bool_with_time(egui::Id::unique(("lyrics_line", i)), is_cur, 0.35),
-                _ => is_cur as u8 as f32,
+        let shown = if anim == "none" {
+            target
+        } else {
+            let id = lyr as *const Lyrics as usize;
+            if self.audio.scroll.step(target, id, Instant::now()) {
+                // 動畫進行中:每一格都重畫,才會順
+                ctx.request_repaint();
             }
+            self.audio.scroll.x
         };
+        // 每一句的強調程度(0..1)直接由捲動位置決定:前一句淡出、下一句淡入和捲動完全同步
+        let emph = |i: usize| -> f32 {
+            if anim == "none" || !lyr.synced {
+                return (Some(i) == cur) as u8 as f32;
+            }
+            if cur.is_none() {
+                return 0.0;
+            }
+            smooth01(1.0 - (i as f32 - shown).abs())
+        };
+        if anim == "glow" && lyr.synced && !self.st.paused {
+            // 卡拉 OK 填色跟著播放進度
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         let layout = |text: &str, size: f32, col: Color32| {
             let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::new(size, family.clone()), col, wrap_w);
             if center {
@@ -975,7 +1041,9 @@ impl App {
         for i in lo..hi_i {
             let (_, text) = &lyr.lines[i];
             let e = emph(i);
-            let size = if anim == "zoom" { base + (big - base) * e } else if e > 0.5 { big } else { base };
+            // 字級也連續變化(版面不會在換句時突然跳動);「放大」動畫放得更大一些
+            let top_size = if anim == "zoom" { big * 1.15 } else { big };
+            let size = base + (top_size - base) * e;
             let txt = if text.is_empty() { "…" } else { text.as_str() };
             // PLACEHOLDER:畫的時候才決定顏色(painter.galley 的顏色只套用在 PLACEHOLDER 的文字上)
             let main = layout(txt, size, Color32::PLACEHOLDER);
@@ -992,7 +1060,10 @@ impl App {
         let frac = (shown - fi as f32).clamp(0.0, 1.0);
         let mut tops = vec![0f32; rows.len()];
         let k = fi - lo;
-        tops[k] = anchor - frac * rows[k].h - rows[k].main.size().y / 2.0;
+        // 目前位置那一句的「中線」對齊錨點;兩句之間依小數部分內插,行高不同也不會跳
+        let half_k = rows[k].main.size().y / 2.0;
+        let half_next = rows.get(k + 1).map(|r| r.main.size().y / 2.0).unwrap_or(half_k);
+        tops[k] = anchor - ((1.0 - frac) * half_k + frac * (rows[k].h + half_next));
         for j in k + 1..rows.len() {
             tops[j] = tops[j - 1] + rows[j - 1].h;
         }
@@ -1007,9 +1078,10 @@ impl App {
                 continue;
             }
             let i = lo + j;
-            let dist = ((i as f32 - shown).abs() / 4.0).min(1.0);
+            let d = (i as f32 - shown).abs();
+            let dist = smooth01(d / 4.0);
             let rest = Color32::from_gray((215.0 - dist * 110.0) as u8);
-            let fade_rest = if anim == "fade" { (1.0 - dist * 0.75).max(0.15) } else { 1.0 };
+            let fade_rest = if anim == "fade" { 1.0 - 0.82 * smooth01(d / 3.0) } else { 1.0 };
             let col = lerp_color(with_a(rest, fade_rest), hi, row.e);
             let pos2 = Pos2::new(x, top);
             if anim == "glow" && row.e > 0.01 && lyr.synced {
@@ -1094,6 +1166,30 @@ fn draw_note(p: &egui::Painter, r: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_spring_is_smooth() {
+        let mut sc = LyrScroll::default();
+        let t0 = Instant::now();
+        sc.step(0.0, 1, t0);
+        // 換到下一句:一開始慢、中間快、最後慢慢停下,不會衝過頭
+        let mut xs = Vec::new();
+        for f in 1..=60 {
+            sc.step(1.0, 1, t0 + Duration::from_millis(f * 16));
+            xs.push(sc.x);
+        }
+        assert!(xs[0] < 0.05, "gentle start: {}", xs[0]);
+        assert!(xs.windows(2).all(|w| w[1] >= w[0] - 1e-6), "monotonic");
+        assert!(xs.iter().all(|x| *x <= 1.0 + 1e-4), "no overshoot");
+        assert!((xs[59] - 1.0).abs() < 0.01, "settled after ~1 s: {}", xs[59]);
+        // 跳轉很遠:從目標附近開始
+        sc.step(30.0, 1, t0 + Duration::from_millis(2000));
+        assert!(sc.x > 28.0);
+        // 換了歌詞:直接到位
+        sc.step(3.0, 2, t0 + Duration::from_millis(2016));
+        assert_eq!(sc.x, 3.0);
+        assert_eq!(smooth01(0.5), 0.5);
+    }
 
     #[test]
     fn lrc_basic() {
