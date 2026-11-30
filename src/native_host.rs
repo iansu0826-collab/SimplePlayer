@@ -102,10 +102,8 @@ fn open_in_player(url: &str, new_window: bool) -> Result<&'static str, String> {
     }
 
     let settings = crate::store::Settings::load();
-    if !new_window && settings.open_mode != "new_window" {
-        if crate::ipc::try_forward(crate::ipc::Channel::Main, &[PathBuf::from(url)]) {
-            return Ok("forwarded");
-        }
+    if !new_window && settings.open_mode != "new_window" && crate::ipc::try_forward(crate::ipc::Channel::Main, &[PathBuf::from(url)]) {
+        return Ok("forwarded");
     }
 
     let exe = std::env::current_exe().map_err(|e| format!("無法取得執行檔路徑: {e}"))?;
@@ -301,7 +299,7 @@ mod imp {
                 && size > 0
                 && size <= 65536
             {
-                let mut buf = vec![0u16; (size as usize + 1) / 2];
+                let mut buf = vec![0u16; (size as usize).div_ceil(2)];
                 if RegQueryValueExW(h, std::ptr::null(), std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut size) == 0 {
                     while buf.last() == Some(&0) {
                         buf.pop();

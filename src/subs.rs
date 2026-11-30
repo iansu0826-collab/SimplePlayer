@@ -913,7 +913,7 @@ impl App {
         let simp = subs.iter().find(|t| t.yt == YtSub::Human && zh_rank(&t.lang, &t.title).is_some()).map(|t| (*t).clone());
         let source = self.yt_source_track().cloned();
         let lang = source.as_ref().map(|t| t.lang.trim_end_matches("-orig").split('-').next().unwrap_or("").to_string()).unwrap_or_default();
-        let engine = engine.filter(|_| self.settings.translate_langs.iter().any(|l| *l == lang));
+        let engine = engine.filter(|_| self.settings.translate_langs.contains(&lang));
         let mt = subs.iter().find(|t| t.yt == YtSub::Mt && zh_rank(&t.lang, &t.title) == Some(0)).map(|t| (*t).clone());
         let s2twp_on = self.settings.sub_s2twp;
         dbg_t(&format!(
@@ -1039,7 +1039,7 @@ impl App {
             // YouTube 機器翻譯確認拿得到:改選它(使用者已手動關閉字幕時不重開)
             if d.select_src {
                 if !self.sub_user_off {
-                    if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == d.src) {
+                    if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && std::path::Path::new(&t.external_filename) == d.src) {
                         self.mpv.set_str("sid", &t.id.to_string());
                     }
                 }
@@ -1073,7 +1073,7 @@ impl App {
             // 這部影片已經加入過(sub_seen 換片時清空;同一部重開要再加入一次)
             let added = PathBuf::from(format!("added:{}", out.display()));
             if self.sub_seen.contains(&added) {
-                if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == out) {
+                if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && std::path::Path::new(&t.external_filename) == out) {
                     let is_primary = !self.sub_user_off && t.selected && self.sid == t.id.to_string();
                     if is_primary {
                         self.mpv.command_async(&["sub-reload", &t.id.to_string()]);

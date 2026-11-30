@@ -21,6 +21,7 @@ mod imp {
     }
 
     /// 整個螢幕的截圖(實體像素;rgba 由上而下)
+    #[allow(dead_code)] // x / y:螢幕座標,目前只用到大小
     pub struct Snapshot {
         pub x: i32,
         pub y: i32,
@@ -68,7 +69,7 @@ mod imp {
                 return None;
             }
             // BGRA → RGBA,不透明
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }
@@ -133,7 +134,7 @@ mod imp {
             PatBlt(mem, 0, 0, mw, mh, BLACKNESS);
             if let Some(b) = bg.filter(|b| b.w == mw && b.h == mh && b.rgba.len() == (mw * mh * 4) as usize) {
                 let mut bgra = b.rgba.clone();
-                for px in bgra.chunks_exact_mut(4) {
+                for px in bgra.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                 }
                 let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -197,6 +198,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub struct Overlay;
+    #[allow(dead_code)] // x / y:螢幕座標,目前只用到大小
     pub struct Snapshot {
         pub x: i32,
         pub y: i32,

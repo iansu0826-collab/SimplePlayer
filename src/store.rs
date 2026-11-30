@@ -626,9 +626,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings::default();
-        s.volume = 42.0;
-        s.hwdec = "nvdec".into();
+        let s = Settings { volume: 42.0, hwdec: "nvdec".into(), ..Default::default() };
         let t = serde_json::to_string(&s).unwrap();
         let r = Settings::from_text(Some(&t));
         assert_eq!(r.volume, 42.0);

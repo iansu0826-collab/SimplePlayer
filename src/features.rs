@@ -48,6 +48,7 @@ pub const SUB_LANG_PREF: &str = "zh-Hant,zh-TW,zh-HK,zht,cht,zh,chi,zho,zh-Hans,
 /// - zh-Hant:人工繁中,或 YouTube 從原文自動翻譯成的繁中(英、日、韓、簡中等任何原文都有)
 /// - zh-Hans 等:其他中文
 /// - en / ja / ko 與 *-orig:原文(雙語字幕的上排用)
+///
 /// 不用 all:YouTube 的自動翻譯有一百多種語言,全部載入會多出上百條字幕軌
 /// 後面的 ai-zh、ai-en、en-US 是 Bilibili 的 CC / AI 字幕代號(登入後才拿得到)
 pub const YT_SUB_LANGS: &str = "zh-Hant,zh-TW,zh-HK,zh-Hans,zh-CN,zh,en,en-orig,ja,ja-orig,ko,ko-orig,ai-zh,ai-en,en-US";
@@ -1189,7 +1190,7 @@ impl App {
             let msg = match cmd.output() {
                 Ok(o) => {
                     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
-                    let last = text.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
+                    let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").to_string();
                     if o.status.success() {
                         format!("yt-dlp: {last}")
                     } else {

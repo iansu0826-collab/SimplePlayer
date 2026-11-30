@@ -244,7 +244,7 @@ mod tests {
         let two = t.touch("2.mp4");
         t.touch("3.mp4");
         let mut subs = HashMap::new();
-        let (list, focus) = build(&[two.clone()], &mut subs);
+        let (list, focus) = build(std::slice::from_ref(&two), &mut subs);
         assert_eq!(names(&list), ["1.mp4", "2.mp4", "3.mp4"]);
         assert_eq!(focus, Some(two));
     }
@@ -267,9 +267,9 @@ mod tests {
         let t = TempDir::new("folder");
         t.touch("x.webm");
         let mut subs = HashMap::new();
-        assert_eq!(names(&build(&[t.0.clone()], &mut subs).0), ["x.webm"]);
+        assert_eq!(names(&build(std::slice::from_ref(&t.0), &mut subs).0), ["x.webm"]);
         let url = PathBuf::from("https://www.youtube.com/watch?v=abc");
-        assert_eq!(build(&[url.clone()], &mut subs), (vec![url.clone()], Some(url)));
+        assert_eq!(build(std::slice::from_ref(&url), &mut subs), (vec![url.clone()], Some(url)));
         assert!(build(&[t.0.join("missing")], &mut subs).0.is_empty());
     }
 }

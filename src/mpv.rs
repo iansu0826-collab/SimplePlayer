@@ -42,6 +42,7 @@ const RP_SKIP_RENDERING: c_int = 13;
 
 pub const RENDER_UPDATE_FRAME: u64 = 1;
 
+#[allow(dead_code)]
 pub const END_REASON_EOF: c_int = 0;
 pub const END_REASON_ERROR: c_int = 4;
 
@@ -86,7 +87,7 @@ union NodeU {
 }
 
 #[repr(C)]
-struct Node {
+pub(crate) struct Node {
     u: NodeU,
     format: c_int,
 }
@@ -217,7 +218,7 @@ pub unsafe fn node_from_ptr(data: *const c_void) -> Value {
 }
 
 #[repr(C)]
-struct RenderParam {
+pub(crate) struct RenderParam {
     kind: c_int,
     data: *mut c_void,
 }
@@ -238,6 +239,7 @@ struct OpenGlFbo {
 
 macro_rules! api {
     ($($name:ident : $ty:ty),* $(,)?) => {
+        #[allow(dead_code)]
         pub struct Api {
             _lib: Library,
             $(pub $name: $ty,)*

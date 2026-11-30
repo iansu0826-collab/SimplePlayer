@@ -69,7 +69,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || s.len() > 16_384 {
+    if !s.len().is_multiple_of(2) || s.len() > 16_384 {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -236,8 +236,8 @@ impl Parsed {
                 let body: Vec<String> = tr.split('\n').filter(|x| !x.trim().is_empty()).map(|x| x.replace("-->", "→")).collect();
                 let body = if body.is_empty() { vec![" ".to_string()] } else { body };
                 lines[seg.start] = Some(body.join("\r\n"));
-                for k in seg.start + 1..=seg.end {
-                    lines[k] = None;
+                for l in &mut lines[seg.start + 1..=seg.end] {
+                    *l = None;
                 }
             }
         }

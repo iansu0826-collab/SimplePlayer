@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![allow(clippy::too_many_arguments)]
 
 mod assoc;
 mod display;
@@ -743,8 +744,8 @@ impl App {
         mpv.initialize()?;
         dbg_t("mpv_initialize done");
 
-        let mut tex_raw = None;
-        let mut fbo_raw = None;
+        let tex_raw;
+        let fbo_raw;
         unsafe {
             let tex = gl.create_texture().map_err(|e| format!("建立紋理失敗: {e}"))?;
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));

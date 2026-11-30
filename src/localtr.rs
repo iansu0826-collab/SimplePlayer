@@ -387,11 +387,9 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
         let _ = std::thread::Builder::new().name("local-tr-idle".into()).spawn(|| loop {
             std::thread::sleep(Duration::from_secs(20));
             let idle = now_ms().saturating_sub(LAST_USED.load(Ordering::Relaxed));
-            if ACTIVE.load(Ordering::Relaxed) == 0 && idle > IDLE_STOP.as_millis() as u64 {
-                if SERVER.lock().map(|g| g.is_some()).unwrap_or(false) {
-                    dbg_t("local translator idle, stopping");
-                    stop_server();
-                }
+            if ACTIVE.load(Ordering::Relaxed) == 0 && idle > IDLE_STOP.as_millis() as u64 && SERVER.lock().map(|g| g.is_some()).unwrap_or(false) {
+                dbg_t("local translator idle, stopping");
+                stop_server();
             }
         });
     });

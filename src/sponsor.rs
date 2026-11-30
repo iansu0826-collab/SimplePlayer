@@ -616,7 +616,7 @@ impl crate::App {
         let vr = self.vrect;
         let bottom = if self.ctrl_rect.is_positive() { self.ctrl_rect.top().min(vr.bottom()) } else { vr.bottom() };
         let mut clicked = false;
-        Area::new(Id::new("sponsor_skip"))
+        Area::new(Id::unique("sponsor_skip"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_BOTTOM)
             .fixed_pos(Pos2::new(vr.right() - 16.0, bottom - 16.0))

@@ -901,11 +901,7 @@ impl App {
                             }
                             ("sub-delay", mpv::FMT_DOUBLE) => self.sub_delay = *(ev.data as *const f64),
                             ("audio-delay", mpv::FMT_DOUBLE) => self.audio_delay = *(ev.data as *const f64),
-                            ("eof-reached", mpv::FMT_FLAG) => {
-                                if *(ev.data as *const i32) != 0 {
-                                    self.on_eof();
-                                }
-                            }
+                            ("eof-reached", mpv::FMT_FLAG) if *(ev.data as *const i32) != 0 => self.on_eof(),
                             _ => {}
                         }
                     }
@@ -1105,7 +1101,7 @@ impl App {
 {} {}
 255
 ", t.w, t.h).into_bytes();
-                data.extend(t.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                data.extend(t.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
                 let _ = std::fs::write(PathBuf::from(dir).join(format!("thumb-{:.0}.ppm", t.secs)), data);
             }
             let img = egui::ColorImage::from_rgba_unmultiplied([t.w, t.h], &t.rgba);
@@ -1739,7 +1735,7 @@ impl App {
 
         // 預覽(出現 / 消失有淡入淡出;滑鼠離開後用最後一次的內容畫完淡出)
         let showing = ptr.is_some() && hovered;
-        let alpha = ui.ctx().animate_bool_with_time(Id::new("seek_preview_vis"), showing, 0.14);
+        let alpha = ui.ctx().animate_bool_with_time(Id::unique("seek_preview_vis"), showing, 0.14);
         if let Some(pp) = ptr {
             if hovered {
                 let snapped = if self.drag_t.is_some() { None } else { snap(pp.x, &self.chapters) };
@@ -1782,7 +1778,7 @@ impl App {
         let screen = ctx.content_rect();
         let half = 108.0;
         let cx = x.clamp(screen.left() + half, screen.right() - half);
-        egui::Area::new(Id::new("seek_preview"))
+        egui::Area::new(Id::unique("seek_preview"))
             .order(Order::Tooltip)
             .interactable(false)
             .pivot(Align2::CENTER_BOTTOM)
@@ -1812,8 +1808,8 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn paint_osd(&mut self, ctx: &egui::Context, area: Rect) {
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("osd")));
-        let mut draw = |text: &str, pos: Pos2, align_right: bool, size: f32| {
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("osd")));
+        let draw = |text: &str, pos: Pos2, align_right: bool, size: f32| {
             let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE);
             let sz = galley.size() + Vec2::new(24.0, 12.0);
             let min = if align_right { Pos2::new(pos.x - sz.x, pos.y) } else { pos };
@@ -1984,20 +1980,20 @@ impl eframe::App for App {
         if !fs {
             let r = egui::Panel::bottom("controls")
                 .frame(Frame::new().fill(Color32::from_rgb(28, 30, 36)).inner_margin(Margin::symmetric(10, 4)))
-                .show_inside(ui, |ui| self.controls_ui(ui));
+                .show(ui, |ui| self.controls_ui(ui));
             self.ctrl_rect = r.response.rect;
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
-            .show_inside(ui, |ui| self.video_ui(ui));
+            .show(ui, |ui| self.video_ui(ui));
         self.paint_danmaku(&ctx);
         self.info_ui(&ctx);
 
         if fs {
-            let a = ctx.animate_bool_with_time(Id::new("fs_ctrl_vis"), ctrl_visible, 0.25);
+            let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, 0.25);
             if a > 0.01 {
                 let screen = ctx.content_rect();
-                let r = egui::Area::new(Id::new("fs_controls"))
+                let r = egui::Area::new(Id::unique("fs_controls"))
                     .order(Order::Foreground)
                     .anchor(Align2::LEFT_BOTTOM, Vec2::ZERO)
                     .show(&ctx, |ui| {
@@ -2218,7 +2214,7 @@ impl App {
         }
         let all_subs = !paths.is_empty() && paths.iter().all(|p| features::is_sub(p));
         let text = if all_subs { "放開以載入字幕" } else { "放開以開啟  (按住 Shift 為加入清單)" };
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drop_overlay")));
+        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("drop_overlay")));
         let r = ctx.content_rect();
         painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));
         painter.rect_stroke(r.shrink(12.0), 12.0, Stroke::new(3.0, ACCENT), egui::StrokeKind::Inside);

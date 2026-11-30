@@ -454,7 +454,7 @@ impl App {
         // 我們翻譯的字幕:原文就是它的來源檔(YouTube 是整理過的版本,和譯文同時更新)
         let main_file = PathBuf::from(&main.external_filename);
         if let Some(src) = self.sub_sources.get(&main_file).filter(|_| !converted(&main_file)) {
-            if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && PathBuf::from(&t.external_filename) == *src) {
+            if let Some(t) = self.tracks.iter().find(|t| t.kind == "sub" && std::path::Path::new(&t.external_filename) == src) {
                 return Some(t.id);
             }
         }

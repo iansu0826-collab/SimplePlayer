@@ -159,7 +159,7 @@ impl App {
                 ui.separator();
                 egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                     ui.set_min_width(260.0);
-                    page_transition(ui, egui::Id::new("settings_page"), self.settings_tab as u64);
+                    page_transition(ui, egui::Id::unique("settings_page"), self.settings_tab as u64);
                     match self.settings_tab {
                         SettingsTab::Play => self.settings_play(ui),
                         SettingsTab::Video => self.settings_video(ui),

@@ -247,7 +247,7 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(500));
         let at = self.vrect.min + Vec2::new(10.0, 10.0);
-        egui::Area::new(Id::new("info_overlay"))
+        egui::Area::new(Id::unique("info_overlay"))
             .order(Order::Foreground)
             .fixed_pos(at)
             .interactable(false)

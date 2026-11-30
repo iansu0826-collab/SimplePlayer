@@ -422,7 +422,7 @@ pub(crate) fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url
             let mut buf = Vec::new();
             let _ = (&mut e).take(256 * 1024).read_to_end(&mut buf);
             let text = String::from_utf8_lossy(&buf).to_string();
-            text.lines().filter(|l| !l.trim().is_empty()).last().map(|l| clip(l, 300)).unwrap_or_default()
+            text.lines().rfind(|l| !l.trim().is_empty()).map(|l| clip(l, 300)).unwrap_or_default()
         })
     });
     let mut out = Vec::new();

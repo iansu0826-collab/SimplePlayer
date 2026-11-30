@@ -69,6 +69,7 @@ impl App {
     /// 外部輸入(命令列、單一視窗轉交、拖放、貼上、對話框)只接受:
     /// - 白名單協定的網址(http / https / rtsp / rtmp / mms)
     /// - 一般檔案路徑(相對路徑轉成絕對路徑)
+    ///
     /// 其他像 `av://`、`lavfi://`、`edl://`、`file://` 這類 mpv 特殊協定一律拒絕,
     /// 避免外部字串讓 mpv 產生內容、讀取其他來源或連線到任意位址。
     pub(crate) fn sanitize_inputs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -458,7 +459,7 @@ impl App {
             .show(ctx, |ui| {
                 tab_act = self.tab_bar(ui);
                 ui.separator();
-                crate::settingswin::page_transition(ui, egui::Id::new("playlist_page"), self.view_tab as u64);
+                crate::settingswin::page_transition(ui, egui::Id::unique("playlist_page"), self.view_tab as u64);
                 ui.horizontal(|ui| {
                     let (items, _, cur) = self.view_list();
                     let n = items.len();

@@ -98,6 +98,7 @@ const AREA: f32 = 0.75;
 /// 最多幾則(太多會很亂也很吃效能)
 const MAX: usize = 6000;
 
+#[cfg(test)]
 fn ass_time(t: f64) -> String {
     let cs = (t.max(0.0) * 100.0).round() as u64;
     format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
@@ -107,6 +108,7 @@ fn text_width(text: &str, fs: f32) -> f32 {
     text.chars().map(|c| if (c as u32) < 0x2E80 { fs * 0.55 } else { fs }).sum()
 }
 
+#[cfg(test)]
 fn ass_escape(t: &str) -> String {
     t.replace('\\', "＼").replace('{', "｛").replace('}', "｝").replace('\n', " ")
 }
@@ -202,6 +204,7 @@ pub fn layout(comments: &[Comment], p: Params) -> Vec<Placed> {
 }
 
 /// 彈幕 → ASS(測試與匯出用;播放時改由播放器直接畫在影片上,才能和字幕同時顯示)
+#[cfg(test)]
 pub fn to_ass(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> String {
     let mut s = String::new();
     s.push_str("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n");

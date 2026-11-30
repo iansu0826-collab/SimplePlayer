@@ -19,7 +19,7 @@ pub fn exe_from_command(cmd: &str) -> Option<&str> {
 /// 已登錄的執行檔是否已經不在了(被搬走或刪除),這時才由目前這份程式接手登錄。
 /// 只要原本登錄的那份還在,就不要因為另一份(例如開發版、可攜版)啟動而把登錄搶走。
 pub fn registered_exe_gone(registered: Option<&str>) -> bool {
-    registered.map_or(true, |p| !std::path::Path::new(p).is_file())
+    registered.is_none_or(|p| !std::path::Path::new(p).is_file())
 }
 
 #[cfg(windows)]
@@ -106,7 +106,7 @@ mod imp {
             {
                 return None;
             }
-            let mut buf = vec![0u16; (size as usize + 1) / 2];
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
             if RegQueryValueExW(k.0, np, std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut size) != 0 {
                 return None;
             }
