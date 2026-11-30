@@ -1,6 +1,17 @@
 # SimplePlayer(Rust + libmpv)
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 用 Rust 寫外殼、libmpv 當播放核心的 Windows 影片播放器。解碼、硬體加速、章節讀取、縮放與平移的繪圖都交給 libmpv,介面用 egui(OpenGL)。
+
+> A lightweight Windows video/music player written in Rust on top of libmpv: hardware decoding, zoom & pan, YouTube / Bilibili streaming via yt-dlp, danmaku, subtitle translation, synced lyrics and more. The UI supports Traditional Chinese and English.
+
+## 下載 / Download
+
+- 到 [Releases](https://github.com/iansu0826-collab/SimplePlayer/releases) 下載最新的 `SimplePlayer-v*-win64.zip`,解壓縮後執行 `SimplePlayer.exe`。
+- 系統需求:Windows 10 / 11(64 位元)。
+- 設定與記錄存在 `%APPDATA%\SimplePlayer`,更新時直接覆蓋程式資料夾即可。
+- 想自己編譯請看下一節。
 
 ## 編譯(Windows)
 
@@ -272,5 +283,21 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - 其他測試用開關(只在設定環境變數時作用):`SP_DEBUG_AF`(音訊輸出響度)、`SP_DEBUG_IP`(插幀狀態)、`SP_DEBUG_NAV`(自動上一部 / 下一部)、`SP_DEBUG_SETTINGS`(啟動時開設定視窗)、`SP_DEBUG_PREVIEW` / `SP_DEBUG_THUMB_DIR` / `SP_DEBUG_THUMB_LOG`(進度條縮圖)、`SP_DEBUG_SUBADD` / `SP_DEBUG_SUBADD_LANG`(以 edl:// + data:// 加入字幕,模擬 Bilibili 字幕)、`SP_DEBUG_SUBTEXT`(每秒記錄畫面上的字幕)、`SP_DEBUG_NAV` 的 `seek:N`(跳到第 N 秒)/ `suboff`(關閉字幕)/ `subvis`(切換字幕顯示)/ `mini`(迷你模式)/ `rot`(旋轉)/ `crop`(裁黑邊)/ `aspect:16:9`(比例)/ `dims`(印出畫面尺寸與旋轉)/ `export:mp4:起點:終點:輸出檔`(匯出片段)/ `shot:jpg:90:1`(以指定格式、品質、含字幕截圖)、`--native-host`(從 stdin 讀 Native Messaging 訊息,測試瀏覽器橋接)、`SP_DEBUG_YT_ARGS` / `SP_DEBUG_BREAK_AUDIO`(YouTube 用戶端與聲音失敗的偵測)。
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
-- `vendor/eframe`:eframe 0.37 原始碼,只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改。
+- `vendor/eframe`:eframe 0.37 原始碼(MIT OR Apache-2.0),只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改;修改內容見 `docs/eframe-egl-first.md`。
 - 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(基本播放操作、影片區域、主迴圈)、`src/playback.rs`(載入、上一個 / 下一個、播完與重試)、`src/events.rs`(mpv 事件)、`src/input.rs`(快捷鍵、拖放)、`src/controls.rs`(控制列與選單)、`src/seekbar.rs`(進度條、預覽、OSD)、`src/tracks.rs`(音軌 / 字幕)、`src/yt.rs`(網址串流、YouTube 清單與預先解析)、`src/quality.rs`(畫質、音訊濾鏡、音量平衡)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock / BilibiliSponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)、`src/native_host.rs`(Chromium Native Messaging 橋接與登錄)、`src/sites.rs`(支援的網站)、`src/i18n.rs`(介面語言:`t!("中文", "English")` / `tf!(…)` 中英並列,常數表格用 `i18n::tr()`)、`src/export.rs`(截圖選項與片段匯出)、`browser-extension\`(Chromium Manifest V3 瀏覽器擴充功能)。
+
+## 回報問題 / 貢獻
+
+歡迎在 [Issues](https://github.com/iansu0826-collab/SimplePlayer/issues) 回報問題或提出建議;回報時請附上版本號(`SimplePlayer.exe` 按右鍵 → 內容 → 詳細資料)、Windows 版本、顯示卡,以及重現步驟。Pull request 請先確認 `cargo test --release` 與 `cargo clippy --release --all-targets -- -D warnings` 通過。
+
+## 授權 / License
+
+SimplePlayer 以 [GNU General Public License v3.0 或更新版本](LICENSE)(GPL-3.0-or-later)授權。
+
+發行版附帶的 libmpv、ANGLE、yt-dlp、Deno 以及 `vendor/eframe` 各自適用原本的授權,詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 免責聲明 / Disclaimer
+
+本專案與 YouTube、Bilibili、Twitch、Niconico、網易雲音樂、QQ 音樂、酷狗、LRCLIB、OpenSubtitles 等服務**沒有任何關係**。網易雲音樂、QQ 音樂與酷狗的歌詞查詢使用非官方介面,可能隨時失效;查到的歌詞、字幕、彈幕的著作權屬原權利人,播放器只在本機顯示、不另外散布。使用網路串流與下載功能時,請遵守各網站的使用條款與所在地法律。
+
+This project is not affiliated with any of the services above. Use the streaming and lookup features in accordance with each service's terms and your local laws.

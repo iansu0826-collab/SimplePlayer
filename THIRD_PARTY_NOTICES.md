@@ -1,0 +1,45 @@
+# 第三方元件聲明 / Third-party notices
+
+SimplePlayer 本身以 [GPL-3.0-or-later](LICENSE) 授權。以下元件**不包含在原始碼倉庫中**(`vendor/eframe` 除外),而是由 `build.bat` 或程式執行時從官方來源下載,並各自適用其原本的授權條款。
+
+SimplePlayer itself is licensed under [GPL-3.0-or-later](LICENSE). The components below are **not stored in this repository** (except `vendor/eframe`); they are downloaded from their official sources by `build.bat` or at run time, and each remains under its own license.
+
+## 隨發行版一起提供 / Bundled with release builds
+
+| 元件 Component | 用途 Purpose | 來源 Source | 授權 License |
+|---|---|---|---|
+| libmpv (`libmpv-2.dll`,內含 FFmpeg 等) | 播放核心 / playback engine | [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)(備援 [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild)) | GPL-3.0(該組建啟用了 GPL 元件 / built with GPL components);[mpv](https://github.com/mpv-player/mpv)、[FFmpeg](https://ffmpeg.org/legal.html) |
+| ANGLE (`libEGL.dll`, `libGLESv2.dll`) | OpenGL ES → Direct3D 11 | 取自 [Electron](https://github.com/electron/electron/releases) 發行檔 | [BSD-3-Clause](https://chromium.googlesource.com/angle/angle/+/main/LICENSE) |
+| yt-dlp | 網站影片解析 / site extraction | [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) | [Unlicense](https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE) |
+| Deno (`deno.exe`) | yt-dlp 需要的 JavaScript 執行環境 | [denoland/deno](https://github.com/denoland/deno) | [MIT](https://github.com/denoland/deno/blob/main/LICENSE.md) |
+
+GPL 元件的對應原始碼可在上述各專案的發行頁取得。
+Corresponding source for the GPL components is available from each project's release page listed above.
+
+## 原始碼中包含 / Included in this repository
+
+| 元件 Component | 說明 Notes | 授權 License |
+|---|---|---|
+| [eframe](https://github.com/emilk/egui/tree/main/crates/eframe) 0.37.0(`vendor/eframe`) | **修改版**:加入「EGL 優先」與測試用開關,見 [docs/eframe-egl-first.md](docs/eframe-egl-first.md)。Modified: adds a "prefer EGL" switch and a test-only GLES switch. | MIT OR Apache-2.0([LICENSE-MIT](vendor/eframe/LICENSE-MIT)、[LICENSE-APACHE](vendor/eframe/LICENSE-APACHE)) |
+
+其他 Rust 相依套件列在 `Cargo.toml` / `Cargo.lock`,各自的授權可用 `cargo tree` 或 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 等工具列出。
+Other Rust dependencies are listed in `Cargo.toml` / `Cargo.lock` under their own licenses.
+
+## 使用者選用時才下載 / Downloaded only when the user opts in
+
+| 元件 Component | 用途 Purpose | 來源 Source | 授權 License |
+|---|---|---|---|
+| llama.cpp b12503(Vulkan 版) | 本機字幕翻譯 / local subtitle translation | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT |
+| Gemma 4 E4B(GGUF) | 本機翻譯模型 / local translation model | [Hugging Face: google](https://huggingface.co/google) | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
+
+## 線上服務 / Online services
+
+SimplePlayer 可連線到下列第三方服務(多數預設關閉或只在使用者操作時連線)。本專案與這些服務**沒有任何關係**,也不代表其認可;取得的歌詞、字幕、彈幕等內容的著作權屬原權利人。部分介面為非官方介面,可能隨時失效。使用時請遵守各服務的使用條款與所在地法律。
+
+SimplePlayer can contact the third-party services below (most are off by default or only used on demand). This project is **not affiliated with or endorsed by** any of them; lyrics, subtitles and comments retrieved remain the property of their rights holders. Some endpoints are unofficial and may stop working at any time. Please follow each service's terms and your local laws.
+
+- 歌詞 / Lyrics:LRCLIB、網易雲音樂 NetEase Cloud Music、QQ 音樂 QQ Music、酷狗 Kugou(後三者為非官方介面 / unofficial)
+- 字幕 / Subtitles:OpenSubtitles.com(需使用者自己的 API 金鑰 / user-supplied API key)
+- 略過片段 / Segment skipping:SponsorBlock、BilibiliSponsorBlock
+- 字幕翻譯 / Subtitle translation:Google Cloud Translation 等(需使用者自己的 API 金鑰 / user-supplied API key)
+- 影片網站 / Video sites(透過 yt-dlp):YouTube、Bilibili、Twitch、Niconico 等

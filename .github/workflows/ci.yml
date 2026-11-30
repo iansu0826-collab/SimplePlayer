@@ -1,9 +1,11 @@
 # 編譯、單元測試、clippy(警告視為錯誤)。
 # libmpv 是執行期才載入,CI 不需要下載 libmpv / ANGLE / yt-dlp。
-# 目前只能手動執行(Actions 的免費分鐘數用完);恢復後把 push / pull_request 加回 on:。
 name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:

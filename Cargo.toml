@@ -3,6 +3,8 @@ name = "simpleplayer"
 version = "1.3.1"
 edition = "2021"
 description = "libmpv based video player"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/iansu0826-collab/SimplePlayer"
 
 [features]
 # 測試用:統計 Rust 端的記憶體配置量(設定 SP_DEBUG_LOG 時每 10 秒輸出一次)
