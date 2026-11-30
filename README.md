@@ -45,6 +45,7 @@ SimplePlayer.exe [影片或資料夾...]
   - 預設的「Direct3D 11(ANGLE)」繪圖後端下,AMD / Intel / NVIDIA 都能以 D3D11VA **直通**(零複製)解碼;切到「OpenGL」後端時只有 NVIDIA NVDEC 能直通,其他會自動改用「複製模式」(顯示卡解碼後複製回記憶體),選單會顯示「(複製模式)」。
   - Intel 選項一定使用 Intel 內顯的解碼單元;雙顯示卡筆電(例如 Intel 內顯加上沒有解碼單元的入門獨顯)建議選它。
   - 驗證是否生效:工作管理員 → 效能 → GPU,看「Video Decode」是否有使用率。
+- **最近播放**(Ctrl+H 或「設定 → 最近播放…」):列出最近播放過的 300 部影片(標題、資料夾或網站、多久以前、看到哪裡與進度條),可以搜尋、刪除單筆或全部;點兩下開啟並從上次的位置繼續。本機檔案已經不在的會加上刪除線(網路磁碟不檢查,避免卡住)。視窗裡可以關閉「記錄」。存在 `%APPDATA%\SimplePlayer\history.json`。
 - **續播**(最近 100 個)、播放清單、播放速度 0.25x~4x、逐格、截圖(存到「圖片\SimplePlayer」)。
 - **播完後**:停止 / 播放下一個 / 單檔循環。
 - **介面大小**(設定視窗的「視窗」分頁):90%~200%,放大控制列、選單、設定視窗的文字與按鈕(字幕大小另外在「字幕樣式」調整)。
@@ -169,6 +170,7 @@ SimplePlayer.exe [影片或資料夾...]
 | 貼上網址或路徑直接開啟 | Ctrl+V |
 | 複製畫面到剪貼簿 | Ctrl+C |
 | A-B 循環 | A |
+| 最近播放 | Ctrl+H |
 | 加書籤 / 書籤清單 | B / Shift+B |
 | 下一個 / 上一個書籤 | Ctrl+B / Ctrl+Shift+B |
 | 旋轉 90° / 逆時針 | R / Shift+R |
@@ -194,7 +196,7 @@ SimplePlayer.exe [影片或資料夾...]
 
 ## 設定與資料
 
-設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`、`bookmarks.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
+設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`、`bookmarks.json`、`history.json`)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
 
 mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(省下每次開檔約 140 ms 的 shader 編譯),可以隨時刪除,下次播放會重新建立。
 

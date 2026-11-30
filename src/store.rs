@@ -133,6 +133,9 @@ pub struct Settings {
     pub sponsor_enabled: bool,
     #[serde(default)]
     pub sponsor_modes: std::collections::BTreeMap<String, String>,
+    /// 記錄播放記錄(「最近播放」視窗)
+    #[serde(default = "default_true")]
+    pub history_enabled: bool,
     /// 系統媒體控制(SMTC):媒體鍵、Win11 媒體面板、鎖定畫面
     #[serde(default = "default_true")]
     pub media_controls: bool,
@@ -229,6 +232,7 @@ impl Default for Settings {
             danmaku_area: 0.75,
             sponsor_enabled: true,
             sponsor_modes: Default::default(),
+            history_enabled: true,
             media_controls: true,
             taskbar_progress: true,
             default_prompt: "ask".into(),

@@ -91,6 +91,9 @@ impl App {
         if key(ctx, n, Key::X) {
             self.toggle_autocrop();
         }
+        if key(ctx, ct, Key::H) {
+            self.toggle_history();
+        }
         // 書籤:Ctrl+Shift+B / Shift+B 要先判斷(egui 沒指定 Shift 時會忽略 Shift)
         if key(ctx, ct | sh, Key::B) {
             self.bookmark_step(-1);

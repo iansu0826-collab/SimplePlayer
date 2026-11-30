@@ -309,6 +309,7 @@ impl App {
     }
 
     pub(crate) fn save_resume(&mut self) {
+        self.record_history();
         if let Some(p) = &self.cur_path {
             let ps = p.to_string_lossy().into_owned();
             if self.st.loaded && self.st.dur > 30.0 && self.st.pos > 5.0 && self.st.pos < self.st.dur - 10.0 {
@@ -503,6 +504,7 @@ pub(crate) const HELP: &[(&str, &str)] = &[
     ("A", "A-B 循環(設 A → 設 B → 取消)"),
     ("R / Shift + R", "順時針 / 逆時針旋轉 90°"),
     ("X", "裁切黑邊(開 / 關)"),
+    ("Ctrl + H", "最近播放(播放記錄)"),
     ("B / Shift + B", "加書籤 / 書籤清單"),
     ("Ctrl + B / Ctrl + Shift + B", "下一個 / 上一個書籤"),
     ("K / J / V", "切換音軌 / 切換字幕 / 顯示隱藏字幕"),
@@ -649,6 +651,7 @@ impl eframe::App for App {
         self.windows_ui(&ctx);
         self.playlist_window(&ctx);
         self.bookmarks_window(&ctx);
+        self.history_window(&ctx);
         self.bookmark_prompt_ui(&ctx);
         self.sub_style_window(&ctx);
         self.settings_window(&ctx);
@@ -937,6 +940,8 @@ impl App {
                     } else if *act == "bmnext" {
                         self.bookmark_step(1);
                         eprintln!("bmnext -> pos {:.1}", self.st.pos);
+                    } else if *act == "hist" {
+                        self.toggle_history();
                     } else if *act == "bmwin" {
                         self.show_bookmarks = !self.show_bookmarks;
                     } else if *act == "list" {

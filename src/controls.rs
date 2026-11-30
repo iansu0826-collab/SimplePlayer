@@ -228,6 +228,10 @@ impl App {
                     let ctx = ui.ctx().clone();
                     self.copy_frame(&ctx);
                 }
+                if ui.button("最近播放… (Ctrl+H)").on_hover_text("播放記錄:點兩下從上次的位置繼續").clicked() {
+                    ui.close();
+                    self.toggle_history();
+                }
                 if ui.button("書籤… (Shift+B)").on_hover_text("在影片裡標記時間點並寫備註;按 B 在目前時間加書籤").clicked() {
                     ui.close();
                     self.show_bookmarks = true;

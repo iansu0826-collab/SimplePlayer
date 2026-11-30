@@ -48,6 +48,7 @@ mod videoopts;
 mod audio;
 mod m3u;
 mod bookmarks;
+mod history;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -463,6 +464,11 @@ struct App {
     bookmarks: bookmarks::BookmarkDb,
     bm_prompt: Option<bookmarks::Prompt>,
     show_bookmarks: bool,
+    /// 播放記錄(Ctrl+H)與視窗狀態;history_missing 由背景執行緒填入不存在的本機檔案
+    history: history::HistoryDb,
+    show_history: bool,
+    history_filter: String,
+    history_missing: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -919,6 +925,10 @@ impl App {
             bookmarks: bookmarks::BookmarkDb::load(),
             bm_prompt: None,
             show_bookmarks: false,
+            history: history::HistoryDb::load(),
+            show_history: false,
+            history_filter: String::new(),
+            history_missing: Default::default(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,
