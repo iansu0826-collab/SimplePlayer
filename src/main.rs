@@ -41,6 +41,7 @@ mod png;
 mod winhook;
 mod smtc;
 mod media;
+mod taskbar;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,

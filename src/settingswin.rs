@@ -379,6 +379,12 @@ impl App {
             self.settings.save();
         }
         note(ui, "在 Windows 的媒體面板(音量浮動視窗、Win11 快速設定)與鎖定畫面顯示標題、縮圖與進度;播放器在背景時,鍵盤與耳機的媒體鍵也能控制。關閉後媒體鍵只在播放器視窗在前景時有效。");
+        let mut tp = self.settings.taskbar_progress;
+        if ui.checkbox(&mut tp, "工作列圖示顯示播放進度").changed() {
+            self.settings.taskbar_progress = tp;
+            self.settings.save();
+        }
+        note(ui, "播放中為綠色、暫停為黃色、載入中為跑馬燈、出錯為紅色。滑鼠移到工作列圖示上時,縮圖下方另有上一個 / 播放暫停 / 下一個按鈕。");
     }
 
     fn settings_advanced(&mut self, ui: &mut egui::Ui) {

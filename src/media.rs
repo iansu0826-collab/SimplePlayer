@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::smtc::{Smtc, SmtcEvent, Status, Thumbnail};
+use crate::taskbar::{Progress, Taskbar};
 use crate::winhook::{HookMsg, MediaCmd};
 use std::sync::mpsc;
 
@@ -28,6 +29,8 @@ pub struct MediaState {
     thumb_secs: Option<f64>,
     thumb_asked: Option<Instant>,
     thumb_tries: u8,
+    taskbar: Option<Taskbar>,
+    taskbar_failed: bool,
 }
 
 impl Default for MediaState {
@@ -48,6 +51,8 @@ impl Default for MediaState {
             thumb_secs: None,
             thumb_asked: None,
             thumb_tries: 0,
+            taskbar: None,
+            taskbar_failed: false,
         }
     }
 }
@@ -83,12 +88,33 @@ impl App {
             self.media.hooked = winhook::install(self.hwnd, ctx);
             dbg_t(&format!("winhook installed: {}", self.media.hooked));
         }
+        if self.media.hooked && self.media.taskbar.is_none() && !self.media.taskbar_failed {
+            match Taskbar::new(self.hwnd) {
+                Ok(t) => self.media.taskbar = Some(t),
+                Err(e) => {
+                    dbg_t(&format!("taskbar: unavailable: {e}"));
+                    self.media.taskbar_failed = true;
+                }
+            }
+        }
         for m in winhook::drain() {
             match m {
                 HookMsg::Media(cmd) => self.media_cmd(cmd, "appcommand"),
-                HookMsg::ThumbButton(_) | HookMsg::TaskbarCreated => {}
+                HookMsg::ThumbButton(id) => match id {
+                    crate::taskbar::BTN_PREV => self.media_cmd(MediaCmd::Prev, "taskbar"),
+                    crate::taskbar::BTN_PLAY => self.media_cmd(MediaCmd::PlayPause, "taskbar"),
+                    crate::taskbar::BTN_NEXT => self.media_cmd(MediaCmd::Next, "taskbar"),
+                    _ => {}
+                },
+                HookMsg::TaskbarCreated => {
+                    dbg_t("taskbar: button (re)created");
+                    if let Some(t) = self.media.taskbar.as_mut() {
+                        t.recreated();
+                    }
+                }
             }
         }
+        self.taskbar_sync();
 
         // SMTC 的建立 / 關閉
         let want = self.settings.media_controls && self.hwnd != 0;
@@ -153,6 +179,34 @@ impl App {
         }
     }
 
+    /// 上一個 / 下一個能不能按(和「上一個」的行為一致:播放超過 3 秒時是回到開頭)
+    fn nav_enabled(&self) -> (bool, bool) {
+        (!self.playlist.is_empty() && (self.idx > 0 || self.st.pos > 3.0), self.idx + 1 < self.playlist.len())
+    }
+
+    fn taskbar_sync(&mut self) {
+        let nav = self.nav_enabled();
+        let playing = self.st.loaded && !self.st.paused;
+        let progress = if !self.settings.taskbar_progress || self.cur_path.is_none() {
+            Progress::None
+        } else if self.error.is_some() {
+            Progress::Error
+        } else if !self.st.loaded || self.st.buffering {
+            Progress::Indeterminate
+        } else if self.st.dur <= 0.0 {
+            Progress::None // 直播:沒有長度
+        } else if self.st.paused {
+            Progress::Paused
+        } else {
+            Progress::Normal
+        };
+        let frac = if self.st.dur > 0.0 { self.st.pos / self.st.dur } else { 0.0 };
+        if let Some(t) = self.media.taskbar.as_mut() {
+            t.update_buttons(playing, nav.0, nav.1);
+            t.set_progress(progress, if self.error.is_some() { 1.0 } else { frac });
+        }
+    }
+
     fn smtc_sync(&mut self) {
         let Some(smtc) = self.media.smtc.as_ref() else { return };
         let status = match (&self.cur_path, self.st.loaded, self.st.paused) {
@@ -167,7 +221,7 @@ impl App {
             self.media.status = Some(status);
             self.media.timeline = None;
         }
-        let nav = (!self.playlist.is_empty() && (self.idx > 0 || self.st.pos > 3.0), self.idx + 1 < self.playlist.len());
+        let nav = self.nav_enabled();
         if self.media.nav != Some(nav) {
             smtc.set_nav(nav.0, nav.1);
             self.media.nav = Some(nav);
