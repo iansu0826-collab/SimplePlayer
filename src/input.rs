@@ -81,6 +81,9 @@ impl App {
         if self.fullscreen && key(ctx, n, Key::Escape) {
             self.toggle_fullscreen(ctx);
         }
+        if key(ctx, ct, Key::M) || (self.is_mini() && key(ctx, n, Key::Escape)) {
+            self.toggle_mini(ctx);
+        }
         if key(ctx, n, Key::Home) {
             self.seek_abs(0.0, true);
         }

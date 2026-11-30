@@ -110,11 +110,13 @@ impl App {
     }
 
     pub(crate) fn apply_on_top(&mut self, ctx: &egui::Context) {
-        let want = match self.settings.on_top.as_str() {
-            "always" => true,
-            "playing" => self.st.loaded && !self.st.paused,
-            _ => false,
-        };
+        // 迷你模式一律最上層
+        let want = self.is_mini()
+            || match self.settings.on_top.as_str() {
+                "always" => true,
+                "playing" => self.st.loaded && !self.st.paused,
+                _ => false,
+            };
         if self.on_top_applied != Some(want) {
             self.on_top_applied = Some(want);
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if want { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));

@@ -368,12 +368,21 @@ impl App {
         if resp.clicked_by(egui::PointerButton::Middle) {
             self.reset_zoom();
         }
-        if resp.clicked_by(egui::PointerButton::Primary) && !sub_drag {
+        // 迷你模式:拖曳畫面 = 移動視窗(縮放後仍是平移)
+        let mini = self.is_mini();
+        if mini && self.zoom <= 1.0 && !sub_drag && !self.mini_edge_press && resp.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if resp.clicked_by(egui::PointerButton::Primary) && !sub_drag && !self.mini_edge_press {
             self.toggle_pause();
         }
         if resp.double_clicked_by(egui::PointerButton::Primary) {
             let ctx = ui.ctx().clone();
-            self.toggle_fullscreen(&ctx);
+            if mini {
+                self.exit_mini(&ctx);
+            } else {
+                self.toggle_fullscreen(&ctx);
+            }
         }
         self.clamp_view(rect);
         self.push_view(rect);
@@ -482,6 +491,7 @@ pub(crate) const HELP: &[(&str, &str)] = &[
     ("L", "播放清單"),
     ("S", "截圖"),
     ("F / F11 / 雙擊 / Esc", "全螢幕"),
+    ("Ctrl + M", "迷你模式(雙擊或 Esc 離開)"),
     ("觸控板捏合 / Ctrl+滾輪 / + -", "縮放 (1x ~ 10x)"),
     ("雙指滑動 / 左鍵拖曳", "平移(縮放後)"),
     ("Z / Ctrl+0 / 滑鼠中鍵", "重置縮放"),
@@ -555,6 +565,7 @@ impl eframe::App for App {
         self.handle_drops(&ctx);
         self.handle_paste(&ctx);
         self.handle_keys(&ctx);
+        self.mini_edge_press = self.mini_edges(&ctx);
         let fs = self.fs_layout();
 
         // 控制列在全螢幕時自動淡出
@@ -578,7 +589,7 @@ impl eframe::App for App {
         let idle = now.duration_since(self.last_activity);
         let ctrl_visible = !fs || (idle < Duration::from_millis(2500) && !self.fs_animating());
 
-        if !fs {
+        if !fs && !self.is_mini() {
             let r = egui::Panel::bottom("controls")
                 .frame(Frame::new().fill(Color32::from_rgb(28, 30, 36)).inner_margin(Margin::symmetric(10, 4)))
                 .show(ui, |ui| self.controls_ui(ui));
@@ -590,6 +601,13 @@ impl eframe::App for App {
         self.paint_danmaku(&ctx);
         self.info_ui(&ctx);
 
+        if self.is_mini() {
+            let show = (hover.is_some() && idle < Duration::from_millis(2500)) || egui::Popup::is_any_open(&ctx);
+            self.mini_overlay(&ctx, show);
+            if show {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
         if fs {
             let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, 0.25);
             if a > 0.01 {
@@ -885,6 +903,8 @@ impl App {
                         self.select_track("sub", None);
                     } else if *act == "subvis" {
                         self.toggle_sub_visibility();
+                    } else if *act == "mini" {
+                        self.toggle_mini(ctx);
                     } else if *act == "next" {
                         self.next_file()
                     } else {

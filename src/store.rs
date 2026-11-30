@@ -147,6 +147,13 @@ pub struct Settings {
     pub win_x: Option<f32>,
     pub win_y: Option<f32>,
     pub win_maximized: bool,
+    /// 迷你模式的寬度與左上角位置(points;高度依影片比例)
+    #[serde(default = "default_mini_w")]
+    pub mini_w: f32,
+    #[serde(default)]
+    pub mini_x: Option<f32>,
+    #[serde(default)]
+    pub mini_y: Option<f32>,
     /// 上次讀取 / 寫入時磁碟上的內容。存檔時只寫回和它不同的欄位(本視窗改過的),
     /// 其他欄位保留磁碟上的值,多個播放器同時開著時才不會互相覆蓋設定。None = 全部寫回
     #[serde(skip)]
@@ -206,6 +213,9 @@ impl Default for Settings {
             win_x: None,
             win_y: None,
             win_maximized: false,
+            mini_w: default_mini_w(),
+            mini_x: None,
+            mini_y: None,
             base: None,
         }
     }
@@ -329,6 +339,13 @@ impl Settings {
         if !pos_ok(s.win_x) || !pos_ok(s.win_y) {
             s.win_x = None;
             s.win_y = None;
+        }
+        if !s.mini_w.is_finite() || !(MINI_W_MIN..=MINI_W_MAX).contains(&s.mini_w) {
+            s.mini_w = default_mini_w();
+        }
+        if !pos_ok(s.mini_x) || !pos_ok(s.mini_y) {
+            s.mini_x = None;
+            s.mini_y = None;
         }
         s
     }
@@ -526,6 +543,13 @@ fn default_danmaku_secs() -> f32 {
 
 fn default_danmaku_area() -> f32 {
     0.75
+}
+
+pub const MINI_W_MIN: f32 = 200.0;
+pub const MINI_W_MAX: f32 = 1600.0;
+
+fn default_mini_w() -> f32 {
+    480.0
 }
 
 #[cfg(test)]

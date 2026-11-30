@@ -65,6 +65,43 @@ pub fn titlebar_offscreen(_hwnd: isize) -> bool {
     false
 }
 
+/// 視窗所在螢幕的工作區(扣掉工作列),實體像素 (left, top, right, bottom)
+#[cfg(windows)]
+pub fn work_area(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    if hwnd == 0 {
+        return None;
+    }
+    unsafe {
+        let m = MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if m.is_null() || GetMonitorInfoW(m, &mut mi) == 0 {
+            return None;
+        }
+        let r = mi.rcWork;
+        Some((r.left, r.top, r.right, r.bottom))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn work_area(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// 實體像素座標的這一點是否在某個螢幕上
+#[cfg(windows)]
+pub fn point_on_screen(x: i32, y: i32) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+    unsafe { !MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL).is_null() }
+}
+
+#[cfg(not(windows))]
+pub fn point_on_screen(_x: i32, _y: i32) -> bool {
+    true
+}
+
 /// 從 eframe 的視窗取得 HWND(其他平台回傳 0)。
 pub fn hwnd_of(frame: &eframe::Frame) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

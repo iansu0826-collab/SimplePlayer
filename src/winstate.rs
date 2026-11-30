@@ -30,6 +30,12 @@ impl App {
         if vp.minimized == Some(true) {
             return;
         }
+        // 迷你模式:另外記住迷你視窗的寬度與位置,不動一般視窗的設定
+        if self.is_mini() {
+            self.track_mini(&vp);
+            self.save_window_when_settled(ctx);
+            return;
+        }
         let maximized = vp.maximized.unwrap_or(false);
         let mut changed = maximized != self.settings.win_maximized;
         self.settings.win_maximized = maximized;
@@ -57,6 +63,11 @@ impl App {
         if changed {
             self.win_dirty = Some(Instant::now());
         }
+        self.save_window_when_settled(ctx);
+    }
+
+    /// 視窗停止變動 1.5 秒後寫入設定檔
+    fn save_window_when_settled(&mut self, ctx: &egui::Context) {
         if let Some(t) = self.win_dirty {
             if t.elapsed() >= Duration::from_millis(1500) {
                 self.settings.save();

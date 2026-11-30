@@ -88,6 +88,11 @@ impl App {
         if self.fs_animating() {
             return; // 動畫進行中忽略
         }
+        // 迷你模式中按全螢幕:先回到一般視窗
+        if self.is_mini() {
+            self.exit_mini(ctx);
+            return;
+        }
         let inner = ctx.input(|i| i.viewport().inner_rect);
         self.last_activity = Instant::now();
         if !self.fullscreen {

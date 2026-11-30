@@ -42,6 +42,7 @@ mod winhook;
 mod smtc;
 mod media;
 mod taskbar;
+mod mini;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -435,6 +436,10 @@ struct App {
 
     // 介面
     fullscreen: bool,
+    /// 迷你模式(進入前的視窗狀態)
+    mini: Option<mini::MiniSaved>,
+    /// 這一幀的左鍵按壓用在迷你視窗的調整大小
+    mini_edge_press: bool,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -873,6 +878,8 @@ impl App {
             off: Vec2::ZERO,
             applied_view: (0.0, 0.0, 0.0),
             fullscreen: false,
+            mini: None,
+            mini_edge_press: false,
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,

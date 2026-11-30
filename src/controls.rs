@@ -236,6 +236,11 @@ impl App {
                     ui.close();
                     self.toggle_info();
                 }
+                if ui.button("迷你模式 (Ctrl+M)").on_hover_text("無邊框的小視窗,永遠在最上層;拖曳畫面移動、拖邊緣調整大小").clicked() {
+                    ui.close();
+                    let ctx = ui.ctx().clone();
+                    self.toggle_mini(&ctx);
+                }
                 ui.separator();
                 if ui.button("快捷鍵說明 (F1)").clicked() {
                     self.show_help = true;
