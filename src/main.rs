@@ -45,6 +45,7 @@ mod taskbar;
 mod mini;
 mod transform;
 mod videoopts;
+mod audio;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -554,6 +555,12 @@ struct App {
     show_default_prompt: bool,
     // 音量平衡(YouTube 標準)
     agc_gain: f64,
+    /// 等化器目前在 mpv 的濾鏡鏈裡(可以用 af-command 即時調整)
+    eq_in_chain: bool,
+    /// 用 af-command 即時調整過,mpv 的 af 選項還是舊值
+    af_stale: bool,
+    /// mpv 回報的音訊輸出裝置
+    audio_devices: Vec<audio::Device>,
     agc_valid: bool,
     agc_pending: bool,
     agc_last: Instant,
@@ -857,6 +864,7 @@ impl App {
             (23, "stream-open-filename", mpv::FMT_STRING),
             // 總旋轉角度(檔案的旋轉資訊 + video-rotate);dwidth / dheight 是旋轉前的大小
             (24, "video-params/rotate", mpv::FMT_INT64),
+            (25, "audio-device-list", mpv::FMT_NODE),
         ] {
             mpv.observe(id, name, fmt);
         }
@@ -969,6 +977,9 @@ impl App {
             info: Default::default(),
             show_default_prompt,
             agc_gain: 0.0,
+            eq_in_chain: false,
+            af_stale: false,
+            audio_devices: Vec::new(),
             agc_valid: false,
             agc_pending: false,
             agc_last: Instant::now(),

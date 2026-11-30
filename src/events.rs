@@ -204,6 +204,11 @@ impl App {
                                 self.apply_tracks(&v);
                                 dbg_t(&format!("track-list event: {} tracks", self.tracks.len()));
                             }
+                            ("audio-device-list", mpv::FMT_NODE) => {
+                                let v = mpv::node_from_ptr(ev.data);
+                                self.on_audio_devices(crate::audio::parse_devices(&v));
+                                dbg_t(&format!("audio-device-list: {} devices", self.audio_devices.len()));
+                            }
                             ("chapter-list", mpv::FMT_NODE) => {
                                 let v = mpv::node_from_ptr(ev.data);
                                 self.apply_chapters(&v);

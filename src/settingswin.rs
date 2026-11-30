@@ -342,6 +342,7 @@ impl App {
             self.osd(format!("音量平衡: {label}"));
         }
         note(ui, "YouTube 標準音量:依影片的整體響度自動調整,不同影片聽起來差不多大聲。");
+        self.audio_settings_ui(ui);
     }
 
     fn settings_windowing(&mut self, ui: &mut egui::Ui) {

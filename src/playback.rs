@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(crate) fn load_current(&mut self) {
+        self.refresh_af_if_stale();
         self.save_resume();
         // 前一部影片的背景翻譯停下來(進度已存檔)
         self.video_gen.fetch_add(1, Ordering::Relaxed);

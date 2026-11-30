@@ -328,6 +328,8 @@ impl App {
         // 下一部自己的開始位置與自動選軌(這些選項在 mpv 自己接到下一部時就要生效)
         let start = self.resume.get(&next.to_string_lossy()).filter(|s| *s > 5.0).map(|s| format!("{s:.3}")).unwrap_or_else(|| "none".into());
         opts.push_str(&format!(",start={start},aid=auto,sid=auto"));
+        // mpv 自己接到下一部時會用 af 選項重建濾鏡:即時調整過的等化器要先寫回選項
+        self.refresh_af_if_stale();
         if self.mpv.command(&["loadfile", &d.url, "append", "-1", &opts]).is_ok() {
             dbg_t(&format!("mpv next: queued {}", next.display()));
             self.yt_pending_subs.insert(next.clone(), d.subs);

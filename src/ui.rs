@@ -909,6 +909,23 @@ impl App {
                         self.toggle_sub_visibility();
                     } else if *act == "mini" {
                         self.toggle_mini(ctx);
+                    } else if let Some((band, db)) = act.strip_prefix("eq:").and_then(|v| v.split_once(':')) {
+                        // eq:頻段索引:增益 — 即時調整等化器(測試 af-command)
+                        if let (Ok(b), Ok(d)) = (band.parse::<usize>(), db.parse::<f32>()) {
+                            let mut g = crate::audio::effective_gains(&self.settings);
+                            if b < g.len() {
+                                g[b] = d;
+                                self.settings.eq_enabled = true;
+                                self.settings.eq_preset = "custom".into();
+                                self.settings.eq_gains = g;
+                                self.update_eq();
+                                eprintln!("eq now af={:?} in_chain={}", self.mpv.get_string("af"), self.eq_in_chain);
+                            }
+                        }
+                    } else if *act == "devices" {
+                        for d in &self.audio_devices {
+                            eprintln!("device {:?} = {:?}", d.name, d.desc);
+                        }
                     } else if *act == "info" {
                         self.toggle_info();
                     } else if *act == "props" {

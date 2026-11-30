@@ -75,6 +75,9 @@ impl App {
     pub(crate) fn select_track(&mut self, kind: &str, id: Option<i64>) {
         let prop = if kind == "audio" { "aid" } else { "sid" };
         let v = id.map(|i| i.to_string()).unwrap_or_else(|| "no".into());
+        if kind == "audio" {
+            self.refresh_af_if_stale();
+        }
         self.mpv.set_str(prop, &v);
         if kind == "audio" {
             self.aid = v;
@@ -190,6 +193,10 @@ impl App {
                 if ui.small_button("+0.1").clicked() {
                     pick = Some(("adelay+", None));
                 }
+            });
+            ui.menu_button("輸出裝置", |ui| {
+                ui.set_min_width(240.0);
+                self.audio_device_list_ui(ui);
             });
             ui.separator();
 

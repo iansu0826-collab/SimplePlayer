@@ -40,9 +40,12 @@ impl App {
     }
 
     pub(crate) fn apply_af(&mut self) {
-        let af = af_chain(&self.settings.audio_norm);
-        if !self.mpv.set_str("af", &af) {
-            self.osd("音量平衡濾鏡無法套用");
+        self.af_stale = false;
+        let af = af_chain(&self.settings);
+        if self.mpv.set_str("af", &af) {
+            self.eq_in_chain = af.contains("@eq:");
+        } else {
+            self.osd("音訊濾鏡無法套用");
         }
         self.agc_reset();
     }

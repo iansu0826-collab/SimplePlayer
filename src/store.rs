@@ -147,6 +147,16 @@ pub struct Settings {
     pub win_x: Option<f32>,
     pub win_y: Option<f32>,
     pub win_maximized: bool,
+    /// 等化器:開關、預設("flat" 等或 "custom")、自訂的 10 段增益(dB)
+    #[serde(default)]
+    pub eq_enabled: bool,
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: String,
+    #[serde(default)]
+    pub eq_gains: [f32; 10],
+    /// 音訊輸出裝置(mpv 的 audio-device 名稱;"auto" = 系統預設)
+    #[serde(default = "default_auto")]
+    pub audio_device: String,
     /// HDR 色調映射(tone-mapping)、目標亮度(nits,0 = 自動)、動態峰值偵測;去交錯
     #[serde(default = "default_auto")]
     pub tone_mapping: String,
@@ -227,6 +237,10 @@ impl Default for Settings {
             win_x: None,
             win_y: None,
             win_maximized: false,
+            eq_enabled: false,
+            eq_preset: default_eq_preset(),
+            eq_gains: [0.0; 10],
+            audio_device: default_auto(),
             tone_mapping: default_auto(),
             target_peak: 0,
             hdr_compute_peak: default_auto(),
@@ -359,6 +373,15 @@ impl Settings {
         if !pos_ok(s.win_x) || !pos_ok(s.win_y) {
             s.win_x = None;
             s.win_y = None;
+        }
+        if !crate::audio::valid_eq_preset(&s.eq_preset) {
+            s.eq_preset = default_eq_preset();
+        }
+        if !s.eq_gains.iter().all(|g| g.is_finite() && g.abs() <= crate::audio::EQ_MAX_DB) {
+            s.eq_gains = [0.0; 10];
+        }
+        if s.audio_device.is_empty() || s.audio_device.len() > 1024 || s.audio_device.contains(char::is_control) {
+            s.audio_device = default_auto();
         }
         {
             use crate::videoopts::*;
@@ -585,6 +608,10 @@ fn default_danmaku_area() -> f32 {
 
 pub const MINI_W_MIN: f32 = 200.0;
 pub const MINI_W_MAX: f32 = 1600.0;
+
+fn default_eq_preset() -> String {
+    "flat".into()
+}
 
 fn default_auto() -> String {
     "auto".into()

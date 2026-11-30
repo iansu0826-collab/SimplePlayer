@@ -233,13 +233,11 @@ pub fn af_for(mode: &str) -> &'static str {
 }
 
 /// 實際套用的音訊濾鏡。偵錯(SP_DEBUG_AF)時在最後加一個響度計,量「輸出」有沒有聲音
-pub fn af_chain(mode: &str) -> String {
-    let base = af_for(mode);
-    if std::env::var_os("SP_DEBUG_AF").is_none() {
-        return base.to_string();
-    }
-    let meter = "@outmeter:lavfi=[ebur128=metadata=1]";
-    if base.is_empty() { meter.to_string() } else { format!("{base},{meter}") }
+pub fn af_chain(settings: &Settings) -> String {
+    // 等化器在最前面:音量平衡量的是等化後的響度
+    let eq = crate::audio::eq_filter(settings.eq_enabled, &crate::audio::effective_gains(settings));
+    let meter = std::env::var_os("SP_DEBUG_AF").is_some().then_some("@outmeter:lavfi=[ebur128=metadata=1]");
+    [eq.as_deref(), Some(af_for(&settings.audio_norm)), meter].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",")
 }
 
 /// 串流畫質 → yt-dlp 格式選擇字串。
@@ -359,7 +357,7 @@ impl App {
         // 其次其他中文;都沒有時照 mpv 預設(檔案標示的預設字幕)
         mpv.option("slang", SUB_LANG_PREF);
         mpv.option("sub-file-paths", "sub;subs;Subs;subtitles;Subtitles;字幕");
-        mpv.option("af", &af_chain(&settings.audio_norm));
+        mpv.option("af", &af_chain(settings));
         mpv.option("network-timeout", "30");
     }
 
@@ -373,6 +371,7 @@ impl App {
             .collect();
         self.apply_quality();
         self.apply_video_opts();
+        self.eq_in_chain = af_chain(&self.settings).contains("@eq:");
     }
 
     // -----------------------------------------------------------------------
