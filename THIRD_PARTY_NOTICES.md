@@ -21,7 +21,7 @@ The exact `libmpv-2.dll` build shipped in each release is recorded in `libmpv-so
 
 | SimplePlayer 版本 | libmpv 組建 Build | mpv | FFmpeg | `libmpv-2.dll` SHA-256 |
 |---|---|---|---|---|
-| v1.0.0 – v1.3.2 | [shinchiro/mpv-winbuild-cmake `20261111`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111)(`mpv-dev-x86_64-20261111-git-bcde6b93cc.7z`) | [`bcde6b93cc`](https://github.com/mpv-player/mpv/commit/bcde6b93cc)(v0.42.0-38) | [`N-128766-gcd4e96eb3`](https://github.com/FFmpeg/FFmpeg/commit/cd4e96eb3) | `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b` |
+| v1.0.0 – v1.3.3 | [shinchiro/mpv-winbuild-cmake `20261111`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111)(`mpv-dev-x86_64-20261111-git-bcde6b93cc.7z`) | [`bcde6b93cc`](https://github.com/mpv-player/mpv/commit/bcde6b93cc)(v0.42.0-38) | [`N-128766-gcd4e96eb3`](https://github.com/FFmpeg/FFmpeg/commit/cd4e96eb3) | `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b` |
 
 若上游連結失效,可在本專案的 [Issues](https://github.com/iansu0826-collab/SimplePlayer/issues) 索取對應原始碼。
 If an upstream link stops working, request the corresponding source through this project's Issues.

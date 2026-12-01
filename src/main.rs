@@ -838,6 +838,8 @@ impl App {
         dbg_t("App::new entered (window + GL ready)");
         let _ = IPC_CTX.set(cc.egui_ctx.clone());
         setup_fonts(&cc.egui_ctx);
+        // 介面全部是深色設計:不跟隨 Windows 淺色模式,否則控制列按鈕變成淺底配淺字
+        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         dbg_t("setup_fonts done (file read)");
         let settings = Settings::load();
         let gl = cc.gl.as_ref().ok_or(t!("目前的繪圖後端沒有提供 OpenGL", "The current rendering backend doesn't provide OpenGL"))?.clone();
