@@ -795,9 +795,15 @@ impl App {
     }
 
     fn wt_state_msg(&self, pos: Option<f64>) -> Msg {
+        // 主持人正在重開同一部串流(換畫質或退避重連)時,保留重開位置並暫標為暫停,避免加入者跳回 0 秒或超前
+        let (eff_pos, eff_paused) = match (pos, self.reload_target_pos, self.st.loaded) {
+            (Some(p), _, _) => (p, self.st.paused),
+            (None, Some(rp), false) => (rp, true),
+            (None, _, _) => (self.st.pos, self.st.paused),
+        };
         Msg::State {
-            pos: pos.unwrap_or(self.st.pos),
-            paused: self.st.paused,
+            pos: eff_pos,
+            paused: eff_paused,
             speed: self.st.speed,
             media: self.wt_media(),
             title: features::clip_text(&self.st.title, 200),
@@ -874,6 +880,27 @@ impl App {
     /// 播完一部時:加入的人不要自己接下一部(等主持人)
     pub(crate) fn wt_on_eof(&mut self) -> bool {
         matches!(self.wt.role, Role::Guest(_)) && self.wt.connected
+    }
+
+    /// 加入的人在換畫質重開時優先對準主持人的推算位置
+    pub(crate) fn wt_expected_pos(&self) -> Option<f64> {
+        if !matches!(self.wt.role, Role::Guest(_)) || !self.wt.connected {
+            return None;
+        }
+        let hs = self.wt.host_state.as_ref()?;
+        if hs.media.is_empty() || hs.media != self.wt_media() {
+            return None;
+        }
+        Some(expected_pos(hs.pos, hs.paused, hs.speed, hs.at.elapsed().as_secs_f64(), self.wt.rtt.unwrap_or(0.0)))
+    }
+
+    /// 收到 `EV_PLAYBACK_RESTART`(開檔或換畫質重開完成):主持人立即補送最新位置,加入者立即對時
+    pub(crate) fn wt_on_playback_restart(&mut self) {
+        match &self.wt.role {
+            Role::Host(_) => self.wt.last_broadcast = None,
+            Role::Guest(_) if self.wt.connected => self.wt_apply_host(),
+            _ => {}
+        }
     }
 
     /// 自己這邊的操作(暫停 / 播放 / 跳轉)
@@ -1152,7 +1179,16 @@ impl App {
             self.wt.join_addr = self.settings.wt_last_host.clone();
         }
         let mut open = true;
-        egui::Window::new(t!("一起看", "Watch together")).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("一起看", "Watch together"),
+            &mut open,
+            400.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
+            let pal = crate::theme::palette(ui);
             ui.set_max_width(380.0);
             match &self.wt.role {
                 Role::None => self.wt_idle_ui(ui),
@@ -1171,7 +1207,7 @@ impl App {
                         });
                         ui.end_row();
                         ui.label(t!("房間代碼", "Room code"));
-                        ui.label(RichText::new(&code).monospace().size(22.0).color(ACCENT));
+                        ui.label(RichText::new(&code).monospace().size(22.0).color(pal.accent));
                         ui.end_row();
                     });
                     ui.add_space(4.0);
@@ -1182,7 +1218,7 @@ impl App {
                     }
                     crate::settingswin::note(ui, t!("把位址與房間代碼告訴對方。你的播放清單會同步給每個人,大家都可以點播、加入、移除與排序。本機檔案要每個人都有同一個檔案(依檔名比對)。", "Give the others the address and room code. Your playlist is shared with everyone, and anyone can play, add, remove or reorder items. For local files everyone needs the same file (matched by file name)."));
                     self.wt_dirs_ui(ui);
-                    if ui.button(t!("結束房間", "Close room")).clicked() {
+                    if crate::ui_kit::danger_button(ui, t!("結束房間", "Close room")).clicked() {
                         self.wt_leave();
                     }
                 }
@@ -1196,9 +1232,9 @@ impl App {
                             ui.label(RichText::new(tf!("網路延遲 {:.0} ms", "Network delay {:.0} ms", r * 1000.0)).small().weak());
                         }
                         if let Some(m) = &self.wt.mismatch {
-                            ui.label(RichText::new(tf!("主持人正在播放:{m}\n請開啟同一部影片才能同步。", "The host is playing: {m}\nOpen the same video to stay in sync.")).color(ACCENT));
+                            ui.label(RichText::new(tf!("主持人正在播放:{m}\n請開啟同一部影片才能同步。", "The host is playing: {m}\nOpen the same video to stay in sync.")).color(pal.warning));
                         } else if self.wt.host_state.is_some() {
-                            ui.label(RichText::new(t!("同步中", "In sync")).color(Color32::from_rgb(110, 200, 120)));
+                            ui.label(RichText::new(t!("同步中", "In sync")).color(pal.success));
                         }
                     } else {
                         ui.horizontal(|ui| {
@@ -1209,7 +1245,7 @@ impl App {
                     if self.wt.connected {
                         self.wt_dirs_ui(ui);
                     }
-                    if ui.button(t!("離開", "Leave")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("離開", "Leave")).clicked() {
                         self.wt_leave();
                     }
                 }
@@ -1222,7 +1258,8 @@ impl App {
 
     fn wt_idle_ui(&mut self, ui: &mut egui::Ui) {
         if !self.wt.status.is_empty() {
-            ui.label(RichText::new(&self.wt.status).color(ACCENT));
+            let pal = crate::theme::palette(ui);
+            ui.label(RichText::new(&self.wt.status).color(pal.warning));
             ui.add_space(4.0);
         }
         ui.horizontal(|ui| {

@@ -332,13 +332,25 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // 清單視窗:只繪製看得到的列(數千筆也不會拖慢)
+    // 清單面板(U4:停靠右側/左側側欄、浮動視窗、拖曳排序、多選與 10 秒復原)
     // -----------------------------------------------------------------------
 
     pub(crate) fn toggle_playlist(&mut self) {
         self.show_playlist = !self.show_playlist;
         if self.show_playlist {
             self.pl_scroll_to_current = true;
+        }
+    }
+
+    /// 目前播放清單是否以停靠側欄呈現:`Some(true)` = 右側、`Some(false)` = 左側、`None` = 浮動或未開啟
+    pub(crate) fn playlist_dock_side(&self) -> Option<bool> {
+        if !self.show_playlist || self.fullscreen || self.is_mini() {
+            return None;
+        }
+        match self.settings.appearance.playlist_pos.as_str() {
+            "right" => Some(true),
+            "left" => Some(false),
+            _ => None,
         }
     }
 
@@ -370,53 +382,97 @@ impl App {
         self.pl_dirty = false;
     }
 
-    /// 清單視窗上方的分頁列。回傳使用者要做的動作(畫完再執行,避免借用衝突)。
+    /// 清單上方的分頁列:播放中分頁顯示圖示標記,分頁過多時可橫向捲動並提供下拉快速切換
     fn tab_bar(&mut self, ui: &mut egui::Ui) -> Option<TabAction> {
+        let th = crate::theme::theme(ui.ctx());
+        let pal = th.palette;
         let mut act = None;
+        let show_dropdown = self.tabs.len() > 3;
+        let right_reserve = if show_dropdown { 62.0 } else { 32.0 };
+
         ui.horizontal(|ui| {
-            egui::ScrollArea::horizontal().id_salt("tab_bar").max_width(ui.available_width() - 30.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, t) in self.tabs.iter().enumerate() {
-                        // ● = 播放中的分頁(強調色),★ = 已保存
-                        // (▶ 在微軟正黑體與 egui 內建字型裡都沒有,會顯示成方框)
-                        let mut label = String::new();
-                        if i == self.play_tab {
-                            label.push_str("● ");
-                        }
-                        if t.saved {
-                            label.push_str("★ ");
-                        }
-                        label.push_str(&features::clip_text(&t.name, 24));
-                        let text = if i == self.play_tab { RichText::new(label).color(ACCENT) } else { RichText::new(label) };
-                        let r = ui.selectable_label(i == self.view_tab, text).on_hover_text(tf!(
-                            "{}\n{} 個項目{}\n右鍵:重新命名 / 保存 / 關閉", "{}\n{} items{}\nRight-click: rename / save / close",
-                            t.name,
-                            if i == self.play_tab { self.playlist.len() } else { t.items.len() },
-                            if t.saved { t!("(已保存,下次開啟時還原)", " (saved, restored next time)") } else { "" }
-                        ));
-                        if r.clicked() {
-                            act = Some(TabAction::View(i));
-                        }
-                        let saved = t.saved;
-                        r.context_menu(|ui| {
-                            if ui.button(t!("重新命名…", "Rename…")).clicked() {
+            egui::ScrollArea::horizontal()
+                .id_salt("tab_bar")
+                .max_width((ui.available_width() - right_reserve).max(80.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, t) in self.tabs.iter().enumerate() {
+                            let is_play = i == self.play_tab;
+                            let is_view = i == self.view_tab;
+                            let mut label = String::new();
+                            if t.saved {
+                                label.push_str("★ ");
+                            }
+                            label.push_str(&features::clip_text(&t.name, 22));
+
+                            let fill = if is_view { pal.surface_alt } else { Color32::TRANSPARENT };
+                            let stroke = if is_view { Stroke::new(1.0, if is_play { pal.accent } else { pal.border }) } else { Stroke::NONE };
+                            let r_frame = egui::Frame::new()
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(egui::CornerRadius::same(th.radius.sm))
+                                .inner_margin(egui::Margin::symmetric(8, 4))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        // 播放中分頁以向量播放三角標示(不只靠顏色)
+                                        if is_play {
+                                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                                            crate::ui_kit::paint_icon(ui.painter(), ir, crate::ui_kit::Icon::Play, pal.accent);
+                                        }
+                                        let fg = if is_play { pal.accent } else if is_view { pal.text } else { pal.text_weak };
+                                        let rt = if is_view { RichText::new(label).strong().color(fg).size(th.type_scale[1]) } else { RichText::new(label).color(fg).size(th.type_scale[1]) };
+                                        ui.label(rt);
+                                    });
+                                });
+                            let r = ui.interact(r_frame.response.rect, Id::unique(("pl_tab_btn", i)), Sense::click()).on_hover_text(tf!(
+                                "{}\n{} 個項目{}\n點兩下或右鍵:重新命名 / 保存 / 關閉",
+                                "{}\n{} items{}\nDouble-click or right-click: rename / save / close",
+                                t.name,
+                                if is_play { self.playlist.len() } else { t.items.len() },
+                                if t.saved { t!("(已保存,下次開啟時還原)", " (saved, restored next time)") } else { "" }
+                            ));
+                            if r.double_clicked() {
                                 act = Some(TabAction::StartRename(i));
-                                ui.close();
+                            } else if r.clicked() {
+                                act = Some(TabAction::View(i));
                             }
-                            let mut s = saved;
-                            if ui.checkbox(&mut s, t!("保存(下次開啟時還原)", "Save (restore next time)")).changed() {
-                                act = Some(TabAction::Save(i, s));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button(t!("關閉分頁", "Close tab")).clicked() {
-                                act = Some(TabAction::Close(i));
-                                ui.close();
-                            }
-                        });
-                    }
+                            let saved = t.saved;
+                            r.context_menu(|ui| {
+                                if ui.button(t!("重新命名…", "Rename…")).clicked() {
+                                    act = Some(TabAction::StartRename(i));
+                                    ui.close();
+                                }
+                                let mut s = saved;
+                                if ui.checkbox(&mut s, t!("保存(下次開啟時還原)", "Save (restore next time)")).changed() {
+                                    act = Some(TabAction::Save(i, s));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(t!("關閉分頁", "Close tab")).clicked() {
+                                    act = Some(TabAction::Close(i));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
                 });
-            });
+
+            if show_dropdown {
+                ui.menu_button("▼", |ui| {
+                    ui.set_min_width(160.0);
+                    for (i, t) in self.tabs.iter().enumerate() {
+                        let lbl = if i == self.play_tab { format!("▶ {}", t.name) } else { t.name.clone() };
+                        if ui.selectable_label(i == self.view_tab, lbl).clicked() {
+                            act = Some(TabAction::View(i));
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(t!("全部清單分頁", "All playlist tabs"));
+            }
             if ui.small_button("+").on_hover_text(t!("新增分頁", "New tab")).clicked() {
                 act = Some(TabAction::New);
             }
@@ -429,12 +485,20 @@ impl App {
             TabAction::View(i) => {
                 if i != self.view_tab {
                     self.view_tab = i;
+                    self.pl_selected.clear();
+                    self.pl_select_anchor = None;
                     self.pl_dirty = true;
                     self.pl_scroll_to_current = true;
                 }
             }
-            TabAction::New => self.new_tab(),
-            TabAction::Close(i) => self.close_tab(i),
+            TabAction::New => {
+                self.new_tab();
+                self.pl_selected.clear();
+            }
+            TabAction::Close(i) => {
+                self.close_tab(i);
+                self.pl_selected.clear();
+            }
             TabAction::Save(i, s) => self.set_tab_saved(i, s),
             TabAction::Sort(k) => self.sort_view_tab(k),
             TabAction::Import => self.import_m3u_dialog(),
@@ -446,19 +510,21 @@ impl App {
         }
     }
 
-    /// 重新命名分頁的小視窗
+    /// 重新命名分頁的小視窗(保留 v1.3 修好的輸入法焦點處理:只在第一個畫面 request_focus)
     fn rename_window(&mut self, ctx: &egui::Context) {
         let Some((i, mut text, mut focused)) = self.tab_rename.take() else { return };
         let mut done = None;
         let mut open = true;
-        egui::Window::new(t!("重新命名播放清單", "Rename playlist"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("重新命名播放清單", "Rename playlist"),
+            &mut open,
+            300.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
                 let r = ui.add(TextEdit::singleline(&mut text).desired_width(260.0).char_limit(100));
-                // 只在第一個畫面要求焦點:每個畫面都 request_focus 會中斷輸入法組字(egui 會送出 interrupt_ime)
                 if !focused {
                     r.request_focus();
                     focused = true;
@@ -469,15 +535,17 @@ impl App {
                 if r.lost_focus() && ui.input(|inp| inp.key_pressed(Key::Enter)) {
                     done = Some(true);
                 }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(t!("確定", "OK")).clicked() {
+                    if crate::ui_kit::primary_button(ui, t!("確定", "OK")).clicked() {
                         done = Some(true);
                     }
-                    if ui.button(t!("取消", "Cancel")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("取消", "Cancel")).clicked() {
                         done = Some(false);
                     }
                 });
-            });
+            },
+        );
         match done {
             Some(true) => self.rename_tab(i, &text),
             Some(false) => {}
@@ -486,14 +554,114 @@ impl App {
         }
     }
 
-    /// 清單項目的右鍵選單動作。一起看的分頁交給主持人處理(together.rs)。
+    fn snapshot_tab_for_undo(&self, tab: usize) -> Option<UndoRemoveSnapshot> {
+        if self.tabs.get(tab).is_some_and(|t| t.wt) {
+            return None;
+        }
+        if tab == self.play_tab {
+            Some(UndoRemoveSnapshot {
+                tab,
+                items: self.playlist.clone(),
+                idx: self.idx,
+                titles: self.yt_titles.clone(),
+            })
+        } else {
+            let t = self.tabs.get(tab)?;
+            Some(UndoRemoveSnapshot {
+                tab,
+                items: t.items.clone(),
+                idx: t.idx,
+                titles: t.titles.clone(),
+            })
+        }
+    }
+
+    pub(crate) fn undo_playlist_remove(&mut self) {
+        let Some(snap) = self.pl_undo.take() else { return };
+        if snap.tab == self.play_tab {
+            self.playlist = snap.items;
+            self.idx = snap.idx.min(self.playlist.len().saturating_sub(1));
+            self.yt_titles = snap.titles;
+        } else if let Some(t) = self.tabs.get_mut(snap.tab) {
+            t.items = snap.items;
+            t.idx = snap.idx.min(t.items.len().saturating_sub(1));
+            t.titles = snap.titles;
+        } else {
+            return;
+        }
+        if self.tabs.get(snap.tab).is_some_and(|t| t.saved) {
+            self.tabs_dirty = Some(Instant::now());
+        }
+        self.pl_selected.clear();
+        self.pl_touched();
+        self.osd(t!("已復原移除的清單項目", "Restored removed playlist items"));
+    }
+
+    pub(crate) fn remove_many_in_tab(&mut self, tab: usize, indices: &[usize]) {
+        if indices.is_empty() {
+            return;
+        }
+        let mut sorted: Vec<usize> = indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+
+        if self.tabs.get(tab).is_some_and(|t| t.wt) {
+            for &i in sorted.iter().rev() {
+                self.row_edit(tab, RowEdit::Remove(i));
+            }
+            self.pl_selected.clear();
+            return;
+        }
+
+        let snap = self.snapshot_tab_for_undo(tab);
+        let playing = tab == self.play_tab;
+        let removed_count = {
+            let (items, idx, titles) = if playing {
+                (&mut self.playlist, &mut self.idx, &mut self.yt_titles)
+            } else {
+                let Some(t) = self.tabs.get_mut(tab) else { return };
+                (&mut t.items, &mut t.idx, &mut t.titles)
+            };
+            let removed = remove_indices_pure(items, idx, &sorted, playing);
+            for p in &removed {
+                if !items.contains(p) {
+                    titles.remove(p);
+                }
+            }
+            removed.len()
+        };
+
+        if removed_count > 0 {
+            self.pl_undo = snap;
+            if self.tabs.get(tab).is_some_and(|t| t.saved) {
+                self.tabs_dirty = Some(Instant::now());
+            }
+            self.pl_selected.clear();
+            self.pl_select_anchor = None;
+            self.pl_touched();
+            self.toast = Some(crate::ui_kit::Toast::with_undo(
+                tf!("已移除 {removed_count} 個項目", "Removed {removed_count} items"),
+                "pl_undo",
+            ));
+        }
+    }
+
+    /// 清單項目的編輯(右鍵選單 / 拖曳 / 除錯鉤子)。一起看的分頁交給主持人處理(together.rs)。
     pub(crate) fn row_edit(&mut self, tab: usize, e: RowEdit) {
         if self.wt_intercept_edit(tab, &e) {
             return;
         }
         match e {
             RowEdit::Remove(i) => {
-                self.tab_remove(tab, i);
+                let snap = self.snapshot_tab_for_undo(tab);
+                if self.tab_remove(tab, i) {
+                    self.pl_undo = snap;
+                    self.pl_selected.clear();
+                    self.toast = Some(crate::ui_kit::Toast::with_undo(
+                        t!("已移除 1 個項目", "Removed 1 item"),
+                        "pl_undo",
+                    ));
+                }
             }
             RowEdit::Move(a, b) => {
                 self.tab_move(tab, a, b);
@@ -501,96 +669,240 @@ impl App {
         }
     }
 
-    pub(crate) fn playlist_window(&mut self, ctx: &egui::Context) {
-        if !self.show_playlist {
-            return;
+    /// 停靠側欄模式(在 CentralPanel 之前由 `ui.rs` 呼叫,影片區自動縮放不留錯位黑邊)
+    pub(crate) fn playlist_side_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(right) = self.playlist_dock_side() else { return };
+        let pal = crate::theme::palette(ui);
+        let screen_w = ui.ctx().content_rect().width();
+        let max_dock = (screen_w * 0.55).clamp(220.0, 520.0);
+        let def_w = self.settings.appearance.playlist_width.clamp(220.0, max_dock);
+
+        let frame = egui::Frame::new()
+            .fill(pal.surface)
+            .inner_margin(egui::Margin::symmetric(10, 8));
+
+        let panel = if right {
+            egui::Panel::right("sp_playlist_dock")
+        } else {
+            egui::Panel::left("sp_playlist_dock")
+        };
+
+        let resp = panel
+            .resizable(true)
+            .default_size(def_w)
+            .size_range(220.0..=max_dock)
+            .frame(frame)
+            .show(ui, |ui| {
+                self.playlist_header_dock_ui(ui);
+                ui.add_space(4.0);
+                self.playlist_body_ui(ui);
+            });
+
+        let actual_w = resp.response.rect.width();
+        if (actual_w - self.settings.appearance.playlist_width).abs() > 2.0 && actual_w >= 220.0 {
+            self.settings.appearance.playlist_width = actual_w;
+            self.settings_dirty = Some(Instant::now());
         }
-        let mut open = true;
+    }
+
+    fn playlist_header_dock_ui(&mut self, ui: &mut egui::Ui) {
+        let th = crate::theme::theme(ui.ctx());
+        let pal = th.palette;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t!("播放清單", "Playlist")).size(th.type_scale[2]).strong().color(pal.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if crate::ui_kit::icon_button_ex(ui, crate::ui_kit::Icon::Close, 16.0, Vec2::splat(26.0), t!("隱藏清單 (L)", "Hide playlist (L)"), false, false).clicked() {
+                    self.show_playlist = false;
+                }
+                let pos_tip = t!("切換清單位置:停靠右側 → 停靠左側 → 浮動視窗", "Switch position: dock right → dock left → floating");
+                if crate::ui_kit::icon_button_ex(ui, crate::ui_kit::Icon::Mini, 16.0, Vec2::splat(26.0), pos_tip, false, false).clicked() {
+                    self.cycle_playlist_pos();
+                }
+            });
+        });
+    }
+
+    pub(crate) fn cycle_playlist_pos(&mut self) {
+        let next = match self.settings.appearance.playlist_pos.as_str() {
+            "right" => "left",
+            "left" => "float",
+            _ => "right",
+        };
+        self.settings.appearance.playlist_pos = next.into();
+        self.settings.save();
+    }
+
+    /// 浮動清單視窗(當設定為浮動或處於全螢幕時使用;重新命名對話框永遠透過此處處理)
+    pub(crate) fn playlist_window(&mut self, ctx: &egui::Context) {
+        if self.show_playlist && self.playlist_dock_side().is_none() {
+            let mut open = true;
+            crate::ui_kit::dialog(
+                ctx,
+                t!("播放清單", "Playlist"),
+                &mut open,
+                440.0,
+                Some(460.0),
+                crate::ui_kit::DialogPos::TopRight,
+                true,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !self.fullscreen && ui.small_button(t!("停靠側欄", "Dock to sidebar")).clicked() {
+                                self.settings.appearance.playlist_pos = "right".into();
+                                self.settings.save();
+                            }
+                        });
+                    });
+                    self.playlist_body_ui(ui);
+                },
+            );
+            self.show_playlist = open;
+        }
+        self.rename_window(ctx);
+    }
+
+    fn playlist_body_ui(&mut self, ui: &mut egui::Ui) {
+        let th = crate::theme::theme(ui.ctx());
+        let pal = th.palette;
         let mut goto = None;
         let mut edit = None;
-        let mut tab_act = None;
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("播放清單", "Playlist"))
-            .open(&mut open)
-            // 第一次開啟時出現在右上角(之後記得使用者拖到的位置)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .default_width(440.0)
-            .default_height(440.0)
-            .show(ctx, |ui| {
-                tab_act = self.tab_bar(ui);
+        let mut remove_batch = false;
+        let mut tab_act = self.tab_bar(ui);
+        ui.separator();
+        crate::ui_kit::page_transition(ui, egui::Id::unique("playlist_page"), self.view_tab as u64);
+
+        // 工具列:搜尋欄 + 動作按鈕
+        let prev_filter = self.pl_filter.clone();
+        let search_w = (ui.available_width() - 4.0).max(100.0);
+        crate::ui_kit::search_field(ui, "pl_search_input", &mut self.pl_filter, t!("搜尋清單標題…", "Filter playlist…"), search_w);
+        if self.pl_filter != prev_filter {
+            self.pl_dirty = true;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            let (items, _, cur) = self.view_list();
+            let n = items.len();
+            ui.label(
+                RichText::new(match (n, cur) {
+                    (0, _) => t!("0 項", "0 items").to_string(),
+                    (n, Some(c)) => format!("{} / {}", c + 1, n),
+                    (n, None) => tf!("{n} 項", "{n} items"),
+                })
+                .size(th.type_scale[0])
+                .color(pal.text_weak),
+            );
+            if self.view_tab == self.play_tab && (self.scanning || self.yt_loading) {
+                ui.spinner();
+            }
+            if self.view_tab == self.play_tab && ui.small_button(t!("定位", "Current")).on_hover_text(t!("捲到正在播放的項目", "Scroll to current item")).clicked() {
+                self.pl_scroll_to_current = true;
+            }
+            ui.menu_button(t!("排序", "Sort"), |ui| {
+                use crate::sort::SortKey;
+                for (k, label) in [
+                    (SortKey::Name, t!("檔名(A → Z)", "File name (A → Z)")),
+                    (SortKey::Created, t!("建立時間(舊 → 新)", "Created (old → new)")),
+                    (SortKey::Modified, t!("修改時間(舊 → 新)", "Modified (old → new)")),
+                    (SortKey::Random, t!("隨機", "Shuffle")),
+                ] {
+                    if ui.button(label).clicked() {
+                        tab_act = Some(TabAction::Sort(k));
+                        ui.close();
+                    }
+                }
                 ui.separator();
-                crate::settingswin::page_transition(ui, egui::Id::unique("playlist_page"), self.view_tab as u64);
-                ui.horizontal(|ui| {
-                    let (items, _, cur) = self.view_list();
-                    let n = items.len();
-                    ui.label(match (n, cur) {
-                        (0, _) => t!("0 個", "0 items").to_string(),
-                        (n, Some(c)) => format!("{} / {}", c + 1, n),
-                        (n, None) => tf!("{n} 個", "{n} items"),
-                    });
-                    if self.view_tab == self.play_tab && (self.scanning || self.yt_loading) {
-                        ui.spinner();
-                        ui.label(RichText::new(t!("讀取中…", "Loading…")).small());
-                    }
-                    let r = ui.add(TextEdit::singleline(&mut self.pl_filter).hint_text(t!("搜尋", "Search")).desired_width(110.0));
-                    if r.changed() {
-                        self.pl_dirty = true;
-                    }
-                    if self.view_tab == self.play_tab && ui.small_button(t!("目前", "Current")).on_hover_text(t!("捲到正在播放的項目", "Scroll to the item that's playing")).clicked() {
-                        self.pl_scroll_to_current = true;
-                    }
-                    ui.menu_button(t!("排序", "Sort"), |ui| {
-                        use crate::sort::SortKey;
-                        for (k, label) in [
-                            (SortKey::Name, t!("檔名(A → Z)", "File name (A → Z)")),
-                            (SortKey::Created, t!("建立時間(舊 → 新)", "Created (old → new)")),
-                            (SortKey::Modified, t!("修改時間(舊 → 新)", "Modified (old → new)")),
-                            (SortKey::Random, t!("隨機", "Shuffle")),
-                        ] {
-                            if ui.button(label).clicked() {
-                                tab_act = Some(TabAction::Sort(k));
-                                ui.close();
+                if ui.button(t!("反轉目前順序", "Reverse current order")).clicked() {
+                    tab_act = Some(TabAction::Sort(SortKey::Reverse));
+                    ui.close();
+                }
+            });
+            ui.menu_button(t!("M3U", "M3U"), |ui| {
+                if ui.button(t!("匯入 M3U…", "Import M3U…")).clicked() {
+                    tab_act = Some(TabAction::Import);
+                    ui.close();
+                }
+                if ui.button(t!("匯出 M3U…", "Export M3U…")).clicked() {
+                    tab_act = Some(TabAction::Export);
+                    ui.close();
+                }
+            });
+            if self.sort_busy {
+                ui.spinner();
+            }
+            let vt = self.view_tab;
+            let mut saved = self.tabs.get(vt).map(|t| t.saved).unwrap_or(false);
+            let primary = crate::is_primary();
+            let hint = if primary {
+                t!("保存這個播放清單,下次開啟播放器時還原", "Save this playlist and restore next time")
+            } else {
+                t!("只有第一個播放器視窗可以保存播放清單", "Only the primary window can save playlists")
+            };
+            if ui.add_enabled(primary, egui::Checkbox::new(&mut saved, t!("保存", "Save"))).on_hover_text(hint).on_disabled_hover_text(hint).changed() {
+                tab_act = Some(TabAction::Save(vt, saved));
+            }
+        });
+
+        // 多選批次操作列
+        if !self.pl_selected.is_empty() {
+            egui::Frame::new()
+                .fill(pal.surface_alt)
+                .corner_radius(egui::CornerRadius::same(th.radius.sm))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tf!("已選取 {} 項", "{} selected", self.pl_selected.len())).size(th.type_scale[0]).strong().color(pal.accent));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if crate::ui_kit::danger_button(ui, t!("移除所選", "Remove selected")).clicked() {
+                                remove_batch = true;
                             }
-                        }
-                        ui.separator();
-                        if ui.button(t!("反轉目前順序", "Reverse current order")).on_hover_text(t!("例如時間排序後反轉,就變成新 → 舊", "e.g. reverse after sorting by time to get new → old")).clicked() {
-                            tab_act = Some(TabAction::Sort(SortKey::Reverse));
-                            ui.close();
-                        }
+                            if ui.small_button(t!("取消選取", "Clear")).clicked() {
+                                self.pl_selected.clear();
+                                self.pl_select_anchor = None;
+                            }
+                        });
                     });
-                    ui.menu_button(t!("清單", "List"), |ui| {
-                        if ui.button(t!("匯入 M3U…", "Import M3U…")).on_hover_text(t!("開成一個新分頁", "Opens as a new tab")).clicked() {
-                            tab_act = Some(TabAction::Import);
-                            ui.close();
-                        }
-                        if ui.button(t!("匯出 M3U…", "Export M3U…")).on_hover_text(t!("匯出正在看的分頁(UTF-8 的 .m3u8)", "Export the tab you're viewing (UTF-8 .m3u8)")).clicked() {
-                            tab_act = Some(TabAction::Export);
-                            ui.close();
-                        }
-                    });
-                    if self.sort_busy {
-                        ui.spinner();
-                    }
-                    let vt = self.view_tab;
-                    let mut saved = self.tabs.get(vt).map(|t| t.saved).unwrap_or(false);
-                    let primary = crate::is_primary();
-                    let hint = if primary { t!("保存這個播放清單,下次開啟播放器時還原", "Save this playlist and restore it the next time the player opens") } else { t!("只有第一個播放器視窗可以保存播放清單", "Only the first player window can save playlists") };
-                    if ui.add_enabled(primary, egui::Checkbox::new(&mut saved, t!("保存", "Save"))).on_hover_text(hint).on_disabled_hover_text(hint).changed() {
-                        tab_act = Some(TabAction::Save(vt, saved));
-                    }
                 });
-                self.refresh_view();
-                let (items, titles, cur) = self.view_list();
-                if items.is_empty() {
-                    ui.label(t!("(空)  拖放檔案或資料夾到視窗,或按 Ctrl+O", "(empty)  Drag files or folders onto the window, or press Ctrl+O"));
-                    return;
-                }
-                if self.pl_view.is_empty() {
-                    ui.label(t!("找不到符合的項目", "No matching items"));
-                    return;
-                }
-                let row_h = ui.spacing().interact_size.y;
+            if !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(Key::Delete)) {
+                remove_batch = true;
+            }
+        }
+
+        self.refresh_view();
+        let mut open_file_empty = false;
+        let mut open_url_empty = false;
+        let mut select_op: Option<(usize, bool, bool)> = None;
+        let mut plain_anchor: Option<usize> = None;
+
+        {
+            let (items, titles, cur) = self.view_list();
+            if items.is_empty() {
+                crate::ui_kit::empty_state(
+                    ui,
+                    crate::ui_kit::Icon::List,
+                    t!("清單目前是空的", "Playlist is empty"),
+                    t!("拖放檔案或資料夾到視窗,或點選下方加入媒體", "Drag files here or add media below"),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            if crate::ui_kit::primary_button(ui, t!("開啟檔案…", "Open file…")).clicked() {
+                                open_file_empty = true;
+                            }
+                            if crate::ui_kit::secondary_button(ui, t!("新增網址…", "Add URL…")).clicked() {
+                                open_url_empty = true;
+                            }
+                        });
+                    },
+                );
+            } else if self.pl_view.is_empty() {
+                crate::ui_kit::empty_state(
+                    ui,
+                    crate::ui_kit::Icon::Search,
+                    t!("找不到符合的項目", "No matching items"),
+                    t!("試試其他搜尋字詞或清除篩選條件", "Try a different keyword or clear the search"),
+                    |_| {},
+                );
+            } else {
+                let row_h = 34.0f32;
                 let full_h = row_h + ui.spacing().item_spacing.y;
                 let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("pl_rows", self.view_tab));
                 if self.pl_scroll_to_current {
@@ -600,12 +912,14 @@ impl App {
                     }
                 }
                 let wt_tab = self.tabs.get(self.view_tab).is_some_and(|t| t.wt);
+                let can_dnd = self.pl_filter.trim().is_empty();
+                let filter_q = self.pl_filter.trim().to_string();
+
                 sa.show_rows(ui, row_h, self.pl_view.len(), |ui, range| {
                     let w = ui.available_width();
                     for vi in range {
                         let i = self.pl_view[vi];
                         let Some(p) = items.get(i) else { continue };
-                        // YouTube 清單項目顯示影片標題,其他顯示檔名
                         let name = match titles.get(p) {
                             Some(t) => t.clone(),
                             None => p
@@ -613,17 +927,140 @@ impl App {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| p.to_string_lossy().into_owned()),
                         };
-                        let label = format!("{:>4}. {}", i + 1, name);
+                        let is_cur = Some(i) == cur;
+                        let is_sel = self.pl_selected.contains(&i);
                         let missing = wt_tab && crate::together::is_placeholder(p);
-                        let text = if missing { RichText::new(label).weak().strikethrough() } else { RichText::new(label) };
-                        let mut r = ui.add(egui::Button::selectable(Some(i) == cur, text).min_size(Vec2::new(w, row_h)));
-                        if missing {
-                            r = r.on_hover_text(t!("這台電腦找不到這個檔案(依檔名尋找)。可在「一起看」視窗加入搜尋資料夾。", "This file isn't on this computer (looked up by file name). Add search folders in the Watch together window."));
+                        let is_url = is_url_path(p);
+                        let is_yt = p.to_str().is_some_and(|s| s.contains("youtube.com") || s.contains("youtu.be"));
+
+                        let (row_rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click_and_drag());
+                        let hovered = row_resp.hovered();
+
+                        // 背景與選取框
+                        let bg = if is_sel {
+                            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), if th.dark { 48 } else { 32 })
+                        } else if is_cur {
+                            pal.surface_alt
+                        } else if hovered {
+                            Color32::from_rgba_unmultiplied(pal.text.r(), pal.text.g(), pal.text.b(), 14)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(row_rect, egui::CornerRadius::same(th.radius.sm), bg);
+                        if is_sel {
+                            ui.painter().rect_stroke(row_rect, egui::CornerRadius::same(th.radius.sm), Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
                         }
-                        if r.clicked() {
-                            goto = Some(i);
+                        crate::ui_kit::draw_focus_ring(ui, row_rect, th.radius.sm, &row_resp);
+
+                        // 拖曳排序(DnD Payload: usize index)
+                        if can_dnd {
+                            if row_resp.drag_started() {
+                                egui::DragAndDrop::set_payload(ui.ctx(), i);
+                            }
+                            if let Some(drag_from) = egui::DragAndDrop::payload::<usize>(ui.ctx()) {
+                                if *drag_from != i && hovered {
+                                    let line_y = if *drag_from > i { row_rect.top() } else { row_rect.bottom() };
+                                    ui.painter().line_segment(
+                                        [Pos2::new(row_rect.left() + 6.0, line_y), Pos2::new(row_rect.right() - 6.0, line_y)],
+                                        Stroke::new(2.2, pal.accent),
+                                    );
+                                    if ui.input(|inp| inp.pointer.any_released()) {
+                                        edit = Some(RowEdit::Move(*drag_from, i));
+                                        egui::DragAndDrop::clear_payload(ui.ctx());
+                                    }
+                                }
+                            }
                         }
-                        r.context_menu(|ui| {
+
+                        // 左側拖曳把手 + 播放圖示/序號
+                        let mut x = row_rect.left() + 6.0;
+                        if can_dnd {
+                            let hr = Rect::from_center_size(Pos2::new(x + 7.0, row_rect.center().y), Vec2::splat(14.0));
+                            crate::ui_kit::paint_icon(ui.painter(), hr, crate::ui_kit::Icon::DragHandle, pal.text_weak.gamma_multiply(if hovered { 0.9 } else { 0.45 }));
+                            x += 16.0;
+                        }
+                        if is_cur {
+                            let pr = Rect::from_center_size(Pos2::new(x + 12.0, row_rect.center().y), Vec2::splat(14.0));
+                            crate::ui_kit::paint_icon(ui.painter(), pr, crate::ui_kit::Icon::Play, pal.accent);
+                        } else {
+                            ui.painter().text(
+                                Pos2::new(x + 22.0, row_rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                format!("{}", i + 1),
+                                FontId::monospace(th.type_scale[0]),
+                                pal.text_weak,
+                            );
+                        }
+                        x += 28.0;
+
+                        // 右側來源圖示與滑過顯示「移除 (×)」按鈕
+                        let del_rect = Rect::from_center_size(Pos2::new(row_rect.right() - 16.0, row_rect.center().y), Vec2::splat(22.0));
+                        let over_del = hovered && ui.input(|inp| inp.pointer.hover_pos().is_some_and(|hp| del_rect.contains(hp)));
+                        let src_x = if hovered { del_rect.left() - 18.0 } else { row_rect.right() - 18.0 };
+                        let src_rect = Rect::from_center_size(Pos2::new(src_x, row_rect.center().y), Vec2::splat(14.0));
+                        let src_icon = if is_yt {
+                            crate::ui_kit::Icon::SourceYoutube
+                        } else if is_url {
+                            crate::ui_kit::Icon::Link
+                        } else {
+                            crate::ui_kit::Icon::SourceLocal
+                        };
+                        crate::ui_kit::paint_icon(ui.painter(), src_rect, src_icon, pal.text_weak.gamma_multiply(0.75));
+
+                        if hovered {
+                            if over_del {
+                                ui.painter().rect_filled(del_rect, 4.0, Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 36));
+                            }
+                            crate::ui_kit::paint_icon(ui.painter(), del_rect.shrink(4.0), crate::ui_kit::Icon::Close, if over_del { pal.danger } else { pal.text_weak });
+                        }
+
+                        // 標題繪製(截斷 + 搜尋命中高亮)
+                        let max_title_w = (src_rect.left() - 6.0 - x).max(24.0);
+                        let title_col = if missing {
+                            pal.text_weak
+                        } else if is_cur {
+                            pal.accent
+                        } else {
+                            pal.text
+                        };
+                        let mut job = build_highlighted_job(&name, &filter_q, th.type_scale[1], title_col, pal.warning, missing);
+                        job.wrap = egui::text::TextWrapping {
+                            max_width: max_title_w,
+                            max_rows: 1,
+                            break_anywhere: true,
+                            overflow_character: Some('…'),
+                        };
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        ui.painter().galley(Pos2::new(x, row_rect.center().y - galley.size().y * 0.5), galley, title_col);
+
+                        // 點擊處理(支援移除鈕、Ctrl/Shift 多選、單擊播放)
+                        if row_resp.clicked() {
+                            if over_del {
+                                edit = Some(RowEdit::Remove(i));
+                            } else {
+                                let mods = ui.input(|inp| inp.modifiers);
+                                if mods.ctrl || mods.command || mods.shift {
+                                    select_op = Some((i, mods.ctrl || mods.command, mods.shift));
+                                } else {
+                                    plain_anchor = Some(i);
+                                    goto = Some(i);
+                                }
+                            }
+                        }
+
+                        let tip_str = if missing {
+                            t!("這台電腦找不到這個檔案(依檔名尋找)。可在「一起看」視窗加入搜尋資料夾。", "File not found locally. Add search folders in Watch together.").to_string()
+                        } else {
+                            format!("{name}\n{}", p.to_string_lossy())
+                        };
+                        row_resp.clone().on_hover_text(tip_str);
+
+                        row_resp.context_menu(|ui| {
+                            if ui.button(t!("播放此項目", "Play")).clicked() {
+                                goto = Some(i);
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui.add_enabled(i > 0, egui::Button::new(t!("上移", "Move up"))).clicked() {
                                 edit = Some(RowEdit::Move(i, i - 1));
                                 ui.close();
@@ -637,33 +1074,177 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button(t!("從清單移除", "Remove from list")).clicked() {
+                            if !self.pl_selected.is_empty() && self.pl_selected.contains(&i) {
+                                if ui.button(tf!("移除已選取的 {} 項", "Remove {} selected", self.pl_selected.len())).clicked() {
+                                    remove_batch = true;
+                                    ui.close();
+                                }
+                            } else if ui.button(t!("從清單移除", "Remove from list")).clicked() {
                                 edit = Some(RowEdit::Remove(i));
                                 ui.close();
                             }
                         });
                     }
                 });
-            });
+            }
+        }
+
         self.pl_scroll_to_current = false;
-        self.show_playlist = open;
+        if let Some((i, ctrl, shift)) = select_op {
+            toggle_select_pure(&mut self.pl_selected, &mut self.pl_select_anchor, i, ctrl, shift);
+        }
+        if let Some(i) = plain_anchor {
+            self.pl_selected.clear();
+            self.pl_select_anchor = Some(i);
+        }
+        if open_file_empty {
+            self.open_dialog();
+        }
+        if open_url_empty {
+            self.show_url = true;
+        }
         if let Some(a) = tab_act {
             self.apply_tab_action(a);
         }
         if let Some(i) = goto {
-            // 點了別的分頁的項目:那個分頁變成播放中的分頁
             self.play_from_view(i);
         }
-        if let Some(e) = edit {
+        if remove_batch {
+            let sel: Vec<usize> = self.pl_selected.iter().copied().collect();
+            self.remove_many_in_tab(self.view_tab, &sel);
+        } else if let Some(e) = edit {
             self.row_edit(self.view_tab, e);
         }
-        self.rename_window(ctx);
     }
+}
+
+/// 復原快照(U4 移除後 10 秒內可無損還原)
+#[derive(Clone)]
+pub struct UndoRemoveSnapshot {
+    pub tab: usize,
+    pub items: Vec<PathBuf>,
+    pub idx: usize,
+    pub titles: HashMap<PathBuf, String>,
+}
+
+/// 純函式:一次移除多個已排序索引並正確維護播放索引 `cur_idx`
+pub fn remove_indices_pure<T: Clone>(items: &mut Vec<T>, cur_idx: &mut usize, sorted_indices: &[usize], _playing: bool) -> Vec<T> {
+    let mut removed = Vec::new();
+    for &i in sorted_indices.iter().rev() {
+        if i < items.len() {
+            let v = items.remove(i);
+            removed.push(v);
+            if i < *cur_idx {
+                *cur_idx = cur_idx.saturating_sub(1);
+            } else if *cur_idx >= items.len() && !items.is_empty() {
+                *cur_idx = items.len() - 1;
+            }
+        }
+    }
+    if items.is_empty() {
+        *cur_idx = 0;
+    }
+    removed.reverse();
+    removed
+}
+
+/// 純函式:Ctrl / Shift 多選狀態機
+pub fn toggle_select_pure(
+    selected: &mut std::collections::BTreeSet<usize>,
+    anchor: &mut Option<usize>,
+    clicked: usize,
+    ctrl: bool,
+    shift: bool,
+) {
+    if shift {
+        let a = anchor.unwrap_or(clicked);
+        let (lo, hi) = if a <= clicked { (a, clicked) } else { (clicked, a) };
+        if !ctrl {
+            selected.clear();
+        }
+        for k in lo..=hi {
+            selected.insert(k);
+        }
+    } else if ctrl {
+        if !selected.remove(&clicked) {
+            selected.insert(clicked);
+        }
+        *anchor = Some(clicked);
+    } else {
+        selected.clear();
+        selected.insert(clicked);
+        *anchor = Some(clicked);
+    }
+}
+
+/// 純函式:以字元不區分大小寫尋找搜尋命中區段 `(前段, 命中段, 後段)`
+pub fn split_highlight<'a>(text: &'a str, query: &str) -> (&'a str, &'a str, &'a str) {
+    let q = query.trim();
+    if q.is_empty() {
+        return (text, "", "");
+    }
+    let q_chars: Vec<char> = q.chars().flat_map(|c| c.to_lowercase()).collect();
+    if q_chars.is_empty() {
+        return (text, "", "");
+    }
+    let idx_chars: Vec<(usize, char)> = text.char_indices().collect();
+    for start_i in 0..idx_chars.len() {
+        let mut matched_end_byte = idx_chars[start_i].0;
+        let mut qi = 0usize;
+        let mut ci = start_i;
+        while ci < idx_chars.len() && qi < q_chars.len() {
+            let ch = idx_chars[ci].1;
+            let low: Vec<char> = ch.to_lowercase().collect();
+            if qi + low.len() <= q_chars.len() && q_chars[qi..qi + low.len()] == low[..] {
+                qi += low.len();
+                ci += 1;
+                matched_end_byte = if ci < idx_chars.len() { idx_chars[ci].0 } else { text.len() };
+            } else {
+                break;
+            }
+        }
+        if qi == q_chars.len() {
+            let b0 = idx_chars[start_i].0;
+            return (&text[..b0], &text[b0..matched_end_byte], &text[matched_end_byte..]);
+        }
+    }
+    (text, "", "")
+}
+
+fn build_highlighted_job(
+    text: &str,
+    query: &str,
+    font_size: f32,
+    normal_col: Color32,
+    hl_col: Color32,
+    strikethrough: bool,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let base_fmt = egui::TextFormat {
+        font_id: FontId::proportional(font_size),
+        color: normal_col,
+        strikethrough: if strikethrough { Stroke::new(1.0, normal_col) } else { Stroke::NONE },
+        ..Default::default()
+    };
+    let (pre, hit, post) = split_highlight(text, query);
+    if !pre.is_empty() {
+        job.append(pre, 0.0, base_fmt.clone());
+    }
+    if !hit.is_empty() {
+        let mut hl_fmt = base_fmt.clone();
+        hl_fmt.color = hl_col;
+        hl_fmt.background = Color32::from_rgba_unmultiplied(hl_col.r(), hl_col.g(), hl_col.b(), 42);
+        job.append(hit, 0.0, hl_fmt);
+    }
+    if !post.is_empty() {
+        job.append(post, 0.0, base_fmt);
+    }
+    job
 }
 
 #[cfg(test)]
 mod tests {
-    use super::looks_like_scheme;
+    use super::*;
 
     #[test]
     fn scheme_detection() {
@@ -674,5 +1255,34 @@ mod tests {
             assert!(!looks_like_scheme(s), "{s}");
         }
         assert_eq!(looks_like_scheme("C:/a.mp4"), !cfg!(windows));
+    }
+
+    #[test]
+    fn playlist_multi_remove_and_index_tracking() {
+        let mut items = vec!["a", "b", "c", "d", "e"];
+        let mut idx = 3; // pointing to "d"
+        let removed = remove_indices_pure(&mut items, &mut idx, &[1, 4], true);
+        assert_eq!(removed, vec!["b", "e"]);
+        assert_eq!(items, vec!["a", "c", "d"]);
+        assert_eq!(idx, 2); // still pointing to "d"!
+    }
+
+    #[test]
+    fn playlist_ctrl_shift_multiselect() {
+        let mut sel = std::collections::BTreeSet::new();
+        let mut anchor = None;
+        toggle_select_pure(&mut sel, &mut anchor, 1, false, false);
+        assert_eq!(sel.iter().copied().collect::<Vec<_>>(), vec![1]);
+        toggle_select_pure(&mut sel, &mut anchor, 4, false, true);
+        assert_eq!(sel.iter().copied().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        toggle_select_pure(&mut sel, &mut anchor, 2, true, false);
+        assert_eq!(sel.iter().copied().collect::<Vec<_>>(), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn playlist_search_highlight_unicode_safe() {
+        assert_eq!(split_highlight("01. 葬送的芙莉蓮 OP.mkv", "芙莉蓮"), ("01. 葬送的", "芙莉蓮", " OP.mkv"));
+        assert_eq!(split_highlight("Blender Charge 4K", "charge"), ("Blender ", "Charge", " 4K"));
+        assert_eq!(split_highlight("abc", "xyz"), ("abc", "", ""));
     }
 }

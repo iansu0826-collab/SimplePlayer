@@ -10,7 +10,7 @@ pub struct InfoOverlay {
     pub visible: bool,
     last: Option<Instant>,
     /// (區塊標題, [(項目, 值)])
-    rows: Vec<(&'static str, Vec<(&'static str, String)>)>,
+    pub(crate) rows: Vec<(&'static str, Vec<(&'static str, String)>)>,
     /// 上次讀到的(時間, 本程式累計 CPU 時間 100ns)
     cpu_prev: Option<(Instant, u64)>,
     cpu_pct: Option<f64>,
@@ -73,7 +73,7 @@ impl App {
     }
 
     /// 讀取要顯示的資訊(顯示中每 0.5 秒一次)
-    fn info_refresh(&mut self) {
+    pub(crate) fn info_refresh(&mut self) {
         let m = &self.mpv;
         let s = |k: &str| m.get_string(k).filter(|v| !v.is_empty());
         let f = |k: &str| m.get_f64(k).filter(|v| v.is_finite());
@@ -187,10 +187,37 @@ impl App {
         if self.cur_path.as_deref().is_some_and(is_url_path) {
             let mut net = Vec::new();
             if let Some(d) = f("demuxer-cache-duration") {
-                net.push((t!("已緩衝", "Buffered"), tf!("{d:.1} 秒", "{d:.1} s")));
+                let text = match (self.st.buffering, self.net.buffering_pct) {
+                    (true, Some(p)) => tf!("{d:.1} 秒({p}%)", "{d:.1} s ({p}%)"),
+                    _ => tf!("{d:.1} 秒", "{d:.1} s"),
+                };
+                net.push((t!("已緩衝", "Buffered"), text));
             }
             if let Some(sp) = f("cache-speed") {
                 net.push((t!("下載速度", "Download speed"), human_bits(sp * 8.0)));
+            }
+            net.push((
+                t!("停頓次數", "Stalls"),
+                tf!("{} 次(這部)", "{} (this video)", self.net.stalls.total_stalls()),
+            ));
+            net.push((
+                t!("緩衝門檻", "Buffer target"),
+                tf!("{:.0} 秒", "{:.0} s", self.net.pause_wait),
+            ));
+            if let Some(ovr) = self.net.quality_override.as_deref() {
+                net.push((
+                    t!("畫質覆寫", "Quality override"),
+                    tf!(
+                        "{}(自動降低,原 {})",
+                        "{} (auto-lowered, was {})",
+                        crate::netstat::quality_label(ovr),
+                        crate::netstat::quality_label(&self.settings.stream_quality)
+                    ),
+                ));
+                let rs = self.net_raise_status(Instant::now());
+                if let Some(txt) = crate::netstat::format_raise_status(&rs, self.net.pending_raise_chapter.is_some()) {
+                    net.push((t!("畫質回升", "Quality recovery"), txt));
+                }
             }
             if !net.is_empty() {
                 rows.push((t!("串流", "Stream"), net));
@@ -247,31 +274,49 @@ impl App {
             self.info_refresh();
         }
         ctx.request_repaint_after(Duration::from_millis(500));
-        let at = self.vrect.min + Vec2::new(10.0, 10.0);
+        let th = crate::theme::theme(ctx);
+        let p = th.palette;
+        let top_pad = if self.settings.appearance.top_bar { 46.0 } else { 12.0 };
+        let bot_base = if self.ctrl_rect.is_positive() && self.ctrl_rect.top() < self.vrect.bottom() {
+            self.ctrl_rect.top() - 12.0
+        } else {
+            self.vrect.bottom() - 12.0
+        };
+        let (pivot, at) = match self.settings.appearance.info_corner.as_str() {
+            "tr" => (Align2::RIGHT_TOP, Pos2::new(self.vrect.right() - 12.0, self.vrect.top() + top_pad)),
+            "bl" => (Align2::LEFT_BOTTOM, Pos2::new(self.vrect.left() + 12.0, bot_base)),
+            "br" => (Align2::RIGHT_BOTTOM, Pos2::new(self.vrect.right() - 12.0, bot_base)),
+            _ => (Align2::LEFT_TOP, Pos2::new(self.vrect.left() + 12.0, self.vrect.top() + top_pad)),
+        };
+        let max_h = (bot_base - (self.vrect.top() + top_pad) - 16.0).max(80.0);
         egui::Area::new(Id::unique("info_overlay"))
-            .order(Order::Foreground)
+            .order(Order::Background)
+            .pivot(pivot)
             .fixed_pos(at)
             .interactable(false)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(Color32::from_black_alpha(185))
-                    .corner_radius(6.0)
+                    .fill(p.overlay_scrim)
+                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(36)))
+                    .corner_radius(egui::CornerRadius::same(th.radius.md))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        ui.set_max_width((self.vrect.width() - 40.0).clamp(220.0, 560.0));
-                        ui.visuals_mut().override_text_color = Some(Color32::from_gray(230));
-                        ui.label(RichText::new(t!("播放資訊(Tab 關閉)", "Playback info (Tab to close)")).strong().color(ACCENT));
-                        for (title, items) in &self.info.rows {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(*title).strong());
-                            egui::Grid::new(("info", *title)).num_columns(2).spacing(Vec2::new(12.0, 1.0)).show(ui, |ui| {
-                                for (k, v) in items {
-                                    ui.label(RichText::new(*k).color(Color32::from_gray(160)).size(12.5));
-                                    ui.add(egui::Label::new(RichText::new(v).size(12.5)).truncate());
-                                    ui.end_row();
-                                }
-                            });
-                        }
+                        ui.set_max_width((self.vrect.width() - 40.0).clamp(200.0, 560.0));
+                        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                            ui.visuals_mut().override_text_color = Some(p.overlay_text);
+                            ui.label(RichText::new(t!("播放資訊(Tab 關閉)", "Playback info (Tab to close)")).strong().color(p.accent));
+                            for (title, items) in &self.info.rows {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(*title).strong().color(p.overlay_text));
+                                egui::Grid::new(("info", *title)).num_columns(2).spacing(Vec2::new(12.0, 2.0)).show(ui, |ui| {
+                                    for (k, v) in items {
+                                        ui.label(RichText::new(*k).color(p.overlay_text_weak).size(th.type_scale[0]));
+                                        ui.add(egui::Label::new(RichText::new(v).color(p.overlay_text).size(th.type_scale[0])).truncate());
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        });
                     });
             });
     }

@@ -348,27 +348,30 @@ fn localize(f: crate::lyrics::Found, to_trad: bool) -> crate::lyrics::Found {
 }
 
 impl App {
-    /// 歌詞字型:設定改了就重新設定 egui 的字型(下一格生效)
+    /// 介面字型與歌詞字型:設定改了就重新設定 egui 的字型(下一格生效,字型圖集只在切換時重建一次)
     pub(crate) fn lyrics_font_tick(&mut self, ctx: &egui::Context) {
-        if let Some(p) = self.lyr_font_pending.take() {
-            self.lyr_font_loaded = p;
+        if let Some((u, l)) = self.fonts_pending.take() {
+            self.ui_font_loaded = u;
+            self.lyr_font_loaded = l;
         }
-        let want = Some(self.settings.lyr_font.clone()).filter(|f| !f.is_empty());
-        if want == self.lyr_font_loaded {
+        let want_ui = Some(self.settings.appearance.ui_font.clone()).filter(|f| !f.is_empty());
+        let want_lyr = Some(self.settings.lyr_font.clone()).filter(|f| !f.is_empty());
+        if want_ui == self.ui_font_loaded && want_lyr == self.lyr_font_loaded {
             return;
         }
-        let file = want.as_deref().and_then(crate::substyle::font_file);
-        if want.is_some() && file.is_none() {
-            // 找不到字型檔:用預設字型
-            if self.lyr_font_loaded.is_some() {
-                ctx.set_fonts(crate::build_fonts(None));
-                self.lyr_font_pending = Some(None);
-            }
+        let ui_file = want_ui.as_deref().and_then(crate::substyle::font_file);
+        let lyr_file = want_lyr.as_deref().and_then(crate::substyle::font_file);
+        let resolved_ui = if ui_file.is_some() { want_ui } else { None };
+        let resolved_lyr = if lyr_file.is_some() { want_lyr } else { None };
+        if resolved_ui == self.ui_font_loaded && resolved_lyr == self.lyr_font_loaded {
             return;
         }
-        dbg_t(&format!("lyrics font: {want:?} -> {file:?}"));
-        ctx.set_fonts(crate::build_fonts(file.as_ref().map(|(p, i)| (p.as_path(), *i))));
-        self.lyr_font_pending = Some(want);
+        dbg_t(&format!("fonts update: ui={resolved_ui:?} lyr={resolved_lyr:?}"));
+        ctx.set_fonts(crate::build_fonts(
+            ui_file.as_ref().map(|(p, i)| (p.as_path(), *i)),
+            lyr_file.as_ref().map(|(p, i)| (p.as_path(), *i)),
+        ));
+        self.fonts_pending = Some((resolved_ui, resolved_lyr));
         ctx.request_repaint();
     }
 
@@ -685,7 +688,8 @@ impl App {
         let mut act: Option<(usize, bool)> = None;
         let mut research = false;
         let mut nudge = None;
-        egui::Window::new(t!("歌詞來源", "Lyrics sources")).open(&mut open).default_width(460.0).default_height(460.0).collapsible(false).show(ctx, |ui| {
+        crate::ui_kit::dialog(ctx, t!("歌詞來源", "Lyrics sources"), &mut open, 460.0, Some(460.0), crate::ui_kit::DialogPos::Center, true, |ui| {
+            let pal = crate::theme::palette(ui);
             let searching = matches!(self.audio.online, Online::Searching(..));
             let cur = match &self.audio.lyrics {
                 Some((LyricSrc::File(p), _)) => tf!("本機檔案 {}", "Local file {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -737,7 +741,7 @@ impl App {
                     }
                     ui.label(RichText::new(src.name()).strong());
                     if let Some(e) = err {
-                        ui.label(RichText::new(tf!("無法查詢:{e}", "Search failed: {e}")).small().color(ACCENT));
+                        ui.label(RichText::new(tf!("無法查詢:{e}", "Search failed: {e}")).small().color(pal.danger));
                     }
                     for i in rows {
                         let (c, score) = &pk.cands[i];
@@ -771,7 +775,7 @@ impl App {
                                 ui.spinner();
                             }
                             if !badge.is_empty() {
-                                ui.label(RichText::new(badge).small().color(Color32::from_rgb(110, 200, 120)));
+                                ui.label(RichText::new(badge).small().color(pal.success));
                             }
                             ui.label(RichText::new(text).small()).on_hover_text(tf!("分數 {score:.0}", "Score {score:.0}"));
                         });
@@ -791,13 +795,13 @@ impl App {
                         }
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(e).color(ACCENT));
+                        ui.label(RichText::new(e).color(pal.danger));
                     }
                     None => {}
                 }
             }
             ui.separator();
-            crate::settingswin::note(ui, t!("網易雲音樂、QQ 音樂與酷狗是非官方的公開介面,可能隨時失效。選好的版本與時間微調會記住,下次播放這首歌時自動使用。", "NetEase, QQ Music and Kugou are unofficial public APIs and may stop working at any time. Your choice and timing are remembered for this song."));
+            crate::ui_kit::note(ui, t!("網易雲音樂、QQ 音樂與酷狗是非官方的公開介面,可能隨時失效。選好的版本與時間微調會記住,下次播放這首歌時自動使用。", "NetEase, QQ Music and Kugou are unofficial public APIs and may stop working at any time. Your choice and timing are remembered for this song."));
         });
         if !open {
             self.audio.picker.open = false;
@@ -877,7 +881,7 @@ impl App {
         let animate = self.music_bg(ui, rect, has_cover.then_some(cover));
         let p = ui.painter_at(rect);
         if !has_cover {
-            draw_note(&p, cover);
+            draw_note(&p, cover, crate::theme::palette(ui).surface_alt);
         }
         if animate {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -1150,8 +1154,8 @@ pub fn audio_layout(r: Rect) -> (Rect, Rect) {
 }
 
 /// 沒有封面時的音符圖示
-fn draw_note(p: &egui::Painter, r: Rect) {
-    p.rect_filled(r, 12.0, Color32::from_rgb(34, 37, 46));
+fn draw_note(p: &egui::Painter, r: Rect, box_bg: Color32) {
+    p.rect_filled(r, 12.0, box_bg);
     let s = r.width();
     let c = r.center();
     let col = Color32::from_gray(150);

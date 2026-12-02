@@ -248,23 +248,40 @@ impl App {
     /// 這部影片可以直接開(預先解析好、組得出串流網址)時,回傳組好的結果
     pub(crate) fn prefetch_direct(&mut self, path: &Path) -> Option<crate::ytdirect::Direct> {
         let format = self.ytdl_fmt();
-        let p = self.yt_prefetch.iter_mut().find(|p| p.url == path)?;
-        let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
-        if !usable {
-            return None;
+        let avoid = features::avoid_av1(&self.settings, &self.gl_renderer);
+        let mut parsed_tiers = None;
+        let out = {
+            let p = self.yt_prefetch.iter_mut().find(|p| p.url == path)?;
+            let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
+            if !usable {
+                return None;
+            }
+            if p.direct.is_none() {
+                let t0 = Instant::now();
+                let d = std::fs::read(&p.file).ok().and_then(|j| {
+                    let tiers = crate::netstat::parse_format_bitrates(&j, avoid);
+                    if !tiers.is_empty() {
+                        parsed_tiers = Some(tiers);
+                    }
+                    crate::ytdirect::build(&j)
+                });
+                dbg_t(&format!("yt direct build: {} in {:.1} ms", d.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
+                p.direct = Some(d);
+            }
+            p.direct.clone().flatten()
+        };
+        if let Some(t) = parsed_tiers {
+            self.yt_bitrates.insert(path.to_path_buf(), t);
         }
-        if p.direct.is_none() {
-            let t0 = Instant::now();
-            let d = std::fs::read(&p.file).ok().and_then(|j| crate::ytdirect::build(&j));
-            dbg_t(&format!("yt direct build: {} in {:.1} ms", d.is_some(), t0.elapsed().as_secs_f64() * 1000.0));
-            p.direct = Some(d);
-        }
-        p.direct.clone().flatten()
+        out
     }
 
     /// 直接開啟用的 per-file 選項(含章節檔)
     pub(crate) fn direct_opts(&self, path: &Path, d: &crate::ytdirect::Direct) -> String {
-        let mut opts = vec!["access-references=yes".to_string()];
+        let mut opts = vec![
+            "access-references=yes".to_string(),
+            features::stream_cache_opts(self.net.pause_wait),
+        ];
         opts.extend(d.opts.iter().cloned());
         if let (Some(ch), Some(p)) = (&d.chapters, self.yt_prefetch.iter().find(|p| p.url == path)) {
             let f = crate::ytlist::chapters_file(&p.file);
@@ -285,17 +302,34 @@ impl App {
             return Some(LoadPlan::Direct { url: d.url, opts, subs: d.subs });
         }
         let format = self.ytdl_fmt();
-        let p = self.yt_prefetch.iter().find(|p| p.url == path)?;
-        let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
-        if !usable {
-            dbg_t("yt prefetch not usable (not ready / stale / format changed / failed before)");
-            return None;
+        let avoid = features::avoid_av1(&self.settings, &self.gl_renderer);
+        let file = {
+            let p = self.yt_prefetch.iter().find(|p| p.url == path)?;
+            let usable = p.ready.load(Ordering::Acquire) && p.format == format && p.at.elapsed() < crate::ytlist::PREFETCH_MAX_AGE && !p.bad && p.file.is_file();
+            if !usable {
+                dbg_t("yt prefetch not usable (not ready / stale / format changed / failed before)");
+                return None;
+            }
+            p.file.clone()
+        };
+        if !self.yt_bitrates.contains_key(path) {
+            if let Ok(j) = std::fs::read(&file) {
+                let tiers = crate::netstat::parse_format_bitrates(&j, avoid);
+                if !tiers.is_empty() {
+                    self.yt_bitrates.insert(path.to_path_buf(), tiers);
+                }
+            }
         }
         // 無法直接開(直播等):讓 yt-dlp 讀結果檔。ytdl-raw-options 是整串取代,要連同原本的固定參數一起給
-        let raw = format!("{},load-info-json={}", ytdl_raw_base(), mpv_escape(&p.file.to_string_lossy()));
+        let raw = format!("{},load-info-json={}", ytdl_raw_base(), mpv_escape(&file.to_string_lossy()));
         self.yt_prefetch_used = Some(path.to_path_buf());
         dbg_t("yt prefetch used (load-info-json)");
-        Some(LoadPlan::Hook(format!("access-references=yes,ytdl-raw-options={}", mpv_escape(&raw))))
+        Some(LoadPlan::Hook(format!(
+            "access-references=yes,{},stream-lavf-o={},ytdl-raw-options={}",
+            features::stream_cache_opts(self.net.pause_wait),
+            mpv_escape(&features::lavf_opts(&[])),
+            mpv_escape(&raw)
+        )))
     }
 
     // -----------------------------------------------------------------------
@@ -416,15 +450,18 @@ impl App {
         let mut go = false;
         let mut cancel = false;
         let first = !self.url_focused;
-        egui::Window::new(t!("開啟網址", "Open URL"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("開啟網址", "Open URL"),
+            &mut open,
+            460.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
                 ui.label(t!("貼上影片網址:YouTube 等 yt-dlp 支援的網站,或直接的影片連結。", "Paste a video URL: YouTube and other sites yt-dlp supports, or a direct video link."));
                 ui.label(RichText::new(t!("YouTube 播放清單網址(含 list=)會匯入整份清單。", "A YouTube playlist URL (with list=) imports the whole playlist.")).small().weak());
-                let r = ui.add(TextEdit::singleline(&mut self.url_input).desired_width(440.0).hint_text("https://"));
+                let r = ui.add(TextEdit::singleline(&mut self.url_input).desired_width(430.0).hint_text("https://"));
                 if first {
                     r.request_focus();
                     self.url_focused = true;
@@ -433,21 +470,22 @@ impl App {
                     go = true;
                 }
                 if self.ytdlp.is_none() {
-                    ui.label(
-                        RichText::new(t!("找不到 yt-dlp:只能播放直接的影片連結。要看 YouTube,請重新執行 build.bat 下載 yt-dlp。", "yt-dlp not found: only direct video links can be played. To watch YouTube, run build.bat again to download yt-dlp."))
-                            .small()
-                            .color(ACCENT),
+                    crate::ui_kit::warn(
+                        ui,
+                        t!("找不到 yt-dlp:只能播放直接的影片連結。要看 YouTube,請重新執行 build.bat 下載 yt-dlp。", "yt-dlp not found: only direct video links can be played. To watch YouTube, run build.bat again to download yt-dlp."),
                     );
                 }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(t!("開啟", "Open")).clicked() {
+                    if crate::ui_kit::primary_button(ui, t!("開啟", "Open")).clicked() {
                         go = true;
                     }
-                    if ui.button(t!("取消", "Cancel")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("取消", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
         if go {
             let u = self.url_input.clone();
             if is_url(&u) {

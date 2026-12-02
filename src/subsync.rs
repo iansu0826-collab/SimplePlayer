@@ -163,15 +163,17 @@ impl App {
             return;
         }
         let mut open = true;
-        let screen = ctx.content_rect();
         let speed = self.sub_speed();
         let mut act: Option<&str> = None;
-        egui::Window::new(t!("字幕時間調整", "Subtitle timing"))
-            .open(&mut open)
-            .pivot(Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .resizable(false)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("字幕時間調整", "Subtitle timing"),
+            &mut open,
+            380.0,
+            None,
+            crate::ui_kit::DialogPos::TopRight,
+            false,
+            |ui| {
                 ui.label(RichText::new(tf!("字幕延遲 {:+.2} 秒  ·  速度 ×{speed:.4}", "Subtitle delay {:+.2} s  ·  speed ×{speed:.4}", self.sub_delay)).strong());
                 ui.horizontal(|ui| {
                     for (label, d) in [("-1", -1.0), ("-0.5", -0.5), ("-0.1", -0.1), ("+0.1", 0.1), ("+0.5", 0.5), ("+1", 1.0)] {

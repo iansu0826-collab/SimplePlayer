@@ -200,10 +200,10 @@ impl App {
     pub(crate) fn transform_menu(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(t!("旋轉", "Rotate")).strong());
         ui.horizontal(|ui| {
-            if ui.button("↺ 90°").on_hover_text(t!("逆時針 (Shift+R)", "Counter-clockwise (Shift+R)")).clicked() {
+            if ui.button("-90°").on_hover_text(t!("逆時針 (Shift+R)", "Counter-clockwise (Shift+R)")).clicked() {
                 self.rotate_by(-90);
             }
-            if ui.button("↻ 90°").on_hover_text(t!("順時針 (R)", "Clockwise (R)")).clicked() {
+            if ui.button("+90°").on_hover_text(t!("順時針 (R)", "Clockwise (R)")).clicked() {
                 self.rotate_by(90);
             }
             if ui.add_enabled(self.rotate != 0, egui::Button::new(t!("重設", "Reset"))).clicked() {

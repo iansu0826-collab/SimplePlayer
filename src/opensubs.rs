@@ -449,13 +449,16 @@ impl App {
         let mut open = true;
         let mut search = false;
         let mut dl: Option<Hit> = None;
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("線上搜尋字幕(OpenSubtitles)", "Search subtitles online (OpenSubtitles)"))
-            .open(&mut open)
-            .pivot(Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .default_width(460.0)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("線上搜尋字幕(OpenSubtitles)", "Search subtitles online (OpenSubtitles)"),
+            &mut open,
+            470.0,
+            None,
+            crate::ui_kit::DialogPos::TopRight,
+            true,
+            |ui| {
+                let pal = crate::theme::palette(ui);
                 if self.os_key().is_none() {
                     ui.label(t!("需要 OpenSubtitles.com 的 API 金鑰(免費):", "An OpenSubtitles.com API key (free) is required:"));
                     ui.label(RichText::new(t!("到 opensubtitles.com 註冊並登入 → 個人頁面的「API Consumers」→ 新增一個應用程式,複製它的 API Key。", "Sign up and log in at opensubtitles.com → 'API Consumers' on your profile page → create an application and copy its API Key.")).small());
@@ -513,6 +516,13 @@ impl App {
                     if let Some(b) = self.os.busy {
                         ui.spinner();
                         ui.label(b);
+                        if ui.small_button(t!("取消", "Cancel")).clicked() {
+                            self.os.busy = None;
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            self.os.tx = tx;
+                            self.os.rx = rx;
+                            self.os.status = t!("已取消", "Cancelled").into();
+                        }
                     }
                 });
                 if !self.os.status.is_empty() {
@@ -525,7 +535,7 @@ impl App {
                             let lang = LANGS.iter().find(|(k, _)| *k == h.lang).map(|(_, n)| crate::i18n::tr(n)).unwrap_or(&h.lang);
                             ui.label(RichText::new(lang).strong());
                             if h.hash_match {
-                                ui.label(RichText::new(t!("符合檔案", "Matches file")).small().color(Color32::from_rgb(90, 200, 120)))
+                                ui.label(RichText::new(t!("符合檔案", "Matches file")).small().color(pal.success))
                                     .on_hover_text(t!("檔案雜湊完全相同:時間軸應該吻合", "Identical file hash: the timing should match"));
                             }
                             if h.machine {

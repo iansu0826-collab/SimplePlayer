@@ -1,0 +1,2549 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SimplePlayer v1.5.0 — 介面重新設計互動原型 (U0)</title>
+  <style>
+    :root {
+      --background: #0F1115;
+      --foreground: #EBEEF5;
+      --card: #181B22;
+      --border: #2B303C;
+      --muted-foreground: #949DB0;
+      --secondary: #242934;
+      --primary: #FF5252;
+      --primary-foreground: #000000;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+
+    /* Prototype outer shell uses semantic host variables */
+    .proto-shell {
+      min-height: 100vh;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: "Segoe UI", "Microsoft JhengHei UI", system-ui, -apple-system, sans-serif;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .proto-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 14px;
+      font-size: 12px;
+    }
+    .proto-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .proto-label {
+      color: var(--muted-foreground);
+      font-weight: 600;
+      margin-right: 2px;
+      white-space: nowrap;
+    }
+    .proto-pill {
+      background: transparent;
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+      white-space: nowrap;
+    }
+    .proto-pill:hover { background: var(--secondary); }
+    .proto-pill.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+    .swatch-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 0.12s;
+    }
+    .swatch-dot:hover { transform: scale(1.14); }
+    .swatch-dot.active {
+      outline: 2px solid var(--foreground);
+      outline-offset: 2px;
+    }
+
+    /* =====================================================================
+       SimplePlayer v1.5 Design System Scoped Tokens (from design-system.md)
+       ===================================================================== */
+    #sp-viewport-wrap {
+      display: flex;
+      justify-content: center;
+      align-items: stretch;
+      flex: 1;
+      min-height: 560px;
+    }
+
+    #sp-app {
+      --sp-space-0: 4px;
+      --sp-space-1: 8px;
+      --sp-space-2: 16px;
+      --sp-space-3: 24px;
+      --sp-space-4: 32px;
+      --sp-r-sm: 6px;
+      --sp-r-md: 8px;
+      --sp-r-lg: 12px;
+      --sp-fs-xs: 12px;
+      --sp-fs-sm: 13px;
+      --sp-fs-md: 15px;
+      --sp-fs-lg: 18px;
+      --sp-fs-xl: 22px;
+      --sp-btn-hit: 36px;
+      --sp-btn-play: 40px;
+      --sp-scrim-alpha: 0.85;
+      --sp-overlay-scrim: rgba(11, 12, 15, 0.85);
+      --sp-overlay-text: #F5F6F8;
+      --sp-overlay-weak: #C2C7D0;
+
+      width: 100%;
+      max-width: 1280px;
+      height: 680px;
+      background: var(--sp-bg);
+      color: var(--sp-text);
+      border: 1px solid var(--sp-border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+      user-select: none;
+      transition: max-width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+      font-size: var(--sp-fs-md);
+    }
+
+    #sp-app.narrow-640 {
+      max-width: 640px;
+    }
+
+    /* Theme Palettes */
+    #sp-app[data-sp-theme="dark"] {
+      --sp-bg: #121316;
+      --sp-surface: #1B1D22;
+      --sp-surface-alt: #24272E;
+      --sp-text: #F3F4F6;
+      --sp-text-weak: #9CA3AF;
+      --sp-border: #323640;
+      --sp-focus: #60A5FA;
+      --sp-success: #34D399;
+      --sp-warning: #FBBF24;
+      --sp-danger: #F87171;
+      --sp-hover-alpha: rgba(255, 255, 255, 0.08);
+    }
+    #sp-app[data-sp-theme="light"] {
+      --sp-bg: #F7F8FA;
+      --sp-surface: #FFFFFF;
+      --sp-surface-alt: #EEF0F4;
+      --sp-text: #111827;
+      --sp-text-weak: #525866;
+      --sp-border: #D5D9E2;
+      --sp-focus: #2563EB;
+      --sp-success: #059669;
+      --sp-warning: #B45309;
+      --sp-danger: #DC2626;
+      --sp-hover-alpha: rgba(17, 24, 39, 0.07);
+    }
+    #sp-app[data-sp-theme="oled"] {
+      --sp-bg: #000000;
+      --sp-surface: #0D0E11;
+      --sp-surface-alt: #17191E;
+      --sp-text: #F5F6F8;
+      --sp-text-weak: #9CA3AF;
+      --sp-border: #2A2D36;
+      --sp-focus: #60A5FA;
+      --sp-success: #34D399;
+      --sp-warning: #FBBF24;
+      --sp-danger: #F87171;
+      --sp-hover-alpha: rgba(255, 255, 255, 0.1);
+    }
+    #sp-app[data-sp-theme="hc"] {
+      --sp-bg: #000000;
+      --sp-surface: #0A0A0A;
+      --sp-surface-alt: #1A1A1A;
+      --sp-text: #FFFFFF;
+      --sp-text-weak: #E5E7EB;
+      --sp-border: #FFFFFF;
+      --sp-focus: #FFEE00;
+      --sp-success: #4ADE80;
+      --sp-warning: #FACC15;
+      --sp-danger: #FF6B6B;
+      --sp-hover-alpha: rgba(255, 255, 255, 0.2);
+    }
+
+    /* Focus visibility (U7 Accessibility) */
+    #sp-app button:focus-visible,
+    #sp-app input:focus-visible,
+    #sp-app select:focus-visible,
+    #sp-app [tabindex="0"]:focus-visible {
+      outline: 2px solid var(--sp-focus) !important;
+      outline-offset: 2px;
+    }
+
+    /* Simulated OS Window Titlebar (hidden in fullscreen) */
+    .sp-win-titlebar {
+      height: 32px;
+      background: var(--sp-surface);
+      border-bottom: 1px solid var(--sp-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px 0 12px;
+      font-size: var(--sp-fs-xs);
+      color: var(--sp-text-weak);
+      flex-shrink: 0;
+    }
+    #sp-app.is-fullscreen .sp-win-titlebar { display: none; }
+
+    .sp-win-dots { display: flex; gap: 4px; align-items: center; }
+    .sp-win-ctrl {
+      width: 28px; height: 24px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 4px; border: none; background: transparent; color: var(--sp-text-weak);
+      cursor: pointer;
+    }
+    .sp-win-ctrl:hover { background: var(--sp-hover-alpha); color: var(--sp-text); }
+
+    /* Main Workspace Area (Video + Docked Playlist) */
+    .sp-workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+      position: relative;
+      overflow: hidden;
+    }
+    .sp-workspace.dock-left { flex-direction: row-reverse; }
+
+    /* Video Stage */
+    .sp-video-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      background: #07080A;
+    }
+
+    .sp-video-canvas {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: default;
+    }
+    .sp-video-bg {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(circle at 28% 35%, rgba(56, 189, 248, 0.24), transparent 52%),
+        radial-gradient(circle at 74% 62%, rgba(244, 63, 94, 0.22), transparent 50%),
+        linear-gradient(135deg, #0B101B 0%, #151E30 50%, #090D14 100%);
+      transition: background 0.3s;
+    }
+    .sp-video-bg.bright-scene {
+      background:
+        radial-gradient(circle at 30% 30%, #FFFFFF, rgba(224, 242, 254, 0.9) 45%, #CBD5E1 100%);
+    }
+
+    /* Simulated subtle film letterbox & subtitle on video */
+    .sp-sim-sub {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(8, 9, 12, 0.72);
+      color: #FFFFFF;
+      padding: 4px 14px;
+      border-radius: 6px;
+      font-size: calc(var(--sp-fs-md) + 2px);
+      text-align: center;
+      pointer-events: none;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+      max-width: 86%;
+      transition: bottom 0.2s;
+    }
+    #sp-app.bar-overlay .sp-sim-sub,
+    #sp-app.is-fullscreen .sp-sim-sub {
+      bottom: 88px;
+    }
+    #sp-app.overlay-idle .sp-sim-sub {
+      bottom: 24px;
+    }
+
+    /* Top Info Bar (always uses overlay_scrim over video!) */
+    .sp-top-bar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      padding: 8px 16px;
+      background: linear-gradient(to bottom, var(--sp-overlay-scrim), rgba(11,12,15,0.0));
+      color: var(--sp-overlay-text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 12;
+      transition: opacity 0.22s;
+    }
+    #sp-app.overlay-idle .sp-top-bar {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /*OSD & Info Overlay (always uses overlay_scrim) */
+    .sp-osd {
+      position: absolute;
+      top: 52px;
+      left: 16px;
+      background: var(--sp-overlay-scrim);
+      color: var(--sp-overlay-text);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: var(--sp-r-md);
+      padding: 6px 12px;
+      font-size: var(--sp-fs-md);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      z-index: 20;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(-4px);
+      transition: opacity 0.16s, transform 0.16s;
+    }
+    .sp-osd.visible { opacity: 1; transform: translateY(0); }
+
+    .sp-info-panel {
+      position: absolute;
+      z-index: 18;
+      background: var(--sp-overlay-scrim);
+      color: var(--sp-overlay-text);
+      border: 1px solid rgba(255,255,255,0.15);
+      border-radius: var(--sp-r-md);
+      padding: 12px 16px;
+      font-size: var(--sp-fs-xs);
+      line-height: 1.6;
+      min-width: 250px;
+      backdrop-filter: blur(8px);
+    }
+    .sp-info-panel.pos-tl { top: 52px; left: 16px; }
+    .sp-info-panel.pos-tr { top: 52px; right: 16px; }
+    .sp-info-panel.pos-bl { bottom: 16px; left: 16px; }
+    .sp-info-panel.pos-br { bottom: 16px; right: 16px; }
+
+    /* Control Panel (Fixed bottom by default; Overlay in fullscreen or when chosen) */
+    .sp-controls-wrap {
+      background: var(--sp-surface);
+      color: var(--sp-text);
+      border-top: 1px solid var(--sp-border);
+      padding: 4px 12px 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 15;
+      flex-shrink: 0;
+      transition: opacity 0.22s, transform 0.22s;
+    }
+    #sp-app.bar-overlay .sp-controls-wrap,
+    #sp-app.is-fullscreen .sp-controls-wrap {
+      position: absolute;
+      left: 12px; right: 12px; bottom: 12px;
+      background: var(--sp-overlay-scrim);
+      color: var(--sp-overlay-text);
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: var(--sp-r-lg);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.48);
+    }
+    #sp-app.bar-overlay.overlay-idle .sp-controls-wrap,
+    #sp-app.is-fullscreen.overlay-idle .sp-controls-wrap {
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+    }
+
+    /* Seekbar (visual 4px -> hover 6px, hit area 20px) */
+    .sp-seek-hit {
+      height: 20px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      position: relative;
+    }
+    .sp-seek-track {
+      width: 100%;
+      height: 4px;
+      background: rgba(128, 134, 148, 0.32);
+      border-radius: 999px;
+      position: relative;
+      transition: height 0.12s;
+    }
+    #sp-app[data-seek-thick="bold"] .sp-seek-track { height: 6px; }
+    .sp-seek-hit:hover .sp-seek-track { height: 6px; }
+    #sp-app[data-seek-thick="bold"] .sp-seek-hit:hover .sp-seek-track { height: 8px; }
+
+    .sp-seek-buf {
+      position: absolute;
+      left: 0; top: 0; bottom: 0;
+      background: rgba(180, 190, 210, 0.42);
+      border-radius: 999px;
+      pointer-events: none;
+    }
+    .sp-seek-ab {
+      position: absolute;
+      top: -2px; bottom: -2px;
+      background: rgba(251, 191, 36, 0.32);
+      border-left: 2px solid var(--sp-warning);
+      border-right: 2px solid var(--sp-warning);
+      pointer-events: none;
+    }
+    .sp-seek-fill {
+      position: absolute;
+      left: 0; top: 0; bottom: 0;
+      background: var(--sp-accent);
+      border-radius: 999px;
+      pointer-events: none;
+    }
+    .sp-seek-chap {
+      position: absolute;
+      top: 0; bottom: 0;
+      width: 2px;
+      background: var(--sp-surface);
+      opacity: 0.85;
+      pointer-events: none;
+    }
+    .sp-seek-bm {
+      position: absolute;
+      top: 50%;
+      width: 6px; height: 6px;
+      margin-top: -3px; margin-left: -3px;
+      border-radius: 999px;
+      background: var(--sp-warning);
+      pointer-events: none;
+    }
+    .sp-seek-thumb {
+      position: absolute;
+      top: 50%;
+      width: 12px; height: 12px;
+      margin-top: -6px; margin-left: -6px;
+      border-radius: 999px;
+      background: var(--sp-accent);
+      box-shadow: 0 0 0 2px #FFFFFF;
+      transform: scale(0);
+      transition: transform 0.12s;
+      pointer-events: none;
+    }
+    .sp-seek-hit:hover .sp-seek-thumb { transform: scale(1); }
+
+    .sp-seek-preview {
+      position: absolute;
+      bottom: 26px;
+      transform: translateX(-50%);
+      background: var(--sp-overlay-scrim);
+      color: var(--sp-overlay-text);
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: var(--sp-r-md);
+      padding: 6px;
+      width: 148px;
+      pointer-events: none;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.45);
+      z-index: 30;
+    }
+    .sp-seek-hit:hover .sp-seek-preview { display: flex; }
+    .sp-seek-thumb-box {
+      width: 100%;
+      height: 74px;
+      border-radius: 4px;
+      background: linear-gradient(135deg, #1E293B, #334155);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: #CBD5E1;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Control Bar Row */
+    .sp-bar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: var(--sp-btn-play);
+    }
+    .sp-zone {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+    .sp-zone-center {
+      flex: 1;
+      justify-content: flex-start;
+      padding-left: 4px;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    /* Buttons (ui_kit.rs equivalents) */
+    .sp-icon-btn {
+      width: var(--sp-btn-hit);
+      height: var(--sp-btn-hit);
+      border-radius: var(--sp-r-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      position: relative;
+      flex-shrink: 0;
+      transition: background 0.12s, color 0.12s;
+    }
+    .sp-icon-btn:hover { background: var(--sp-hover-alpha); }
+    #sp-app.bar-overlay .sp-icon-btn:hover,
+    #sp-app.is-fullscreen .sp-icon-btn:hover,
+    .sp-top-bar .sp-icon-btn:hover {
+      background: rgba(255,255,255,0.14);
+    }
+    .sp-icon-btn.active-state {
+      color: var(--sp-accent);
+    }
+
+    .sp-play-btn {
+      width: var(--sp-btn-play);
+      height: var(--sp-btn-play);
+      border-radius: 999px;
+      border: none;
+      background: var(--sp-accent);
+      color: var(--sp-text-on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.12s, transform 0.08s;
+    }
+    .sp-play-btn:hover { background: var(--sp-accent-hover); }
+    .sp-play-btn:active { transform: scale(0.96); }
+
+    .sp-chip-btn {
+      height: calc(var(--sp-btn-hit) - 4px);
+      padding: 0 8px;
+      border-radius: var(--sp-r-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: inherit;
+      font-size: var(--sp-fs-sm);
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .sp-chip-btn:hover { background: var(--sp-hover-alpha); }
+    #sp-app.bar-overlay .sp-chip-btn:hover,
+    #sp-app.is-fullscreen .sp-chip-btn:hover {
+      background: rgba(255,255,255,0.14);
+    }
+
+    .sp-btn-primary {
+      background: var(--sp-accent);
+      color: var(--sp-text-on-accent);
+      border: 1px solid transparent;
+      border-radius: var(--sp-r-sm);
+      padding: 7px 14px;
+      font-size: var(--sp-fs-md);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sp-btn-primary:hover { background: var(--sp-accent-hover); }
+
+    .sp-btn-secondary {
+      background: var(--sp-surface-alt);
+      color: var(--sp-text);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-sm);
+      padding: 7px 14px;
+      font-size: var(--sp-fs-md);
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sp-btn-secondary:hover { filter: brightness(1.06); }
+
+    .sp-btn-danger {
+      background: transparent;
+      color: var(--sp-danger);
+      border: 1px solid var(--sp-danger);
+      border-radius: var(--sp-r-sm);
+      padding: 6px 12px;
+      font-size: var(--sp-fs-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sp-btn-danger:hover { background: rgba(248, 113, 113, 0.12); }
+
+    .sp-time-readout {
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: var(--sp-fs-sm);
+      white-space: nowrap;
+    }
+
+    .sp-status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: var(--sp-fs-xs);
+      background: var(--sp-surface-alt);
+      border: 1px solid var(--sp-border);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    /* Playlist Panel (Docked Right/Left or Floating) */
+    .sp-playlist {
+      width: 308px;
+      background: var(--sp-surface);
+      border-left: 1px solid var(--sp-border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      z-index: 16;
+    }
+    .sp-workspace.dock-left .sp-playlist {
+      border-left: none;
+      border-right: 1px solid var(--sp-border);
+    }
+    .sp-playlist.is-floating {
+      position: absolute;
+      right: 20px;
+      top: 48px;
+      bottom: 84px;
+      width: 330px;
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-lg);
+      box-shadow: 0 12px 32px rgba(0,0,0,0.48);
+      z-index: 25;
+    }
+    #sp-app.is-fullscreen .sp-playlist:not(.is-floating) {
+      display: none;
+    }
+
+    .sp-pl-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 8px 0 8px;
+      border-bottom: 1px solid var(--sp-border);
+      overflow-x: auto;
+    }
+    .sp-pl-tab {
+      padding: 5px 10px;
+      font-size: var(--sp-fs-xs);
+      border-radius: var(--sp-r-sm) var(--sp-r-sm) 0 0;
+      border: 1px solid transparent;
+      border-bottom: none;
+      background: transparent;
+      color: var(--sp-text-weak);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .sp-pl-tab.active {
+      background: var(--sp-surface-alt);
+      color: var(--sp-text);
+      border-color: var(--sp-border);
+      font-weight: 600;
+    }
+
+    .sp-pl-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .sp-pl-row {
+      min-height: 36px;
+      padding: 4px 6px;
+      border-radius: var(--sp-r-sm);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-size: var(--sp-fs-sm);
+      border: 1px solid transparent;
+      position: relative;
+    }
+    .sp-pl-row:hover { background: var(--sp-hover-alpha); }
+    .sp-pl-row.playing {
+      background: var(--sp-surface-alt);
+      font-weight: 600;
+    }
+    .sp-pl-row.selected {
+      border-color: var(--sp-accent);
+      background: rgba(128, 128, 128, 0.14);
+    }
+    .sp-pl-row.drop-above::before {
+      content: "";
+      position: absolute;
+      left: 4px; right: 4px; top: -2px;
+      height: 2px;
+      background: var(--sp-accent);
+    }
+    .sp-pl-row .row-del {
+      opacity: 0;
+      width: 24px; height: 24px;
+      border: none; background: transparent; color: var(--sp-text-weak);
+      border-radius: 4px; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .sp-pl-row:hover .row-del { opacity: 1; }
+    .sp-pl-row .row-del:hover { color: var(--sp-danger); background: var(--sp-hover-alpha); }
+
+    /* Popovers & Context Menu */
+    .sp-popover {
+      position: absolute;
+      background: var(--sp-surface);
+      color: var(--sp-text);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-md);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+      padding: 8px;
+      z-index: 40;
+      min-width: 210px;
+      font-size: var(--sp-fs-sm);
+    }
+    .sp-menu-item {
+      width: 100%;
+      padding: 6px 10px;
+      border: none;
+      background: transparent;
+      color: var(--sp-text);
+      border-radius: var(--sp-r-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      font-size: var(--sp-fs-sm);
+      text-align: left;
+    }
+    .sp-menu-item:hover { background: var(--sp-hover-alpha); }
+    .sp-kbd {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: var(--sp-fs-xs);
+      color: var(--sp-text-weak);
+      background: var(--sp-surface-alt);
+      border: 1px solid var(--sp-border);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+
+    /* Modal Backdrop & Unified ui_kit::dialog() */
+    .sp-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.48);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .sp-dialog {
+      background: var(--sp-surface);
+      color: var(--sp-text);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-lg);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      max-width: 100%;
+      max-height: 100%;
+      overflow: hidden;
+    }
+    .sp-dialog-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--sp-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: var(--sp-fs-lg);
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    /* Settings Window (U3 & U6) */
+    .sp-settings-dialog {
+      width: 780px;
+      height: 540px;
+    }
+    .sp-settings-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+    .sp-settings-nav {
+      width: 176px;
+      border-right: 1px solid var(--sp-border);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-y: auto;
+      flex-shrink: 0;
+      background: var(--sp-bg);
+    }
+    #sp-app.narrow-640 .sp-settings-nav { width: 132px; }
+    .sp-nav-item {
+      padding: 8px 10px;
+      border-radius: var(--sp-r-sm);
+      border: none;
+      background: transparent;
+      color: var(--sp-text-weak);
+      font-size: var(--sp-fs-md);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .sp-nav-item:hover { background: var(--sp-hover-alpha); color: var(--sp-text); }
+    .sp-nav-item.active {
+      background: var(--sp-surface-alt);
+      color: var(--sp-text);
+      font-weight: 600;
+      box-shadow: inset 3px 0 0 var(--sp-accent);
+    }
+
+    .sp-settings-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--sp-bg);
+    }
+    .sp-settings-search-bar {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--sp-border);
+      background: var(--sp-surface);
+    }
+    .sp-input {
+      width: 100%;
+      background: var(--sp-surface-alt);
+      color: var(--sp-text);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-sm);
+      padding: 6px 10px;
+      font-size: var(--sp-fs-sm);
+    }
+    .sp-settings-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+    }
+    .sp-settings-col {
+      max-width: 640px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .sp-card {
+      background: var(--sp-surface);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-md);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .sp-card-title {
+      font-size: var(--sp-fs-sm);
+      font-weight: 700;
+      color: var(--sp-text-weak);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .sp-setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(128,128,128,0.14);
+    }
+    .sp-setting-row:first-of-type { border-top: none; padding-top: 0; }
+    .sp-segmented {
+      display: inline-flex;
+      background: var(--sp-surface-alt);
+      border: 1px solid var(--sp-border);
+      border-radius: var(--sp-r-sm);
+      padding: 2px;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+    .sp-seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--sp-text-weak);
+      padding: 4px 9px;
+      font-size: var(--sp-fs-xs);
+      border-radius: calc(var(--sp-r-sm) - 2px);
+      cursor: pointer;
+    }
+    .sp-seg-btn.active {
+      background: var(--sp-accent);
+      color: var(--sp-text-on-accent);
+      font-weight: 600;
+    }
+
+    /* Toggle Switch */
+    .sp-toggle {
+      width: 40px; height: 22px;
+      border-radius: 999px;
+      background: var(--sp-surface-alt);
+      border: 1px solid var(--sp-border);
+      position: relative;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    .sp-toggle.on {
+      background: var(--sp-accent);
+      border-color: var(--sp-accent);
+    }
+    .sp-toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px; left: 2px;
+      width: 16px; height: 16px;
+      border-radius: 999px;
+      background: var(--sp-text);
+      transition: transform 0.14s;
+    }
+    .sp-toggle.on::after {
+      transform: translateX(18px);
+      background: var(--sp-text-on-accent);
+    }
+
+    /* Reset pill */
+    .sp-reset-btn {
+      border: 1px solid var(--sp-border);
+      background: var(--sp-surface-alt);
+      color: var(--sp-text-weak);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .sp-reset-btn:hover { color: var(--sp-text); border-color: var(--sp-accent); }
+
+    /* Toast Notification (Undo support) */
+    .sp-toast {
+      position: absolute;
+      left: 50%;
+      bottom: 68px;
+      transform: translateX(-50%);
+      background: var(--sp-overlay-scrim);
+      color: var(--sp-overlay-text);
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: var(--sp-fs-sm);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.45);
+      z-index: 60;
+    }
+    .sp-toast-undo {
+      background: var(--sp-accent);
+      color: var(--sp-text-on-accent);
+      border: none;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: var(--sp-fs-xs);
+      font-weight: 700;
+      cursor: pointer;
+    }
+    mark.sp-hl {
+      background: rgba(251, 191, 36, 0.35);
+      color: inherit;
+      border-radius: 2px;
+      padding: 0 1px;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-shell">
+    <!-- Prototype Inspector Header -->
+    <div class="proto-bar">
+      <div class="proto-group">
+        <span class="proto-label">畫面場景：</span>
+        <button class="proto-pill active" data-scene="normal" onclick="setScene('normal')">標準視窗（預設）</button>
+        <button class="proto-pill" data-scene="fullscreen" onclick="setScene('fullscreen')">全螢幕疊加</button>
+        <button class="proto-pill" data-scene="narrow" onclick="setScene('narrow')">窄視窗 640px（自動收合）</button>
+        <button class="proto-pill" data-scene="empty" onclick="setScene('empty')">空狀態（未開檔）</button>
+        <button class="proto-pill" data-scene="settings" onclick="setScene('settings')">設定視窗（含搜尋）</button>
+        <button class="proto-pill" data-scene="appearance" onclick="setScene('appearance')">外觀與面板編輯器</button>
+        <button class="proto-pill" data-scene="cmd" onclick="setScene('cmd')">指令面板 (Ctrl+K)</button>
+        <button class="proto-pill" data-scene="error" onclick="setScene('error')">白話錯誤視窗</button>
+      </div>
+      <div class="proto-group">
+        <span class="proto-label">主題：</span>
+        <button class="proto-pill active" data-th="dark" onclick="setTheme('dark')">深色</button>
+        <button class="proto-pill" data-th="light" onclick="setTheme('light')">淺色</button>
+        <button class="proto-pill" data-th="oled" onclick="setTheme('oled')">OLED</button>
+        <button class="proto-pill" data-th="hc" onclick="setTheme('hc')">高對比</button>
+        <span class="proto-label" style="margin-left:6px;">強調色：</span>
+        <div id="proto-swatches" class="proto-group"></div>
+        <button class="proto-pill" id="btn-bright-test" onclick="toggleBrightScene()" title="測試淺色主題或亮白影片畫面下，覆蓋層文字依然清晰">亮色影片測試</button>
+        <button class="proto-pill" id="btn-sim-buf" onclick="toggleBuffering()" title="模擬 v1.4 弱網緩衝與自動降畫質狀態">模擬緩衝</button>
+      </div>
+    </div>
+
+    <!-- Simulated SimplePlayer Window -->
+    <div id="sp-viewport-wrap">
+      <div id="sp-app" data-sp-theme="dark" data-seek-thick="thin">
+        <!-- Window Titlebar -->
+        <div class="sp-win-titlebar">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span style="width:10px;height:10px;border-radius:3px;background:var(--sp-accent);display:inline-block;"></span>
+            <span id="win-title-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">簡易播放器 SimplePlayer v1.5 — 01. 葬送的芙莉蓮 OP「勇者」.mkv</span>
+          </div>
+          <div class="sp-win-dots">
+            <span style="font-size:11px;margin-right:6px;opacity:0.75;">提示：影片按右鍵開選單 · 按 Ctrl+K 呼叫指令面板 · 清單可拖曳與復原</span>
+            <button class="sp-win-ctrl" aria-label="最小化">—</button>
+            <button class="sp-win-ctrl" onclick="setScene(state.fullscreen ? 'normal' : 'fullscreen')" aria-label="最大化">▢</button>
+            <button class="sp-win-ctrl" aria-label="關閉">✕</button>
+          </div>
+        </div>
+
+        <!-- Workspace (Video + Docked Playlist) -->
+        <div id="sp-workspace" class="sp-workspace">
+          <!-- Video Column -->
+          <div class="sp-video-col" id="sp-video-col" onmousemove="wakeOverlay()">
+            <!-- Video Canvas -->
+            <div class="sp-video-canvas" id="sp-video-canvas" ondblclick="toggleFullscreen()" oncontextmenu="openContextMenu(event)" onclick="onVideoClick(event)">
+              <div class="sp-video-bg" id="sp-video-bg"></div>
+
+              <!-- Top Info Bar (Overlay Scrim) -->
+              <div class="sp-top-bar" id="sp-top-bar" onclick="event.stopPropagation()">
+                <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+                  <div id="top-media-title" style="font-weight:600;font-size:var(--sp-fs-md);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">01. 葬送的芙莉蓮 OP「勇者」(1080p HEVC FLAC)</div>
+                  <div id="top-media-sub" style="font-size:var(--sp-fs-xs);color:var(--sp-overlay-weak);">本機檔案 · 硬體解碼 d3d11va · 雙語字幕已載入</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                  <button class="sp-icon-btn" onclick="toggleInfoPanel()" title="播放資訊 (I)" aria-label="播放資訊" id="top-btn-info"></button>
+                  <button class="sp-icon-btn" onclick="cyclePin()" id="top-btn-pin" title="最上層顯示" aria-label="最上層顯示"></button>
+                  <button class="sp-icon-btn" onclick="triggerOsd('已切換迷你模式預覽 (M)')" id="top-btn-mini" title="迷你模式 (M)" aria-label="迷你模式"></button>
+                </div>
+              </div>
+
+              <!-- OSD Feedback -->
+              <div class="sp-osd" id="sp-osd"></div>
+
+              <!-- Playback Info Overlay (I) -->
+              <div class="sp-info-panel pos-tl" id="sp-info-panel" style="display:none;" onclick="event.stopPropagation()">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <strong style="font-size:var(--sp-fs-sm);">播放統計資訊</strong>
+                  <button class="sp-win-ctrl" style="color:#fff;" onclick="toggleInfoPanel()">✕</button>
+                </div>
+                <div>視訊：HEVC 1920×1080 @ 23.976 fps (d3d11va)</div>
+                <div>音訊：FLAC 48.0 kHz 2.0ch · 正規化開啟</div>
+                <div>緩衝：已快取 42.5 秒 (18.4 MiB/s) · 掉格 0</div>
+                <div style="color:var(--sp-overlay-weak);margin-top:4px;">位置可於「設定 → 外觀」調整四角</div>
+              </div>
+
+              <!-- Empty State (when no file loaded) -->
+              <div id="sp-empty-state" style="display:none;z-index:14;max-width:480px;width:90%;padding:24px;" onclick="event.stopPropagation()">
+                <div class="sp-card" style="background:var(--sp-overlay-scrim);color:var(--sp-overlay-text);border-color:rgba(255,255,255,0.16);padding:24px;align-items:center;text-align:center;gap:16px;">
+                  <div id="empty-hero-icon" style="width:48px;height:48px;border-radius:12px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;color:var(--sp-accent);"></div>
+                  <div>
+                    <div style="font-size:var(--sp-fs-xl);font-weight:700;margin-bottom:4px;">準備開始播放</div>
+                    <div style="font-size:var(--sp-fs-sm);color:var(--sp-overlay-weak);">拖曳影片、音樂或資料夾到這裡，或按 <span class="sp-kbd">Ctrl+V</span> 直接貼上網址</div>
+                  </div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+                    <button class="sp-btn-primary" onclick="loadSampleMedia()">開啟檔案… (Ctrl+O)</button>
+                    <button class="sp-btn-secondary" style="background:rgba(255,255,255,0.1);color:#fff;border-color:rgba(255,255,255,0.2);" onclick="loadSampleUrl()">貼上網址… (Ctrl+U)</button>
+                  </div>
+                  <div style="width:100%;border-top:1px solid rgba(255,255,255,0.12);padding-top:12px;text-align:left;">
+                    <div style="font-size:var(--sp-fs-xs);color:var(--sp-overlay-weak);margin-bottom:8px;">最近播放（點擊從上次位置繼續）</div>
+                    <div style="display:flex;flex-direction:column;gap:6px;" id="empty-recent-list"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Simulated Video Center Visual & Subtitle -->
+              <div id="sp-playing-visual" style="display:flex;flex-direction:column;align-items:center;gap:8px;z-index:5;pointer-events:none;">
+                <div style="font-size:13px;letter-spacing:0.12em;color:rgba(255,255,255,0.55);background:rgba(0,0,0,0.38);padding:4px 12px;border-radius:999px;">
+                  雙擊畫面切換全螢幕 · 右鍵開啟情境選單
+                </div>
+              </div>
+              <div class="sp-sim-sub" id="sp-sim-sub">「即使旅途結束，那些共同走過的記憶也不會消失。」</div>
+            </div>
+
+            <!-- Bottom Control Panel (Data-Driven U2) -->
+            <div class="sp-controls-wrap" id="sp-controls-wrap" onclick="event.stopPropagation()">
+              <!-- Seekbar -->
+              <div class="sp-seek-hit" id="sp-seek-hit" onmousemove="onSeekHover(event)" onclick="onSeekClick(event)">
+                <div class="sp-seek-track" id="sp-seek-track">
+                  <div class="sp-seek-buf" id="sp-seek-buf" style="width:64%;"></div>
+                  <div class="sp-seek-ab" id="sp-seek-ab" style="display:none;"></div>
+                  <div class="sp-seek-fill" id="sp-seek-fill" style="width:29%;"></div>
+                  <!-- Chapter ticks -->
+                  <div class="sp-seek-chap" style="left:15%;"></div>
+                  <div class="sp-seek-chap" style="left:46%;"></div>
+                  <div class="sp-seek-chap" style="left:82%;"></div>
+                  <!-- Bookmark dots -->
+                  <div id="sp-seek-bookmarks"></div>
+                  <div class="sp-seek-thumb" id="sp-seek-thumb" style="left:29%;"></div>
+                </div>
+                <!-- Thumbnail Hover Preview -->
+                <div class="sp-seek-preview" id="sp-seek-preview">
+                  <div class="sp-seek-thumb-box">
+                    <span id="seek-prev-chap">Ch.02 主歌段落</span>
+                  </div>
+                  <span id="seek-prev-time" class="sp-time-readout" style="font-size:12px;font-weight:600;">07:02</span>
+                </div>
+              </div>
+
+              <!-- Control Bar 3-Zone Row -->
+              <div class="sp-bar-row" id="sp-bar-row">
+                <div class="sp-zone" id="bar-zone-left"></div>
+                <div class="sp-zone sp-zone-center" id="bar-zone-center"></div>
+                <div class="sp-zone" id="bar-zone-right"></div>
+              </div>
+            </div>
+
+            <!-- Active Popover Container (Tracks / Speed / Quality / Chapters / More) -->
+            <div class="sp-popover" id="sp-popover" style="display:none;" onclick="event.stopPropagation()"></div>
+          </div>
+
+          <!-- Playlist Panel (U4: Docked Right by default / Left / Floating) -->
+          <aside class="sp-playlist" id="sp-playlist" onclick="event.stopPropagation()">
+            <!-- Header -->
+            <div style="padding:8px 10px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--sp-border);">
+              <div style="display:flex;align-items:center;gap:6px;font-weight:600;font-size:var(--sp-fs-md);">
+                <span>播放清單</span>
+                <span id="pl-count-badge" style="font-size:var(--sp-fs-xs);color:var(--sp-text-weak);font-weight:400;"></span>
+              </div>
+              <div style="display:flex;align-items:center;gap:2px;">
+                <button class="sp-icon-btn" style="width:28px;height:28px;" onclick="cyclePlaylistPos()" id="pl-pos-btn" title="切換位置：右側停靠 / 左側停靠 / 浮動"></button>
+                <button class="sp-icon-btn" style="width:28px;height:28px;" onclick="togglePlaylistSearch()" id="pl-search-btn" title="搜尋清單"></button>
+                <button class="sp-icon-btn" style="width:28px;height:28px;" onclick="togglePlaylist()" title="隱藏清單 (L)">✕</button>
+              </div>
+            </div>
+
+            <!-- Tabs -->
+            <div class="sp-pl-tabs" id="sp-pl-tabs"></div>
+
+            <!-- Optional Search Bar -->
+            <div id="sp-pl-search-wrap" style="display:none;padding:6px 8px;border-bottom:1px solid var(--sp-border);">
+              <input type="text" class="sp-input" id="sp-pl-search-input" placeholder="篩選清單標題…" oninput="renderPlaylist()" />
+            </div>
+
+            <!-- Multi-select Batch Action Bar -->
+            <div id="sp-pl-batch-bar" style="display:none;padding:6px 10px;background:var(--sp-surface-alt);border-bottom:1px solid var(--sp-border);font-size:var(--sp-fs-xs);align-items:center;justify-content:space-between;">
+              <span id="sp-pl-sel-count">已選取 2 項</span>
+              <div style="display:flex;gap:6px;">
+                <button class="sp-reset-btn" onclick="clearSelection()">取消選取</button>
+                <button class="sp-btn-danger" style="padding:2px 8px;font-size:11px;" onclick="removeSelectedItems()">移除所選</button>
+              </div>
+            </div>
+
+            <!-- List Rows -->
+            <div class="sp-pl-list" id="sp-pl-list"></div>
+
+            <!-- Footer -->
+            <div style="padding:6px 10px;border-top:1px solid var(--sp-border);display:flex;align-items:center;justify-content:space-between;font-size:var(--sp-fs-xs);color:var(--sp-text-weak);">
+              <span>拖曳 ⋮⋮ 排序 · Ctrl/Shift 多選</span>
+              <button class="sp-reset-btn" onclick="addDemoTrack()">＋ 新增項目</button>
+            </div>
+          </aside>
+        </div>
+
+        <!-- Video Right-Click Context Menu -->
+        <div class="sp-popover" id="sp-ctx-menu" style="display:none;min-width:228px;" onclick="event.stopPropagation()"></div>
+
+        <!-- Toast Notification (with 10s Undo) -->
+        <div class="sp-toast" id="sp-toast" style="display:none;">
+          <span id="sp-toast-msg">已移除 1 個項目</span>
+          <button class="sp-toast-undo" id="sp-toast-undo-btn" onclick="undoRemove()">復原</button>
+        </div>
+
+        <!-- Modal Backdrop: Settings / Command Palette / Error Dialog -->
+        <div class="sp-backdrop" id="sp-modal-backdrop" style="display:none;" onclick="closeModal()">
+          <!-- 1. Settings Dialog (U3 & U6) -->
+          <div class="sp-dialog sp-settings-dialog" id="modal-settings" style="display:none;" onclick="event.stopPropagation()">
+            <div class="sp-dialog-head">
+              <span>偏好設定</span>
+              <button class="sp-icon-btn" style="width:32px;height:32px;" onclick="closeModal()" aria-label="關閉設定 (Esc)">✕</button>
+            </div>
+            <div class="sp-settings-body">
+              <nav class="sp-settings-nav" id="settings-nav"></nav>
+              <div class="sp-settings-main">
+                <div class="sp-settings-search-bar">
+                  <input type="text" class="sp-input" id="settings-search" placeholder="搜尋所有設定名稱與說明（例如：音量、字幕、圓角、自動降畫質）…" oninput="renderSettingsContent()" />
+                </div>
+                <div class="sp-settings-scroll">
+                  <div class="sp-settings-col" id="settings-content"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Command Palette (Ctrl+K) -->
+          <div class="sp-dialog" id="modal-cmd" style="display:none;width:520px;max-height:440px;" onclick="event.stopPropagation()">
+            <div style="padding:12px;border-bottom:1px solid var(--sp-border);">
+              <input type="text" class="sp-input" id="cmd-input" placeholder="輸入指令名稱或英文關鍵字（如：字幕、speed、一起看、截圖）…" oninput="renderCmdList()" style="font-size:var(--sp-fs-md);padding:8px 12px;" />
+            </div>
+            <div id="cmd-list" style="padding:8px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;max-height:340px;"></div>
+            <div style="padding:6px 12px;border-top:1px solid var(--sp-border);font-size:var(--sp-fs-xs);color:var(--sp-text-weak);display:flex;justify-content:space-between;">
+              <span>最近使用過的動作優先排列</span>
+              <span>Enter 執行 · Esc 關閉</span>
+            </div>
+          </div>
+
+          <!-- 3. Guided Error Dialog (U5) -->
+          <div class="sp-dialog" id="modal-error" style="display:none;width:480px;" onclick="event.stopPropagation()">
+            <div class="sp-dialog-head">
+              <div style="display:flex;align-items:center;gap:8px;color:var(--sp-danger);">
+                <span id="err-title-icon"></span>
+                <span style="color:var(--sp-text);">無法開啟這部網路影片</span>
+              </div>
+              <button class="sp-icon-btn" style="width:32px;height:32px;" onclick="closeModal()">✕</button>
+            </div>
+            <div style="padding:16px;display:flex;flex-direction:column;gap:16px;">
+              <div style="font-size:var(--sp-fs-md);line-height:1.55;">
+                連線至串流來源時逾時，或該影片需要登入帳號權限才能觀看。
+                <div style="font-size:var(--sp-fs-sm);color:var(--sp-text-weak);margin-top:4px;">
+                  建議先重試連線；若為會員限定或年齡限制影片，可至「串流與網路」開啟瀏覽器登入狀態。
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <button class="sp-btn-primary" onclick="closeModal();triggerOsd('正在重新連線並解析串流…')">重試連線</button>
+                <button class="sp-btn-secondary" onclick="openSettingsTab('network')">開啟串流登入設定</button>
+                <button class="sp-btn-secondary" onclick="closeModal();nextTrack()">跳過並播下一部</button>
+              </div>
+              <div style="border-top:1px solid var(--sp-border);padding-top:10px;">
+                <button class="sp-chip-btn" style="padding:0;color:var(--sp-text-weak);" onclick="toggleErrDetail()" id="err-detail-toggle">▸ 顯示技術詳細訊息</button>
+                <div id="err-detail-box" style="display:none;margin-top:8px;background:var(--sp-surface-alt);border:1px solid var(--sp-border);border-radius:var(--sp-r-sm);padding:10px;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--sp-text-weak);">
+                  <div>[ytdirect] HTTP 403 Forbidden on googlevideo.com/videoplayback</div>
+                  <div>[yt-dlp] ERROR: Sign in to confirm your age or membership access</div>
+                  <div>[mpv] loadfile failed: loading failed (code -13)</div>
+                  <div style="margin-top:8px;text-align:right;">
+                    <button class="sp-reset-btn" onclick="triggerOsd('已複製錯誤訊息至剪貼簿')">複製詳細訊息</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 24x24 Hand-crafted Vector Icon Paths (stroke-width 1.75, round caps)
+    // =========================================================================
+    const ICONS = {
+      play: '<polygon points="6,4 20,12 6,20" fill="currentColor"/>',
+      pause: '<rect x="5" y="4" width="5" height="16" rx="1.2" fill="currentColor"/><rect x="14" y="4" width="5" height="16" rx="1.2" fill="currentColor"/>',
+      prev: '<rect x="4" y="5" width="2.4" height="14" rx="1" fill="currentColor"/><polygon points="19,5 8,12 19,19" fill="currentColor"/>',
+      next: '<rect x="17.6" y="5" width="2.4" height="14" rx="1" fill="currentColor"/><polygon points="5,5 16,12 5,19" fill="currentColor"/>',
+      rew5: '<path d="M11 5L7 8.5L11 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 8.5H14a5.5 5.5 0 1 1-4.8 8.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      fwd5: '<path d="M13 5L17 8.5L13 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M16.5 8.5H10a5.5 5.5 0 1 0 4.8 8.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      vol: '<polygon points="3,9 7,9 12,4 12,20 7,15 3,15" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      mute: '<polygon points="3,9 7,9 12,4 12,20 7,15 3,15" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>',
+      sub: '<rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M7 12h4M13 12h4M7 15.5h6M15 15.5h2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      speed: '<path d="M4.5 17.5a8.5 8.5 0 1 1 15 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><path d="M12 13l4.5-4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="13" r="1.6" fill="currentColor"/>',
+      quality: '<rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M7 9.5v5M10.5 9.5v5M7 12h3.5M14 9.5h2a2.2 2.2 0 0 1 0 5h-2v-5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>',
+      chapters: '<path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="18" cy="18" r="2" fill="currentColor"/>',
+      ab: '<path d="M6 8h11a3 3 0 0 1 0 6H7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><polyline points="9,11 6,14 9,17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>',
+      pinOff: '<path d="M9 4h6l1 6 2.5 2v1.5h-13V12L8 10z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M12 13.5V20" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      pinPlay: '<path d="M8 4h6l1 6 2 2v1.5H5V12l2-2z" fill="currentColor"/><path d="M11 13.5V19" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><polygon points="16,14 21,17 16,20" fill="currentColor"/>',
+      pinAlways: '<path d="M9 4h6l1 6 2.5 2v1.5h-13V12L8 10z" fill="currentColor"/><path d="M12 13.5V20" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>',
+      list: '<circle cx="5" cy="7" r="1.4" fill="currentColor"/><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="5" cy="17" r="1.4" fill="currentColor"/><path d="M9 7h11M9 12h11M9 17h11" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>',
+      more: '<circle cx="6" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="18" cy="12" r="1.8" fill="currentColor"/>',
+      fs: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+      exitFs: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+      info: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 11v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="8" r="1.1" fill="currentColor"/>',
+      mini: '<rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.75"/><rect x="12" y="11" width="7" height="5.5" rx="1" fill="currentColor"/>',
+      search: '<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+      dock: '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M15 4v16" stroke="currentColor" stroke-width="1.75"/>',
+      drag: '<circle cx="9" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7" r="1.2" fill="currentColor"/><circle cx="9" cy="12" r="1.2" fill="currentColor"/><circle cx="15" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="17" r="1.2" fill="currentColor"/><circle cx="15" cy="17" r="1.2" fill="currentColor"/>',
+      error: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.85"/><path d="M12 7.5v5.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="16.2" r="1.2" fill="currentColor"/>',
+      shot: '<rect x="3" y="6" width="18" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><circle cx="12" cy="12.5" r="3.2" fill="none" stroke="currentColor" stroke-width="1.75"/>',
+      settings: '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>'
+    };
+
+    function svgIcon(name, size = 20) {
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" style="display:block;flex-shrink:0;">${ICONS[name] || ''}</svg>`;
+    }
+
+    // =========================================================================
+    // 2. Theme & Accent Presets (with exact WCAG Luminance auto text_on_accent)
+    // =========================================================================
+    const ACCENTS = [
+      { id: 'coral',   label: '珊瑚紅 (預設)', dark: '#FF5252', darkHov: '#FF6E6E', light: '#D32F2F', lightHov: '#B71C1C' },
+      { id: 'crimson', label: '緋紅',         dark: '#F44336', darkHov: '#EF5350', light: '#C62828', lightHov: '#B71C1C' },
+      { id: 'amber',   label: '琥珀',         dark: '#F59E0B', darkHov: '#FBBF24', light: '#B45309', lightHov: '#92400E' },
+      { id: 'emerald', label: '翡翠',         dark: '#10B981', darkHov: '#34D399', light: '#047857', lightHov: '#065F46' },
+      { id: 'cyan',    label: '青色',         dark: '#06B6D4', darkHov: '#22D3EE', light: '#0E7490', lightHov: '#155E75' },
+      { id: 'blue',    label: '湛藍',         dark: '#3B82F6', darkHov: '#60A5FA', light: '#1D4ED8', lightHov: '#1E40AF' },
+      { id: 'indigo',  label: '靛紫',         dark: '#818CF8', darkHov: '#A5B4FC', light: '#4338CA', lightHov: '#3730A3' },
+      { id: 'rose',    label: '玫瑰',         dark: '#EC4899', darkHov: '#F472B6', light: '#BE185D', lightHov: '#9D174D' }
+    ];
+
+    function relLuminance(hex) {
+      const h = hex.replace('#', '');
+      const rgb = [0, 2, 4].map(i => {
+        const c = parseInt(h.slice(i, i + 2), 16) / 255;
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    }
+
+    // =========================================================================
+    // 3. Application State & Defaults
+    // =========================================================================
+    const DEFAULT_SETTINGS = {
+      theme: 'dark',
+      accentId: 'coral',
+      customAccent: '',
+      radius: 'md',        // sharp | sm | md | lg
+      typeScale: 'md',     // sm | md | lg | xl
+      scrimOpacity: 85,
+      btnSize: 'md',       // sm(32) | md(36) | lg(44)
+      barMode: 'fixed',    // fixed (default!) | overlay
+      plPos: 'right',      // right (default!) | left | float
+      showTopBar: true,
+      seekThick: 'thin',   // thin | bold
+      infoCorner: 'tl',    // tl | tr | bl | br
+      barPreset: 'standard',
+      hwdec: true,
+      autoResume: true,
+      autoDowngrade: true,
+      streamMaxQ: '1080p',
+      bilingualSub: true,
+      audioNorm: true
+    };
+
+    const state = {
+      ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+      scene: 'normal',
+      fullscreen: false,
+      narrow: false,
+      loaded: true,
+      paused: false,
+      muted: false,
+      volume: 82,
+      pos: 252,
+      dur: 1455,
+      speed: 1.0,
+      quality: '1080p',
+      subTrack: '繁體中文 + 日文雙語',
+      audioTrack: '日語 (FLAC 2.0)',
+      ab: [null, null],
+      bookmarks: [195, 680, 1120],
+      pinMode: 'off', // off | playing | always
+      plVisible: true,
+      plSearchOpen: false,
+      activePlTab: 0,
+      selectedIds: new Set(),
+      lastClickedIdx: null,
+      undoSnapshot: null,
+      undoTimer: null,
+      bufferingSim: false,
+      brightScene: false,
+      infoOpen: false,
+      sleepMins: 0,
+      watchTogether: false,
+      settingsTab: 'appearance',
+      popoverId: null,
+      barItems: {
+        seekStep: true,
+        volume: true,
+        subAudio: true,
+        speed: true,
+        quality: true,
+        chapters: true,
+        ab: true,
+        shot: false,
+        pin: true
+      }
+    };
+
+    const PLAYLIST_TABS = [
+      {
+        name: '本季動畫',
+        items: [
+          { id: 1, title: '01. 葬送的芙莉蓮 OP「勇者」', dur: '24:15', src: 'local' },
+          { id: 2, title: '02. 迷宮飯 第12話「炎龍」1080p', dur: '24:00', src: 'local' },
+          { id: 3, title: 'Blender Open Movie — Charge (4K HDR)', dur: '04:10', src: 'yt' },
+          { id: 4, title: '久石讓 交響組曲 現場演奏錄音.flac', dur: '08:42', src: 'local' },
+          { id: 5, title: 'Rust GUI 渲染效能實測與字型快取解析', dur: '18:26', src: 'yt' }
+        ]
+      },
+      {
+        name: '稍後觀看',
+        items: [
+          { id: 11, title: 'Lo-Fi 深夜工作音樂合輯 Stream', dur: '直播', src: 'url' },
+          { id: 12, title: '測試短片 — 網路斷線自動重連示範', dur: '06:30', src: 'url' }
+        ]
+      }
+    ];
+    let playingItemId = 1;
+
+    const COMMANDS = [
+      { id: 'play', title: '播放 / 暫停', en: 'play pause', key: '空白鍵', recent: true, run: () => togglePlay() },
+      { id: 'sub', title: '切換字幕與音軌面板', en: 'subtitles audio tracks', key: 'S', recent: true, run: () => togglePopover('tracks') },
+      { id: 'appearance', title: '開啟外觀與面板自訂…', en: 'appearance theme customize', key: ',', recent: true, run: () => openSettingsTab('appearance') },
+      { id: 'speed', title: '調整播放速度 (0.25x – 4.0x)', en: 'playback speed rate', key: '[ / ]', recent: false, run: () => togglePopover('speed') },
+      { id: 'pl', title: '顯示 / 隱藏播放清單', en: 'toggle playlist sidebar', key: 'L', recent: false, run: () => togglePlaylist() },
+      { id: 'ab', title: 'A-B 區間循環標記', en: 'ab loop repeat', key: 'A', recent: false, run: () => cycleAb() },
+      { id: 'bm', title: '在目前時間加入書籤', en: 'add bookmark', key: 'B', recent: false, run: () => addBookmarkNow() },
+      { id: 'shot', title: '擷取目前畫面截圖', en: 'screenshot capture', key: 'Shift+S', recent: false, run: () => triggerOsd('已儲存截圖至 Pictures/SimplePlayer') },
+      { id: 'wt', title: '開啟「一起看」多人同步視窗…', en: 'watch together sync', key: '', recent: false, run: () => { state.watchTogether = !state.watchTogether; renderAll(); triggerOsd(state.watchTogether ? '一起看：已建立房間同步中' : '已結束一起看'); } },
+      { id: 'sleep', title: '設定睡眠定時 (30 分鐘)', en: 'sleep timer', key: '', recent: false, run: () => { state.sleepMins = state.sleepMins ? 0 : 30; renderAll(); triggerOsd(state.sleepMins ? '睡眠定時：30 分鐘後自動暫停' : '已取消睡眠定時'); } },
+      { id: 'info', title: '顯示 / 隱藏播放統計資訊', en: 'playback stats info', key: 'I', recent: false, run: () => toggleInfoPanel() },
+      { id: 'err', title: '檢視錯誤引導視窗示範', en: 'error dialog demo', key: '', recent: false, run: () => setScene('error') }
+    ];
+
+    // =========================================================================
+    // 4. Formatting & Helpers
+    // =========================================================================
+    function fmtTime(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    let osdTimer = null;
+    function triggerOsd(msg) {
+      const el = document.getElementById('sp-osd');
+      el.textContent = msg;
+      el.classList.add('visible');
+      clearTimeout(osdTimer);
+      osdTimer = setTimeout(() => el.classList.remove('visible'), 1800);
+    }
+
+    // =========================================================================
+    // 5. Apply Theme Tokens to #sp-app
+    // =========================================================================
+    function applyTokens() {
+      const app = document.getElementById('sp-app');
+      app.setAttribute('data-sp-theme', state.theme);
+      app.setAttribute('data-seek-thick', state.seekThick);
+
+      const isLight = state.theme === 'light';
+      const preset = ACCENTS.find(a => a.id === state.accentId) || ACCENTS[0];
+      const accentHex = state.customAccent || (isLight ? preset.light : preset.dark);
+      const accentHov = state.customAccent || (isLight ? preset.lightHov : preset.darkHov);
+      const lum = relLuminance(accentHex);
+      const onAccent = lum > 0.1791 ? '#000000' : '#FFFFFF';
+
+      app.style.setProperty('--sp-accent', accentHex);
+      app.style.setProperty('--sp-accent-hover', accentHov);
+      app.style.setProperty('--sp-text-on-accent', onAccent);
+
+      const radii = {
+        sharp: ['0px', '0px', '0px'],
+        sm: ['4px', '6px', '8px'],
+        md: ['6px', '8px', '12px'],
+        lg: ['10px', '12px', '16px']
+      }[state.radius];
+      app.style.setProperty('--sp-r-sm', radii[0]);
+      app.style.setProperty('--sp-r-md', radii[1]);
+      app.style.setProperty('--sp-r-lg', radii[2]);
+
+      // Discrete type scale lookup (never continuous!)
+      const scales = {
+        sm: ['11px', '12px', '13.5px', '16px', '20px'],
+        md: ['12px', '13px', '15px', '18px', '22px'],
+        lg: ['13px', '14.5px', '16.5px', '20px', '24px'],
+        xl: ['14px', '16px', '18px', '22px', '26px']
+      }[state.typeScale];
+      app.style.setProperty('--sp-fs-xs', scales[0]);
+      app.style.setProperty('--sp-fs-sm', scales[1]);
+      app.style.setProperty('--sp-fs-md', scales[2]);
+      app.style.setProperty('--sp-fs-lg', scales[3]);
+      app.style.setProperty('--sp-fs-xl', scales[4]);
+
+      const hitSizes = { sm: ['32px', '36px'], md: ['36px', '40px'], lg: ['44px', '48px'] }[state.btnSize];
+      app.style.setProperty('--sp-btn-hit', hitSizes[0]);
+      app.style.setProperty('--sp-btn-play', hitSizes[1]);
+
+      const alpha = (state.scrimOpacity / 100).toFixed(2);
+      app.style.setProperty('--sp-overlay-scrim', `rgba(11, 12, 15, ${alpha})`);
+
+      app.classList.toggle('is-fullscreen', state.fullscreen);
+      app.classList.toggle('narrow-640', state.narrow);
+      app.classList.toggle('bar-overlay', state.barMode === 'overlay');
+
+      document.querySelectorAll('[data-th]').forEach(b => b.classList.toggle('active', b.dataset.th === state.theme));
+      renderSwatches();
+    }
+
+    function renderSwatches() {
+      const wrap = document.getElementById('proto-swatches');
+      const isLight = state.theme === 'light';
+      wrap.innerHTML = ACCENTS.map(a => {
+        const col = isLight ? a.light : a.dark;
+        const active = !state.customAccent && state.accentId === a.id ? 'active' : '';
+        return `<button class="swatch-dot ${active}" style="background:${col};" title="${a.label}" onclick="setAccent('${a.id}')"></button>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // 6. Pure Function Control Bar Layout (`layout_bar` width-based collapse)
+    // =========================================================================
+    function computeBarLayout(availWidth) {
+      // Base mandatory controls: Prev(36) + Play(40) + Next(36) + Time(62) + Playlist(36) + More(36) + Fullscreen(36) + gaps(~48) = ~330px
+      let used = 334;
+      const candidates = [
+        { key: 'subAudio', cost: 42, prio: 90 },
+        { key: 'longTime', cost: 48, prio: 85, alwaysCandidate: true },
+        { key: 'volBtn',   cost: 38, prio: 82, enabled: state.barItems.volume },
+        { key: 'volSlider',cost: 86, prio: 72, enabled: state.barItems.volume },
+        { key: 'speed',    cost: 58, prio: 65, enabled: state.barItems.speed },
+        { key: 'quality',  cost: 62, prio: 60, enabled: state.barItems.quality },
+        { key: 'pin',      cost: 38, prio: 50, enabled: state.barItems.pin },
+        { key: 'seekStep', cost: 78, prio: 45, enabled: state.barItems.seekStep },
+        { key: 'chapters', cost: 40, prio: 35, enabled: state.barItems.chapters },
+        { key: 'shot',     cost: 38, prio: 30, enabled: state.barItems.shot },
+        { key: 'ab',       cost: 46, prio: 20, enabled: state.barItems.ab }
+      ];
+
+      const visible = {};
+      const overflowed = [];
+      for (const c of candidates) {
+        if (c.enabled === false) continue;
+        if (used + c.cost <= availWidth) {
+          used += c.cost;
+          visible[c.key] = true;
+        } else {
+          visible[c.key] = false;
+          if (!c.alwaysCandidate) overflowed.push(c.key);
+        }
+      }
+      return { visible, overflowed };
+    }
+
+    function renderControlBar() {
+      const row = document.getElementById('sp-bar-row');
+      const w = row.clientWidth || 860;
+      const { visible, overflowed } = computeBarLayout(w);
+      state._lastOverflow = overflowed;
+
+      // Left Zone: Prev, Play/Pause, Next, [-5/+5], [Volume]
+      const left = document.getElementById('bar-zone-left');
+      let lHtml = `
+        <button class="sp-icon-btn" onclick="prevTrack()" title="上一部 (PageUp)" aria-label="上一部">${svgIcon('prev')}</button>
+        <button class="sp-play-btn" onclick="togglePlay()" title="${state.paused ? '播放' : '暫停'} (空白鍵)" aria-label="${state.paused ? '播放' : '暫停'}">${svgIcon(state.paused ? 'play' : 'pause', 22)}</button>
+        <button class="sp-icon-btn" onclick="nextTrack()" title="下一部 (PageDown)" aria-label="下一部">${svgIcon('next')}</button>
+      `;
+      if (visible.seekStep) {
+        lHtml += `
+          <button class="sp-icon-btn" onclick="seekRel(-5)" title="倒退 5 秒 (←)" aria-label="倒退 5 秒">${svgIcon('rew5')}</button>
+          <button class="sp-icon-btn" onclick="seekRel(5)" title="快轉 5 秒 (→)" aria-label="快轉 5 秒">${svgIcon('fwd5')}</button>
+        `;
+      }
+      if (visible.volBtn) {
+        const isMuted = state.muted || state.volume === 0;
+        lHtml += `<button class="sp-icon-btn" onclick="toggleMute()" title="靜音 (${state.volume}%) (M)" aria-label="靜音">${svgIcon(isMuted ? 'mute' : 'vol')}</button>`;
+      }
+      if (visible.volSlider) {
+        const val = state.muted ? 0 : state.volume;
+        lHtml += `<input type="range" min="0" max="100" value="${val}" oninput="setVolume(this.value)" aria-label="音量滑桿" style="width:76px;accent-color:var(--sp-accent);cursor:pointer;" title="音量 ${val}%" />`;
+      }
+      left.innerHTML = lHtml;
+
+      // Center Zone: Monospace Time + Status Capsules
+      const center = document.getElementById('bar-zone-center');
+      const timeStr = visible.longTime ? `${fmtTime(state.pos)} / ${fmtTime(state.dur)}` : fmtTime(state.pos);
+      let cHtml = `<span class="sp-time-readout" title="${fmtTime(state.pos)} / ${fmtTime(state.dur)}">${timeStr}</span>`;
+      if (state.bufferingSim) {
+        cHtml += `<span class="sp-status-badge" style="color:var(--sp-warning);border-color:var(--sp-warning);" onclick="toggleBuffering()" title="點擊關閉模擬">緩衝中 68% · 網路較慢已暫降 720p</span>`;
+      }
+      if (state.sleepMins > 0) {
+        cHtml += `<span class="sp-status-badge" onclick="state.sleepMins=0;renderControlBar();triggerOsd('已取消睡眠定時')" title="點一下取消">🌙 ${state.sleepMins}:00</span>`;
+      }
+      if (state.watchTogether) {
+        cHtml += `<span class="sp-status-badge" style="color:var(--sp-success);border-color:var(--sp-success);" onclick="triggerOsd('一起看房間：3 人同步觀看中')">● 一起看 (3)</span>`;
+      }
+      center.innerHTML = cHtml;
+
+      // Right Zone: [Sub/Audio] [Speed] [Quality] [Chapters] [A-B] [Shot] [Pin] [Playlist] [More] [Fullscreen]
+      const right = document.getElementById('bar-zone-right');
+      let rHtml = '';
+      if (visible.subAudio) {
+        rHtml += `<button class="sp-icon-btn" onclick="togglePopover('tracks')" title="字幕與音訊 (S)" aria-label="字幕與音訊">${svgIcon('sub')}</button>`;
+      }
+      if (visible.speed) {
+        rHtml += `<button class="sp-chip-btn" onclick="togglePopover('speed')" title="播放速度 ([ / ])">${state.speed.toFixed(2).replace(/\.00$/, '.0')}x</button>`;
+      }
+      if (visible.quality) {
+        rHtml += `<button class="sp-chip-btn" onclick="togglePopover('quality')" title="串流畫質">${state.bufferingSim ? '720p↓' : state.quality}</button>`;
+      }
+      if (visible.chapters) {
+        rHtml += `<button class="sp-icon-btn" onclick="togglePopover('chapters')" title="章節選單" aria-label="章節">${svgIcon('chapters')}</button>`;
+      }
+      if (visible.ab) {
+        const abLabel = state.ab[0] !== null ? (state.ab[1] !== null ? 'A-B' : 'A-') : 'A-B';
+        const abActive = state.ab[0] !== null ? 'color:var(--sp-accent);font-weight:700;' : '';
+        rHtml += `<button class="sp-chip-btn" style="${abActive}" onclick="cycleAb()" title="A-B 循環 (A)：按一次設 A、再按設 B、第三次清除">${abLabel}</button>`;
+      }
+      if (visible.shot) {
+        rHtml += `<button class="sp-icon-btn" onclick="triggerOsd('已儲存截圖 (Shift+S)')" title="截圖 (Shift+S)" aria-label="截圖">${svgIcon('shot')}</button>`;
+      }
+      if (visible.pin) {
+        const pinIcon = state.pinMode === 'always' ? 'pinAlways' : (state.pinMode === 'playing' ? 'pinPlay' : 'pinOff');
+        const pinActive = state.pinMode !== 'off' ? 'active-state' : '';
+        rHtml += `<button class="sp-icon-btn ${pinActive}" onclick="cyclePin()" title="最上層顯示：${pinLabel()}（點擊循環切換）" aria-label="最上層顯示">${svgIcon(pinIcon)}</button>`;
+      }
+
+      rHtml += `<button class="sp-icon-btn ${state.plVisible ? 'active-state' : ''}" onclick="togglePlaylist()" title="播放清單 (L)" aria-label="播放清單">${svgIcon('list')}</button>`;
+      const moreBadge = overflowed.length > 0 ? `<span style="position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:99px;background:var(--sp-accent);"></span>` : '';
+      rHtml += `<button class="sp-icon-btn" onclick="togglePopover('more')" title="更多功能與收合項目${overflowed.length ? `（已自動收納 ${overflowed.length} 項）` : ''}" aria-label="更多功能">${svgIcon('more')}${moreBadge}</button>`;
+      rHtml += `<button class="sp-icon-btn" onclick="toggleFullscreen()" title="${state.fullscreen ? '離開全螢幕' : '全螢幕'} (F / 雙擊畫面)" aria-label="全螢幕">${svgIcon(state.fullscreen ? 'exitFs' : 'fs')}</button>`;
+      right.innerHTML = rHtml;
+
+      // Update Seekbar percentages & markers
+      const pct = Math.min(100, Math.max(0, (state.pos / state.dur) * 100));
+      document.getElementById('sp-seek-fill').style.width = `${pct}%`;
+      document.getElementById('sp-seek-thumb').style.left = `${pct}%`;
+      document.getElementById('sp-seek-buf').style.width = `${Math.min(100, pct + 28)}%`;
+
+      const abEl = document.getElementById('sp-seek-ab');
+      if (state.ab[0] !== null) {
+        const aPct = (state.ab[0] / state.dur) * 100;
+        const bPct = state.ab[1] !== null ? (state.ab[1] / state.dur) * 100 : pct;
+        abEl.style.display = 'block';
+        abEl.style.left = `${Math.min(aPct, bPct)}%`;
+        abEl.style.width = `${Math.max(0.5, Math.abs(bPct - aPct))}%`;
+      } else {
+        abEl.style.display = 'none';
+      }
+
+      document.getElementById('sp-seek-bookmarks').innerHTML = state.bookmarks.map(t => {
+        const bp = (t / state.dur) * 100;
+        return `<div class="sp-seek-bm" style="left:${bp}%;"></div>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // 7. Popovers & Right-Click Context Menu
+    // =========================================================================
+    function togglePopover(id) {
+      const pop = document.getElementById('sp-popover');
+      if (state.popoverId === id && pop.style.display !== 'none') {
+        pop.style.display = 'none';
+        state.popoverId = null;
+        return;
+      }
+      state.popoverId = id;
+      pop.style.display = 'block';
+      pop.style.right = '14px';
+      pop.style.bottom = state.barMode === 'overlay' || state.fullscreen ? '86px' : '74px';
+
+      if (id === 'tracks') {
+        pop.innerHTML = `
+          <div style="font-weight:700;padding:4px 8px;color:var(--sp-text-weak);font-size:12px;">字幕軌道</div>
+          ${['繁體中文 + 日文雙語', '繁體中文 (ASS 內封)', '關閉字幕'].map(s => `
+            <button class="sp-menu-item" onclick="state.subTrack='${s}';closePopovers();triggerOsd('字幕：${s}')">
+              <span>${state.subTrack === s ? '✓ ' : '　'}${s}</span>
+            </button>
+          `).join('')}
+          <div style="border-top:1px solid var(--sp-border);margin:6px 0;"></div>
+          <div style="font-weight:700;padding:4px 8px;color:var(--sp-text-weak);font-size:12px;">音訊軌道</div>
+          ${['日語 (FLAC 2.0)', '國語配音 (AAC 2.0)'].map(a => `
+            <button class="sp-menu-item" onclick="state.audioTrack='${a}';closePopovers();triggerOsd('音軌：${a}')">
+              <span>${state.audioTrack === a ? '✓ ' : '　'}${a}</span>
+            </button>
+          `).join('')}
+          <div style="border-top:1px solid var(--sp-border);margin:6px 0;"></div>
+          <button class="sp-menu-item" onclick="closePopovers();triggerOsd('開啟載入外部字幕檔對話框…')"><span>載入外部字幕檔…</span></button>
+          <button class="sp-menu-item" onclick="openSettingsTab('sub')"><span>字幕樣式與雙語翻譯設定…</span></button>
+        `;
+      } else if (id === 'speed') {
+        pop.innerHTML = `
+          <div style="font-weight:700;padding:4px 8px;color:var(--sp-text-weak);font-size:12px;">播放速度</div>
+          ${[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0].map(sp => `
+            <button class="sp-menu-item" onclick="state.speed=${sp};closePopovers();renderControlBar();triggerOsd('速度：${sp}x')">
+              <span>${state.speed === sp ? '✓ ' : '　'}${sp.toFixed(2).replace(/\.00$/, '.0')}x</span>
+              ${sp === 1.0 ? '<span class="sp-kbd">預設</span>' : ''}
+            </button>
+          `).join('')}
+        `;
+      } else if (id === 'quality') {
+        pop.innerHTML = `
+          <div style="font-weight:700;padding:4px 8px;color:var(--sp-text-weak);font-size:12px;">串流畫質上限</div>
+          ${['2160p (4K)', '1440p', '1080p', '720p', '480p'].map(q => {
+            const code = q.split(' ')[0];
+            return `<button class="sp-menu-item" onclick="state.quality='${code}';state.bufferingSim=false;closePopovers();renderControlBar();triggerOsd('畫質上限：${q}')">
+              <span>${state.quality === code ? '✓ ' : '　'}${q}</span>
+            </button>`;
+          }).join('')}
+        `;
+      } else if (id === 'chapters') {
+        const chs = [
+          { t: 0, name: '01  前奏 Intro' },
+          { t: 218, name: '02  主歌段落 Verse' },
+          { t: 669, name: '03  副歌高潮 Chorus' },
+          { t: 1193, name: '04  片尾 Ending' }
+        ];
+        pop.innerHTML = `
+          <div style="font-weight:700;padding:4px 8px;color:var(--sp-text-weak);font-size:12px;">章節跳轉</div>
+          ${chs.map(c => `
+            <button class="sp-menu-item" onclick="state.pos=${c.t};closePopovers();renderControlBar();triggerOsd('章節：${c.name}')">
+              <span>${c.name}</span><span class="sp-kbd">${fmtTime(c.t)}</span>
+            </button>
+          `).join('')}
+        `;
+      } else if (id === 'more') {
+        const ov = state._lastOverflow || [];
+        let ovHtml = '';
+        if (ov.length > 0) {
+          ovHtml += `<div style="font-weight:700;padding:4px 8px;color:var(--sp-accent);font-size:11px;">窄視窗自動收合項目 (${ov.length})</div>`;
+          if (ov.includes('volSlider') || ov.includes('volBtn')) {
+            ovHtml += `<div style="padding:6px 10px;display:flex;align-items:center;gap:8px;"><span>音量</span><input type="range" min="0" max="100" value="${state.volume}" oninput="setVolume(this.value)" style="flex:1;accent-color:var(--sp-accent);"/></div>`;
+          }
+          if (ov.includes('subAudio')) ovHtml += `<button class="sp-menu-item" onclick="togglePopover('tracks')"><span>字幕與音訊…</span><span class="sp-kbd">S</span></button>`;
+          if (ov.includes('speed')) ovHtml += `<button class="sp-menu-item" onclick="togglePopover('speed')"><span>播放速度 (${state.speed}x) ▸</span></button>`;
+          if (ov.includes('quality')) ovHtml += `<button class="sp-menu-item" onclick="togglePopover('quality')"><span>串流畫質 (${state.quality}) ▸</span></button>`;
+          if (ov.includes('chapters')) ovHtml += `<button class="sp-menu-item" onclick="togglePopover('chapters')"><span>章節選單 ▸</span></button>`;
+          if (ov.includes('ab')) ovHtml += `<button class="sp-menu-item" onclick="cycleAb();closePopovers()"><span>A-B 區間循環</span><span class="sp-kbd">A</span></button>`;
+          if (ov.includes('pin')) ovHtml += `<button class="sp-menu-item" onclick="cyclePin();closePopovers()"><span>最上層：${pinLabel()}</span></button>`;
+          ovHtml += `<div style="border-top:1px solid var(--sp-border);margin:6px 0;"></div>`;
+        }
+        pop.innerHTML = `
+          ${ovHtml}
+          <button class="sp-menu-item" onclick="closePopovers();openCmdPalette()"><span>指令面板（搜尋所有動作）…</span><span class="sp-kbd">Ctrl+K</span></button>
+          <button class="sp-menu-item" onclick="closePopovers();openSettingsTab('play')"><span>偏好設定…</span><span class="sp-kbd">,</span></button>
+          <button class="sp-menu-item" onclick="closePopovers();openSettingsTab('appearance')"><span>自訂外觀與操作面板…</span></button>
+          <div style="border-top:1px solid var(--sp-border);margin:6px 0;"></div>
+          <button class="sp-menu-item" onclick="closePopovers();addBookmarkNow()"><span>在目前時間加入書籤</span><span class="sp-kbd">B</span></button>
+          <button class="sp-menu-item" onclick="closePopovers();state.watchTogether=!state.watchTogether;renderControlBar();triggerOsd('已切換「一起看」同步狀態')"><span>一起看（多人同步）…</span></button>
+          <button class="sp-menu-item" onclick="closePopovers();state.sleepMins=state.sleepMins?0:30;renderControlBar();triggerOsd(state.sleepMins?'已設定 30 分鐘睡眠定時':'已取消睡眠定時')"><span>睡眠定時 (${state.sleepMins ? '進行中' : '關閉'})</span></button>
+        `;
+      }
+    }
+
+    function openContextMenu(e) {
+      e.preventDefault();
+      closePopovers();
+      const appRect = document.getElementById('sp-app').getBoundingClientRect();
+      const menu = document.getElementById('sp-ctx-menu');
+      menu.style.display = 'block';
+      const x = Math.min(e.clientX - appRect.left, appRect.width - 240);
+      const y = Math.min(e.clientY - appRect.top, appRect.height - 310);
+      menu.style.left = `${Math.max(8, x)}px`;
+      menu.style.top = `${Math.max(8, y)}px`;
+      menu.innerHTML = `
+        <button class="sp-menu-item" onclick="closePopovers();togglePlay()"><span>${state.paused ? '播放' : '暫停'}</span><span class="sp-kbd">空白鍵</span></button>
+        <div style="border-top:1px solid var(--sp-border);margin:4px 0;"></div>
+        <button class="sp-menu-item" onclick="closePopovers();loadSampleMedia()"><span>開啟檔案…</span><span class="sp-kbd">Ctrl+O</span></button>
+        <button class="sp-menu-item" onclick="closePopovers();loadSampleUrl()"><span>開啟網址…</span><span class="sp-kbd">Ctrl+U</span></button>
+        <div style="border-top:1px solid var(--sp-border);margin:4px 0;"></div>
+        <button class="sp-menu-item" onclick="closePopovers();togglePopover('tracks')"><span>字幕與音軌 ▸</span><span class="sp-kbd">S</span></button>
+        <button class="sp-menu-item" onclick="closePopovers();togglePopover('speed')"><span>播放速度 (${state.speed}x) ▸</span></button>
+        <button class="sp-menu-item" onclick="closePopovers();triggerOsd('已儲存截圖')"><span>截圖</span><span class="sp-kbd">Shift+S</span></button>
+        <button class="sp-menu-item" onclick="closePopovers();addBookmarkNow()"><span>在此處加入書籤</span><span class="sp-kbd">B</span></button>
+        <button class="sp-menu-item" onclick="closePopovers();toggleInfoPanel()"><span>播放統計資訊</span><span class="sp-kbd">I</span></button>
+        <div style="border-top:1px solid var(--sp-border);margin:4px 0;"></div>
+        <button class="sp-menu-item" onclick="closePopovers();openSettingsTab('play')"><span>偏好設定…</span><span class="sp-kbd">,</span></button>
+      `;
+    }
+
+    function closePopovers() {
+      document.getElementById('sp-popover').style.display = 'none';
+      document.getElementById('sp-ctx-menu').style.display = 'none';
+      state.popoverId = null;
+    }
+
+    // =========================================================================
+    // 8. Playlist Rendering, Multi-Select, Drag-and-Drop & 10s Undo Toast
+    // =========================================================================
+    let dragSrcIdx = null;
+
+    function renderPlaylist() {
+      const ws = document.getElementById('sp-workspace');
+      const pl = document.getElementById('sp-playlist');
+      pl.style.display = state.plVisible ? 'flex' : 'none';
+      ws.classList.toggle('dock-left', state.plPos === 'left');
+      pl.classList.toggle('is-floating', state.plPos === 'float');
+
+      document.getElementById('pl-pos-btn').innerHTML = svgIcon('dock', 16);
+      document.getElementById('pl-search-btn').innerHTML = svgIcon('search', 16);
+      document.getElementById('sp-pl-search-wrap').style.display = state.plSearchOpen ? 'block' : 'none';
+
+      const curTab = PLAYLIST_TABS[state.activePlTab];
+      document.getElementById('pl-count-badge').textContent = `(${curTab.items.length})`;
+
+      // Tabs
+      document.getElementById('sp-pl-tabs').innerHTML = PLAYLIST_TABS.map((tab, idx) => {
+        const hasPlaying = tab.items.some(it => it.id === playingItemId);
+        return `<button class="sp-pl-tab ${idx === state.activePlTab ? 'active' : ''}" onclick="switchPlTab(${idx})" ondblclick="renamePlTab(${idx})" title="雙擊重新命名分頁">
+          ${hasPlaying ? '<span style="color:var(--sp-accent);">▶</span>' : ''}
+          <span>${tab.name}</span>
+        </button>`;
+      }).join('') + `<button class="sp-pl-tab" onclick="addPlTab()" title="新增清單分頁">＋</button>`;
+
+      // Batch selection bar
+      const batchBar = document.getElementById('sp-pl-batch-bar');
+      if (state.selectedIds.size > 1) {
+        batchBar.style.display = 'flex';
+        document.getElementById('sp-pl-sel-count').textContent = `已多選 ${state.selectedIds.size} 項`;
+      } else {
+        batchBar.style.display = 'none';
+      }
+
+      // Filter & Highlight
+      const q = (document.getElementById('sp-pl-search-input').value || '').trim().toLowerCase();
+      const listEl = document.getElementById('sp-pl-list');
+      const filtered = curTab.items.map((it, idx) => ({ it, idx })).filter(({ it }) => !q || it.title.toLowerCase().includes(q));
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `
+          <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--sp-text-weak);">
+            <div>${q ? '找不到符合的項目' : '此播放清單目前是空的'}</div>
+            <button class="sp-btn-secondary" style="font-size:12px;padding:5px 10px;" onclick="addDemoTrack()">＋ 加入範例媒體</button>
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(({ it, idx }) => {
+        const isPlaying = it.id === playingItemId && state.loaded;
+        const isSel = state.selectedIds.has(it.id);
+        const srcBadge = it.src === 'yt' ? 'YT' : (it.src === 'url' ? 'URL' : '本機');
+        let titleHtml = it.title;
+        if (q) {
+          const i = it.title.toLowerCase().indexOf(q);
+          if (i >= 0) {
+            titleHtml = it.title.slice(0, i) + `<mark class="sp-hl">${it.title.slice(i, i + q.length)}</mark>` + it.title.slice(i + q.length);
+          }
+        }
+        return `
+          <div class="sp-pl-row ${isPlaying ? 'playing' : ''} ${isSel ? 'selected' : ''}"
+               draggable="true"
+               ondragstart="onPlDragStart(event, ${idx})"
+               ondragover="onPlDragOver(event)"
+               ondragleave="onPlDragLeave(event)"
+               ondrop="onPlDrop(event, ${idx})"
+               onclick="onPlRowClick(event, ${idx}, ${it.id})"
+               ondblclick="playItem(${it.id}, '${it.title.replace(/'/g, "\\'")}')"
+               title="${it.title}（雙擊播放 · Ctrl/Shift 多選 · 拖曳排序）">
+            <span style="color:var(--sp-text-weak);cursor:grab;opacity:0.65;">${svgIcon('drag', 14)}</span>
+            <span style="width:20px;text-align:center;font-size:12px;color:${isPlaying ? 'var(--sp-accent)' : 'var(--sp-text-weak)'};">
+              ${isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
+            </span>
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${titleHtml}</span>
+            <span style="font-size:10px;padding:1px 4px;border-radius:3px;background:var(--sp-surface-alt);color:var(--sp-text-weak);">${srcBadge}</span>
+            <span class="sp-time-readout" style="font-size:11px;color:var(--sp-text-weak);">${it.dur}</span>
+            <button class="row-del" onclick="event.stopPropagation();removeSingleItem(${it.id})" title="移除項目" aria-label="移除">✕</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function onPlRowClick(e, idx, id) {
+      const items = PLAYLIST_TABS[state.activePlTab].items;
+      if (e.shiftKey && state.lastClickedIdx !== null) {
+        const [a, b] = [Math.min(state.lastClickedIdx, idx), Math.max(state.lastClickedIdx, idx)];
+        for (let i = a; i <= b; i++) state.selectedIds.add(items[i].id);
+      } else if (e.ctrlKey || e.metaKey) {
+        if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+        else state.selectedIds.add(id);
+        state.lastClickedIdx = idx;
+      } else {
+        state.selectedIds.clear();
+        state.selectedIds.add(id);
+        state.lastClickedIdx = idx;
+      }
+      renderPlaylist();
+    }
+
+    function onPlDragStart(e, idx) { dragSrcIdx = idx; e.dataTransfer.effectAllowed = 'move'; }
+    function onPlDragOver(e) { e.preventDefault(); e.currentTarget.classList.add('drop-above'); }
+    function onPlDragLeave(e) { e.currentTarget.classList.remove('drop-above'); }
+    function onPlDrop(e, targetIdx) {
+      e.preventDefault();
+      e.currentTarget.classList.remove('drop-above');
+      if (dragSrcIdx === null || dragSrcIdx === targetIdx) return;
+      const items = PLAYLIST_TABS[state.activePlTab].items;
+      const [moved] = items.splice(dragSrcIdx, 1);
+      items.splice(targetIdx, 0, moved);
+      dragSrcIdx = null;
+      renderPlaylist();
+      triggerOsd('已更新播放清單排序');
+    }
+
+    function removeByIds(idsToRemove) {
+      const curTab = PLAYLIST_TABS[state.activePlTab];
+      state.undoSnapshot = {
+        tabIdx: state.activePlTab,
+        items: JSON.parse(JSON.stringify(curTab.items))
+      };
+      curTab.items = curTab.items.filter(it => !idsToRemove.has(it.id));
+      state.selectedIds.clear();
+      renderPlaylist();
+      showUndoToast(`已移除 ${idsToRemove.size} 個項目`);
+    }
+    function removeSingleItem(id) { removeByIds(new Set([id])); }
+    function removeSelectedItems() { if (state.selectedIds.size) removeByIds(new Set(state.selectedIds)); }
+    function clearSelection() { state.selectedIds.clear(); renderPlaylist(); }
+
+    function showUndoToast(msg) {
+      const t = document.getElementById('sp-toast');
+      document.getElementById('sp-toast-msg').textContent = msg;
+      t.style.display = 'flex';
+      clearTimeout(state.undoTimer);
+      state.undoTimer = setTimeout(() => { t.style.display = 'none'; }, 10000);
+    }
+    function undoRemove() {
+      if (!state.undoSnapshot) return;
+      PLAYLIST_TABS[state.undoSnapshot.tabIdx].items = state.undoSnapshot.items;
+      state.undoSnapshot = null;
+      document.getElementById('sp-toast').style.display = 'none';
+      renderPlaylist();
+      triggerOsd('已復原清單項目');
+    }
+
+    // =========================================================================
+    // 9. Settings Window (Left Vertical Nav + Cross-Tab Search + Reset + Appearance)
+    // =========================================================================
+    const SETTINGS_TABS = [
+      { id: 'play',       label: '播放',       icon: 'play' },
+      { id: 'video',      label: '畫面',       icon: 'fs' },
+      { id: 'audio',      label: '聲音',       icon: 'vol' },
+      { id: 'sub',        label: '字幕',       icon: 'sub' },
+      { id: 'network',    label: '串流與網路', icon: 'quality' },
+      { id: 'appearance', label: '外觀與自訂', icon: 'settings' },
+      { id: 'keys',       label: '快捷鍵',     icon: 'chapters' }
+    ];
+
+    function renderSettingsNav() {
+      document.getElementById('settings-nav').innerHTML = SETTINGS_TABS.map(t => `
+        <button class="sp-nav-item ${state.settingsTab === t.id ? 'active' : ''}" onclick="state.settingsTab='${t.id}';document.getElementById('settings-search').value='';renderSettingsNav();renderSettingsContent();">
+          ${svgIcon(t.icon, 17)}
+          <span>${t.label}</span>
+        </button>
+      `).join('');
+    }
+
+    function settingRowHtml({ title, desc, modified, onReset, controlHtml }) {
+      return `
+        <div class="sp-setting-row">
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:var(--sp-fs-md);display:flex;align-items:center;gap:8px;">
+              <span>${title}</span>
+              ${modified ? `<button class="sp-reset-btn" onclick="${onReset}" title="重設回預設值">↺ 重設</button>` : ''}
+            </div>
+            <div style="font-size:var(--sp-fs-sm);color:var(--sp-text-weak);margin-top:2px;">${desc}</div>
+          </div>
+          <div style="flex-shrink:0;display:flex;align-items:center;gap:8px;">${controlHtml}</div>
+        </div>
+      `;
+    }
+
+    function renderSettingsContent() {
+      const q = (document.getElementById('settings-search').value || '').trim().toLowerCase();
+      const box = document.getElementById('settings-content');
+
+      // Searchable declarative setting entries across tabs
+      const allRows = [
+        {
+          tab: 'appearance', group: '主題與顏色',
+          title: '主題模式', desc: '支援深色、淺色、OLED 純黑與高對比；影片覆蓋層一律維持深底確保清晰',
+          modified: state.theme !== DEFAULT_SETTINGS.theme,
+          onReset: "setTheme('dark');renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['dark','深色'],['light','淺色'],['oled','OLED'],['hc','高對比']].map(([k,l]) => `<button class="sp-seg-btn ${state.theme===k?'active':''}" onclick="setTheme('${k}');renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '主題與顏色',
+          title: '強調色（Accent）', desc: '套用於主播放鍵、進度條與啟用標記；文字色依 WCAG 對比自動切換黑白',
+          modified: state.accentId !== DEFAULT_SETTINGS.accentId || !!state.customAccent,
+          onReset: "state.customAccent='';setAccent('coral');renderSettingsContent()",
+          ctrl: `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${ACCENTS.map(a => `<button class="swatch-dot ${!state.customAccent && state.accentId===a.id?'active':''}" style="background:${state.theme==='light'?a.light:a.dark};" title="${a.label}" onclick="setAccent('${a.id}');renderSettingsContent()"></button>`).join('')}
+            <input type="color" value="${state.customAccent || '#FF5252'}" onchange="state.customAccent=this.value;applyTokens();renderSettingsContent()" title="自訂強調色" style="width:24px;height:24px;border:none;background:transparent;cursor:pointer;" />
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '主題與顏色',
+          title: '元件圓角大小', desc: '統一套用至所有按鈕、輸入框、卡片與對話框',
+          modified: state.radius !== DEFAULT_SETTINGS.radius,
+          onReset: "state.radius='md';applyTokens();renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['sharp','無'],['sm','小'],['md','中 (預設)'],['lg','大']].map(([k,l]) => `<button class="sp-seg-btn ${state.radius===k?'active':''}" onclick="state.radius='${k}';applyTokens();renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '字型與縮放',
+          title: '文字大小階梯（離散值）', desc: '僅查表切換離散字級，避免字型圖集持續膨脹',
+          modified: state.typeScale !== DEFAULT_SETTINGS.typeScale,
+          onReset: "state.typeScale='md';applyTokens();renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['sm','小'],['md','標準'],['lg','大'],['xl','特大']].map(([k,l]) => `<button class="sp-seg-btn ${state.typeScale===k?'active':''}" onclick="state.typeScale='${k}';applyTokens();renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '版面配置',
+          title: '播放清單位置', desc: '停靠時影片區自動縮放不遮擋；浮動時疊於畫面之上',
+          modified: state.plPos !== DEFAULT_SETTINGS.plPos,
+          onReset: "state.plPos='right';renderPlaylist();renderControlBar();renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['right','停靠右側 (預設)'],['left','停靠左側'],['float','浮動視窗']].map(([k,l]) => `<button class="sp-seg-btn ${state.plPos===k?'active':''}" onclick="state.plPos='${k}';state.plVisible=true;renderPlaylist();renderControlBar();renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '版面配置',
+          title: '視窗模式操作面板', desc: '固定在下方不遮擋畫面（預設）；全螢幕時一律自動切換為疊加隱藏',
+          modified: state.barMode !== DEFAULT_SETTINGS.barMode,
+          onReset: "state.barMode='fixed';applyTokens();renderControlBar();renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['fixed','固定在下方 (預設)'],['overlay','疊加並自動隱藏']].map(([k,l]) => `<button class="sp-seg-btn ${state.barMode===k?'active':''}" onclick="state.barMode='${k}';applyTokens();renderControlBar();renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '版面配置',
+          title: '按鈕點擊區大小', desc: '主播放鍵與工具列圖示熱區尺寸（皆符合 WCAG AA ≥ 32px）',
+          modified: state.btnSize !== DEFAULT_SETTINGS.btnSize,
+          onReset: "state.btnSize='md';applyTokens();renderControlBar();renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${[['sm','小 (32px)'],['md','中 (36px)'],['lg','大 (44px)']].map(([k,l]) => `<button class="sp-seg-btn ${state.btnSize===k?'active':''}" onclick="state.btnSize='${k}';applyTokens();renderControlBar();renderSettingsContent()">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'appearance', group: '操作面板按鈕編輯器',
+          title: '面板預設組合', desc: '快速切換精簡、標準或完整按鈕配置，下方可個別微調（主畫面即時同步）',
+          modified: state.barPreset !== 'standard',
+          onReset: "applyBarPreset('standard')",
+          ctrl: `<div class="sp-segmented">
+            ${[['minimal','精簡'],['standard','標準'],['full','完整']].map(([k,l]) => `<button class="sp-seg-btn ${state.barPreset===k?'active':''}" onclick="applyBarPreset('${k}')">${l}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'play', group: '播放行為',
+          title: '自動從上次位置續播', desc: '開啟曾播放過的檔案或網址時，自動跳至上次離開的時間點',
+          modified: state.autoResume !== DEFAULT_SETTINGS.autoResume,
+          onReset: "state.autoResume=true;renderSettingsContent()",
+          ctrl: `<button class="sp-toggle ${state.autoResume?'on':''}" onclick="state.autoResume=!state.autoResume;renderSettingsContent()" aria-label="自動續播"></button>`
+        },
+        {
+          tab: 'video', group: '解碼與畫面',
+          title: '硬體加速解碼 (d3d11va)', desc: '降低高解析度 HEVC / AV1 影片的 CPU 使用率',
+          modified: state.hwdec !== DEFAULT_SETTINGS.hwdec,
+          onReset: "state.hwdec=true;renderSettingsContent()",
+          ctrl: `<button class="sp-toggle ${state.hwdec?'on':''}" onclick="state.hwdec=!state.hwdec;renderSettingsContent()" aria-label="硬體解碼"></button>`
+        },
+        {
+          tab: 'audio', group: '音量與動態範圍',
+          title: '音量正規化（防止爆音）', desc: '自動平衡不同影片之間的音量落差',
+          modified: state.audioNorm !== DEFAULT_SETTINGS.audioNorm,
+          onReset: "state.audioNorm=true;renderSettingsContent()",
+          ctrl: `<button class="sp-toggle ${state.audioNorm?'on':''}" onclick="state.audioNorm=!state.audioNorm;renderSettingsContent()" aria-label="音量正規化"></button>`
+        },
+        {
+          tab: 'sub', group: '字幕與翻譯',
+          title: '預設啟用雙語字幕對照', desc: '有對應語言時同時顯示主字幕與次要原文',
+          modified: state.bilingualSub !== DEFAULT_SETTINGS.bilingualSub,
+          onReset: "state.bilingualSub=true;renderSettingsContent()",
+          ctrl: `<button class="sp-toggle ${state.bilingualSub?'on':''}" onclick="state.bilingualSub=!state.bilingualSub;renderSettingsContent()" aria-label="雙語字幕"></button>`
+        },
+        {
+          tab: 'network', group: '串流與弱網強化 (v1.4)',
+          title: '網速不足時自動暫降畫質', desc: '頻繁緩衝停頓時暫時調降解析度，網速穩定後自動恢復（不覆寫預設值）',
+          modified: state.autoDowngrade !== DEFAULT_SETTINGS.autoDowngrade,
+          onReset: "state.autoDowngrade=true;renderSettingsContent()",
+          ctrl: `<button class="sp-toggle ${state.autoDowngrade?'on':''}" onclick="state.autoDowngrade=!state.autoDowngrade;renderSettingsContent()" aria-label="自動降畫質"></button>`
+        },
+        {
+          tab: 'network', group: '串流與弱網強化 (v1.4)',
+          title: '預設最高串流畫質', desc: '開啟 YouTube 或網路串流時的預設目標畫質',
+          modified: state.streamMaxQ !== DEFAULT_SETTINGS.streamMaxQ,
+          onReset: "state.streamMaxQ='1080p';renderSettingsContent()",
+          ctrl: `<div class="sp-segmented">
+            ${['2160p','1080p','720p'].map(q => `<button class="sp-seg-btn ${state.streamMaxQ===q?'active':''}" onclick="state.streamMaxQ='${q}';renderSettingsContent()">${q}</button>`).join('')}
+          </div>`
+        },
+        {
+          tab: 'keys', group: '鍵盤快捷鍵',
+          title: '指令面板快捷鍵', desc: '隨時列出並搜尋播放器所有功能動作',
+          modified: false, onReset: '',
+          ctrl: `<span class="sp-kbd">Ctrl + K</span>`
+        }
+      ];
+
+      const matched = allRows.filter(r => {
+        if (q) return r.title.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q) || r.group.toLowerCase().includes(q);
+        return r.tab === state.settingsTab;
+      });
+
+      if (matched.length === 0) {
+        box.innerHTML = `<div class="sp-card" style="text-align:center;color:var(--sp-text-weak);padding:32px;">找不到包含「${q}」的設定項目</div>`;
+        return;
+      }
+
+      // Group into cards
+      const groups = new Map();
+      for (const r of matched) {
+        const gKey = q ? `${SETTINGS_TABS.find(t=>t.id===r.tab)?.label} · ${r.group}` : r.group;
+        if (!groups.has(gKey)) groups.set(gKey, []);
+        groups.get(gKey).push(r);
+      }
+
+      let html = '';
+      for (const [gTitle, rows] of groups.entries()) {
+        let extra = '';
+        if (gTitle.includes('操作面板按鈕編輯器')) {
+          const toggles = [
+            ['seekStep', '倒退/快轉 5s'], ['volume', '音量與滑桿'], ['subAudio', '字幕/音訊'],
+            ['speed', '速度'], ['quality', '畫質'], ['chapters', '章節'],
+            ['ab', 'A-B 循環'], ['shot', '截圖按鈕'], ['pin', '最上層釘選']
+          ];
+          extra = `<div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:6px;">
+            ${toggles.map(([k, lbl]) => `
+              <label style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:var(--sp-r-sm);background:var(--sp-surface-alt);border:1px solid var(--sp-border);font-size:12px;cursor:pointer;">
+                <input type="checkbox" ${state.barItems[k] ? 'checked' : ''} onchange="state.barItems['${k}']=this.checked;state.barPreset='custom';renderControlBar();renderSettingsContent()" style="accent-color:var(--sp-accent);" />
+                <span>${lbl}</span>
+              </label>
+            `).join('')}
+          </div>`;
+        }
+        html += `<div class="sp-card">
+          <div class="sp-card-title">${gTitle}</div>
+          ${rows.map(r => settingRowHtml({ title: r.title, desc: r.desc, modified: r.modified, onReset: r.onReset, controlHtml: r.ctrl })).join('')}
+          ${extra}
+        </div>`;
+      }
+
+      if (!q && state.settingsTab === 'appearance') {
+        html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 2px;">
+          <div style="display:flex;gap:8px;">
+            <button class="sp-btn-secondary" style="font-size:12px;padding:5px 10px;" onclick="triggerOsd('已匯出 appearance.json')">匯出外觀 JSON…</button>
+            <button class="sp-btn-secondary" style="font-size:12px;padding:5px 10px;" onclick="triggerOsd('已載入外觀設定檔')">匯入外觀 JSON…</button>
+          </div>
+          <button class="sp-btn-danger" onclick="resetAllAppearance()">重設所有外觀設定</button>
+        </div>`;
+      }
+      box.innerHTML = html;
+    }
+
+    function applyBarPreset(preset) {
+      state.barPreset = preset;
+      if (preset === 'minimal') {
+        Object.assign(state.barItems, { seekStep: false, volume: true, subAudio: true, speed: false, quality: false, chapters: false, ab: false, shot: false, pin: false });
+      } else if (preset === 'standard') {
+        Object.assign(state.barItems, { seekStep: true, volume: true, subAudio: true, speed: true, quality: true, chapters: true, ab: true, shot: false, pin: true });
+      } else {
+        Object.assign(state.barItems, { seekStep: true, volume: true, subAudio: true, speed: true, quality: true, chapters: true, ab: true, shot: true, pin: true });
+      }
+      renderControlBar();
+      renderSettingsContent();
+    }
+
+    function resetAllAppearance() {
+      Object.assign(state, {
+        theme: 'dark', accentId: 'coral', customAccent: '', radius: 'md',
+        typeScale: 'md', btnSize: 'md', barMode: 'fixed', plPos: 'right', seekThick: 'thin'
+      });
+      applyBarPreset('standard');
+      applyTokens();
+      renderAll();
+      triggerOsd('已恢復所有預設外觀設定');
+    }
+
+    // =========================================================================
+    // 10. Command Palette (Ctrl+K)
+    // =========================================================================
+    function openCmdPalette() {
+      openModal('modal-cmd');
+      const inp = document.getElementById('cmd-input');
+      inp.value = '';
+      renderCmdList();
+      setTimeout(() => inp.focus(), 20);
+    }
+
+    function renderCmdList() {
+      const q = (document.getElementById('cmd-input').value || '').trim().toLowerCase();
+      const matched = COMMANDS.filter(c => !q || c.title.toLowerCase().includes(q) || c.en.includes(q));
+      const list = document.getElementById('cmd-list');
+      if (!matched.length) {
+        list.innerHTML = `<div style="padding:20px;text-align:center;color:var(--sp-text-weak);">沒有符合「${q}」的動作</div>`;
+        return;
+      }
+      list.innerHTML = matched.map(c => `
+        <button class="sp-menu-item" onclick="closeModal();execCmd('${c.id}')">
+          <span style="display:flex;align-items:center;gap:8px;">
+            ${c.recent && !q ? '<span style="font-size:10px;color:var(--sp-accent);border:1px solid var(--sp-accent);border-radius:4px;padding:0 4px;">最近</span>' : ''}
+            <span>${c.title}</span>
+          </span>
+          ${c.key ? `<span class="sp-kbd">${c.key}</span>` : ''}
+        </button>
+      `).join('');
+    }
+
+    function execCmd(id) {
+      const c = COMMANDS.find(x => x.id === id);
+      if (c) { c.recent = true; c.run(); }
+    }
+
+    // =========================================================================
+    // 11. Scenes, Modals & Playback Interactions
+    // =========================================================================
+    function openModal(modalId) {
+      closePopovers();
+      document.getElementById('sp-modal-backdrop').style.display = 'flex';
+      ['modal-settings', 'modal-cmd', 'modal-error'].forEach(id => {
+        document.getElementById(id).style.display = id === modalId ? 'flex' : 'none';
+      });
+    }
+    function closeModal() {
+      document.getElementById('sp-modal-backdrop').style.display = 'none';
+    }
+    function openSettingsTab(tabId) {
+      state.settingsTab = tabId;
+      openModal('modal-settings');
+      renderSettingsNav();
+      renderSettingsContent();
+    }
+
+    function setScene(scene) {
+      state.scene = scene;
+      document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('active', b.dataset.scene === scene));
+      closeModal();
+      closePopovers();
+
+      state.fullscreen = (scene === 'fullscreen');
+      state.narrow = (scene === 'narrow');
+      state.loaded = (scene !== 'empty');
+
+      if (scene === 'settings') {
+        state.loaded = true;
+        openSettingsTab('play');
+      } else if (scene === 'appearance') {
+        state.loaded = true;
+        openSettingsTab('appearance');
+      } else if (scene === 'cmd') {
+        state.loaded = true;
+        openCmdPalette();
+      } else if (scene === 'error') {
+        state.loaded = true;
+        openModal('modal-error');
+      }
+      applyTokens();
+      renderAll();
+    }
+
+    function setTheme(th) { state.theme = th; applyTokens(); }
+    function setAccent(id) { state.accentId = id; state.customAccent = ''; applyTokens(); }
+    function toggleBrightScene() {
+      state.brightScene = !state.brightScene;
+      document.getElementById('sp-video-bg').classList.toggle('bright-scene', state.brightScene);
+      document.getElementById('btn-bright-test').classList.toggle('active', state.brightScene);
+    }
+    function toggleBuffering() {
+      state.bufferingSim = !state.bufferingSim;
+      document.getElementById('btn-sim-buf').classList.toggle('active', state.bufferingSim);
+      renderControlBar();
+    }
+
+    function togglePlay() {
+      if (!state.loaded) { loadSampleMedia(); return; }
+      state.paused = !state.paused;
+      renderControlBar();
+      triggerOsd(state.paused ? '已暫停' : '播放中');
+    }
+    function seekRel(d) {
+      state.pos = Math.min(state.dur, Math.max(0, state.pos + d));
+      renderControlBar();
+      triggerOsd(`${d > 0 ? '+' : ''}${d} 秒 (${fmtTime(state.pos)})`);
+    }
+    function toggleMute() {
+      state.muted = !state.muted;
+      renderControlBar();
+      triggerOsd(state.muted ? '已靜音' : `音量 ${state.volume}%`);
+    }
+    function setVolume(v) {
+      state.volume = Number(v);
+      state.muted = state.volume === 0;
+      renderControlBar();
+    }
+    function cycleAb() {
+      if (state.ab[0] === null) { state.ab = [state.pos, null]; triggerOsd(`已設 A 點 (${fmtTime(state.pos)})`); }
+      else if (state.ab[1] === null) { state.ab = [state.ab[0], Math.min(state.dur, state.pos + 180)]; triggerOsd('A-B 區間循環啟用'); }
+      else { state.ab = [null, null]; triggerOsd('已清除 A-B 循環'); }
+      renderControlBar();
+    }
+    function addBookmarkNow() {
+      state.bookmarks.push(state.pos);
+      renderControlBar();
+      triggerOsd(`已在 ${fmtTime(state.pos)} 加入書籤`);
+    }
+    function pinLabel() {
+      return state.pinMode === 'always' ? '永遠最上層' : (state.pinMode === 'playing' ? '播放時最上層' : '不置頂');
+    }
+    function cyclePin() {
+      const order = ['off', 'playing', 'always'];
+      state.pinMode = order[(order.indexOf(state.pinMode) + 1) % 3];
+      renderTopBar();
+      renderControlBar();
+      triggerOsd(`最上層顯示：${pinLabel()}`);
+    }
+    function toggleFullscreen() {
+      state.fullscreen = !state.fullscreen;
+      applyTokens();
+      renderControlBar();
+      triggerOsd(state.fullscreen ? '全螢幕疊加模式（閒置自動淡出）' : '已返回視窗模式');
+    }
+    function togglePlaylist() {
+      state.plVisible = !state.plVisible;
+      if (state.fullscreen && state.plVisible) state.plPos = 'float';
+      renderPlaylist();
+      setTimeout(renderControlBar, 30);
+    }
+    function cyclePlaylistPos() {
+      const order = ['right', 'left', 'float'];
+      state.plPos = order[(order.indexOf(state.plPos) + 1) % 3];
+      renderPlaylist();
+      setTimeout(renderControlBar, 30);
+      const names = { right: '停靠右側', left: '停靠左側', float: '浮動視窗' };
+      triggerOsd(`播放清單位置：${names[state.plPos]}`);
+    }
+    function togglePlaylistSearch() {
+      state.plSearchOpen = !state.plSearchOpen;
+      renderPlaylist();
+      if (state.plSearchOpen) setTimeout(() => document.getElementById('sp-pl-search-input').focus(), 20);
+    }
+    function switchPlTab(i) { state.activePlTab = i; state.selectedIds.clear(); renderPlaylist(); }
+    function addPlTab() {
+      PLAYLIST_TABS.push({ name: `新清單 ${PLAYLIST_TABS.length + 1}`, items: [] });
+      state.activePlTab = PLAYLIST_TABS.length - 1;
+      renderPlaylist();
+    }
+    function renamePlTab(i) {
+      const n = prompt('重新命名清單分頁：', PLAYLIST_TABS[i].name);
+      if (n && n.trim()) { PLAYLIST_TABS[i].name = n.trim(); renderPlaylist(); }
+    }
+    function addDemoTrack() {
+      const cur = PLAYLIST_TABS[state.activePlTab];
+      const id = Date.now();
+      cur.items.push({ id, title: `新增範例影片 #${cur.items.length + 1}.mp4`, dur: '12:30', src: 'local' });
+      renderPlaylist();
+    }
+    function playItem(id, title) {
+      playingItemId = id;
+      state.loaded = true;
+      state.paused = false;
+      state.pos = 15;
+      document.getElementById('top-media-title').textContent = title;
+      document.getElementById('win-title-text').textContent = `簡易播放器 SimplePlayer v1.5 — ${title}`;
+      renderAll();
+      triggerOsd(`開始播放：${title}`);
+    }
+    function prevTrack() {
+      const items = PLAYLIST_TABS[state.activePlTab].items;
+      if (!items.length) return;
+      const idx = Math.max(0, items.findIndex(x => x.id === playingItemId) - 1);
+      playItem(items[idx].id, items[idx].title);
+    }
+    function nextTrack() {
+      const items = PLAYLIST_TABS[state.activePlTab].items;
+      if (!items.length) return;
+      const idx = (items.findIndex(x => x.id === playingItemId) + 1) % items.length;
+      playItem(items[idx].id, items[idx].title);
+    }
+    function loadSampleMedia() {
+      state.loaded = true;
+      state.scene = 'normal';
+      renderAll();
+      triggerOsd('已開啟範例媒體檔案');
+    }
+    function loadSampleUrl() {
+      state.loaded = true;
+      state.scene = 'normal';
+      renderAll();
+      triggerOsd('已解析並開啟網路串流');
+    }
+    function toggleInfoPanel() {
+      state.infoOpen = !state.infoOpen;
+      const p = document.getElementById('sp-info-panel');
+      p.style.display = state.infoOpen ? 'block' : 'none';
+    }
+    function toggleErrDetail() {
+      const b = document.getElementById('err-detail-box');
+      const open = b.style.display === 'none';
+      b.style.display = open ? 'block' : 'none';
+      document.getElementById('err-detail-toggle').textContent = open ? '▾ 隱藏技術詳細訊息' : '▸ 顯示技術詳細訊息';
+    }
+
+    function onSeekHover(e) {
+      const rect = document.getElementById('sp-seek-hit').getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const t = ratio * state.dur;
+      const prev = document.getElementById('sp-seek-preview');
+      prev.style.left = `${Math.min(rect.width - 76, Math.max(76, ratio * rect.width))}px`;
+      document.getElementById('seek-prev-time').textContent = fmtTime(t);
+      document.getElementById('seek-prev-chap').textContent =
+        ratio < 0.15 ? 'Ch.01 前奏 Intro' : (ratio < 0.46 ? 'Ch.02 主歌段落' : (ratio < 0.82 ? 'Ch.03 副歌高潮' : 'Ch.04 片尾 Ending'));
+    }
+    function onSeekClick(e) {
+      const rect = document.getElementById('sp-seek-hit').getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      state.pos = Math.floor(ratio * state.dur);
+      renderControlBar();
+    }
+    function onVideoClick() {
+      closePopovers();
+    }
+
+    // Idle fade simulation in fullscreen / overlay mode
+    let idleTimer = null;
+    function wakeOverlay() {
+      const app = document.getElementById('sp-app');
+      app.classList.remove('overlay-idle');
+      clearTimeout(idleTimer);
+      if (state.fullscreen || state.barMode === 'overlay') {
+        idleTimer = setTimeout(() => {
+          if (!state.paused && !state.popoverId) app.classList.add('overlay-idle');
+        }, 2600);
+      }
+    }
+
+    function renderTopBar() {
+      document.getElementById('sp-top-bar').style.display = (state.loaded && state.showTopBar) ? 'flex' : 'none';
+      document.getElementById('top-btn-info').innerHTML = svgIcon('info', 18);
+      const pinIcon = state.pinMode === 'always' ? 'pinAlways' : (state.pinMode === 'playing' ? 'pinPlay' : 'pinOff');
+      const pinBtn = document.getElementById('top-btn-pin');
+      pinBtn.innerHTML = svgIcon(pinIcon, 18);
+      pinBtn.classList.toggle('active-state', state.pinMode !== 'off');
+      document.getElementById('top-btn-mini').innerHTML = svgIcon('mini', 18);
+    }
+
+    function renderEmptyState() {
+      document.getElementById('sp-empty-state').style.display = state.loaded ? 'none' : 'block';
+      document.getElementById('sp-playing-visual').style.display = state.loaded ? 'flex' : 'none';
+      document.getElementById('sp-sim-sub').style.display = state.loaded ? 'block' : 'none';
+      document.getElementById('empty-hero-icon').innerHTML = svgIcon('play', 26);
+      document.getElementById('err-title-icon').innerHTML = svgIcon('error', 22);
+
+      const recents = [
+        { title: '01. 葬送的芙莉蓮 OP「勇者」.mkv', progress: '04:12 / 24:15', pct: 29 },
+        { title: 'Blender Open Movie — Charge (4K HDR)', progress: '02:45 / 04:10', pct: 66 }
+      ];
+      document.getElementById('empty-recent-list').innerHTML = recents.map(r => `
+        <button onclick="loadSampleMedia()" style="width:100%;text-align:left;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:var(--sp-r-sm);padding:8px 10px;color:#fff;cursor:pointer;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.title}</span>
+            <span class="sp-time-readout" style="color:var(--sp-overlay-weak);font-size:11px;">${r.progress}</span>
+          </div>
+          <div style="height:3px;background:rgba(255,255,255,0.16);border-radius:99px;overflow:hidden;">
+            <div style="width:${r.pct}%;height:100%;background:var(--sp-accent);"></div>
+          </div>
+        </button>
+      `).join('');
+    }
+
+    function renderAll() {
+      renderTopBar();
+      renderEmptyState();
+      renderPlaylist();
+      renderControlBar();
+    }
+
+    // Keyboard shortcuts inside prototype
+    window.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCmdPalette();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closePopovers();
+        closeModal();
+        if (state.fullscreen) setScene('normal');
+        return;
+      }
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+        if (e.key === 'Enter' && document.activeElement.id === 'cmd-input') {
+          const q = document.activeElement.value.trim().toLowerCase();
+          const first = COMMANDS.find(c => !q || c.title.toLowerCase().includes(q) || c.en.includes(q));
+          if (first) { closeModal(); execCmd(first.id); }
+        }
+        return;
+      }
+      if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      else if (e.key.toLowerCase() === 'l') togglePlaylist();
+      else if (e.key.toLowerCase() === 'i') toggleInfoPanel();
+      else if (e.key.toLowerCase() === 'b') addBookmarkNow();
+      else if (e.key.toLowerCase() === 'a') cycleAb();
+      else if (e.key === ',') openSettingsTab('play');
+      else if (e.key.toLowerCase() === 'f') toggleFullscreen();
+    });
+
+    // ResizeObserver for automatic responsive collapse into "More (⋯)"
+    const ro = new ResizeObserver(() => renderControlBar());
+    window.addEventListener('DOMContentLoaded', () => {
+      applyTokens();
+      renderAll();
+      ro.observe(document.getElementById('sp-bar-row'));
+    });
+  </script>
+</body>
+</html>

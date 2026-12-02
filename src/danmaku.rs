@@ -302,21 +302,21 @@ impl crate::App {
 
     /// 「彈幕設定」視窗(和設定視窗一樣出現在右上角)
     pub(crate) fn danmaku_settings_window(&mut self, ctx: &eframe::egui::Context) {
-        use eframe::egui::{self, RichText, Slider, Vec2};
+        use eframe::egui::{self, RichText, Slider};
         if !self.show_danmaku_settings {
             return;
         }
         let mut open = true;
-        let screen = ctx.content_rect();
         let mut changed = false;
-        egui::Window::new(t!("彈幕設定", "Danmaku settings"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .default_width(320.0)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("彈幕設定", "Danmaku settings"),
+            &mut open,
+            340.0,
+            None,
+            crate::ui_kit::DialogPos::TopRight,
+            false,
+            |ui| {
                 let s = &mut self.settings;
                 changed |= ui.checkbox(&mut s.danmaku_show, t!("顯示彈幕 (D)", "Show danmaku (D)")).changed();
                 ui.add_space(4.0);

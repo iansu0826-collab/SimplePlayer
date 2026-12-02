@@ -5,123 +5,10 @@ use super::*;
 use eframe::egui::{Frame, Margin, Modifiers};
 
 // ---------------------------------------------------------------------------
-// 圖示按鈕(自己用向量畫,不依賴字型是否含有對應符號)
+// 圖示按鈕(轉接至 ui_kit::Icon 24×24 向量圖示系統)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Icon {
-    Play,
-    Pause,
-    Prev,
-    Next,
-    VolumeOn,
-    VolumeOff,
-    Fullscreen,
-    ExitFullscreen,
-    List,
-}
-
-pub(crate) fn icon_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let hov = resp.hovered();
-        if hov {
-            ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(30));
-        }
-        let col = if hov { Color32::WHITE } else { Color32::from_gray(215) };
-        let c = rect.center();
-        let p = ui.painter();
-        let poly = |p: &egui::Painter, pts: Vec<Pos2>| {
-            p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
-        };
-        let line = |p: &egui::Painter, pts: Vec<Pos2>, w: f32| {
-            p.add(Shape::line(pts, Stroke::new(w, col)));
-        };
-        let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx, c.y + dy);
-        match icon {
-            Icon::Play => poly(p, vec![pt(-5.0, -8.0), pt(-5.0, 8.0), pt(9.0, 0.0)]),
-            Icon::Pause => {
-                p.rect_filled(Rect::from_min_max(pt(-6.0, -8.0), pt(-2.0, 8.0)), 1.0, col);
-                p.rect_filled(Rect::from_min_max(pt(2.0, -8.0), pt(6.0, 8.0)), 1.0, col);
-            }
-            Icon::Prev => {
-                p.rect_filled(Rect::from_min_max(pt(-8.0, -7.0), pt(-6.0, 7.0)), 0.5, col);
-                poly(p, vec![pt(8.0, -7.0), pt(8.0, 7.0), pt(-5.0, 0.0)]);
-            }
-            Icon::Next => {
-                p.rect_filled(Rect::from_min_max(pt(6.0, -7.0), pt(8.0, 7.0)), 0.5, col);
-                poly(p, vec![pt(-8.0, -7.0), pt(-8.0, 7.0), pt(5.0, 0.0)]);
-            }
-            Icon::VolumeOn | Icon::VolumeOff => {
-                p.rect_filled(Rect::from_min_max(pt(-9.0, -3.0), pt(-5.0, 3.0)), 0.5, col);
-                poly(p, vec![pt(-5.0, -3.0), pt(0.0, -7.0), pt(0.0, 7.0), pt(-5.0, 3.0)]);
-                if icon == Icon::VolumeOn {
-                    for r in [4.0f32, 7.5] {
-                        let pts: Vec<Pos2> = (-5..=5)
-                            .map(|i| {
-                                let a = i as f32 * 0.1 * std::f32::consts::FRAC_PI_2;
-                                pt(1.0 + r * a.cos(), r * a.sin())
-                            })
-                            .collect();
-                        line(p, pts, 1.6);
-                    }
-                } else {
-                    line(p, vec![pt(3.0, -4.0), pt(9.0, 4.0)], 1.8);
-                    line(p, vec![pt(3.0, 4.0), pt(9.0, -4.0)], 1.8);
-                }
-            }
-            Icon::Fullscreen => {
-                for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    line(
-                        p,
-                        vec![pt(sx * 4.0, sy * 9.0), pt(sx * 9.0, sy * 9.0), pt(sx * 9.0, sy * 4.0)],
-                        1.8,
-                    );
-                }
-            }
-            Icon::ExitFullscreen => {
-                for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    line(
-                        p,
-                        vec![pt(sx * 9.0, sy * 4.0), pt(sx * 4.0, sy * 4.0), pt(sx * 4.0, sy * 9.0)],
-                        1.8,
-                    );
-                }
-            }
-            Icon::List => {
-                for dy in [-5.0f32, 0.0, 5.0] {
-                    p.rect_filled(Rect::from_min_max(pt(-8.0, dy - 1.0), pt(8.0, dy + 1.0)), 1.0, col);
-                }
-            }
-        }
-    }
-    resp.on_hover_text(tip)
-}
-
-/// 置頂按鈕(圖釘):不置頂是灰色;播放時置頂是強調色加一個小播放符號;永遠置頂是強調色
-pub(crate) fn pin_button(ui: &mut egui::Ui, mode: &str, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 26.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let hov = resp.hovered();
-        if hov {
-            ui.painter().rect_filled(rect, 4.0, Color32::from_white_alpha(30));
-        }
-        let on = mode != "off";
-        let col = if on { ACCENT } else if hov { Color32::WHITE } else { Color32::from_gray(150) };
-        let p = ui.painter();
-        let c = rect.center() + Vec2::new(-1.0, 0.0);
-        let pt = |x: f32, y: f32| c + Vec2::new(x, y);
-        // 圖釘:頭、托盤、針
-        p.rect_filled(Rect::from_min_max(pt(-3.5, -9.0), pt(3.5, -2.0)), 1.5, col);
-        p.rect_filled(Rect::from_min_max(pt(-6.5, -2.5), pt(6.5, 0.5)), 1.0, col);
-        p.line_segment([pt(0.0, 0.5), pt(0.0, 8.5)], Stroke::new(1.6, col));
-        if mode == "playing" {
-            let b = rect.center() + Vec2::new(8.0, 6.0);
-            p.add(Shape::convex_polygon(vec![b + Vec2::new(-3.0, -4.0), b + Vec2::new(4.0, 0.0), b + Vec2::new(-3.0, 4.0)], col, Stroke::NONE));
-        }
-    }
-    resp.on_hover_text(tip)
-}
+pub(crate) use crate::ui_kit::Icon;
 
 pub(crate) fn key(ctx: &egui::Context, m: Modifiers, k: Key) -> bool {
     ctx.input_mut(|i| i.consume_key(m, k))
@@ -139,6 +26,7 @@ impl App {
     }
 
     pub(crate) fn toggle_pause(&mut self) {
+        self.cancel_stream_retry("user play/pause");
         let np = !self.st.paused;
         self.mpv.set_flag("pause", np);
         self.st.paused = np;
@@ -149,6 +37,7 @@ impl App {
         if !self.st.loaded {
             return;
         }
+        self.net.stalls.on_seek(Instant::now());
         self.mpv.command_async(&["seek", &format!("{secs}"), "relative+exact"]);
         self.osd(tf!("{}{} 秒", "{}{} s", if secs > 0.0 { "+" } else { "" }, secs));
     }
@@ -157,6 +46,7 @@ impl App {
         if !self.st.loaded {
             return;
         }
+        self.net.stalls.on_seek(Instant::now());
         let t = t.max(0.0);
         let flags = if exact { "absolute+exact" } else { "absolute+keyframes" };
         self.mpv.command_async(&["seek", &format!("{t:.3}"), flags]);
@@ -370,6 +260,11 @@ impl App {
                 self.toggle_fullscreen(&ctx);
             }
         }
+        if !mini {
+            resp.context_menu(|ui| {
+                self.video_context_menu_ui(ui);
+            });
+        }
         self.clamp_view(rect);
         self.push_view(rect);
 
@@ -436,21 +331,30 @@ impl App {
             let mut open = true;
             let rows = help(&self.keymap);
             let mut edit = false;
-            egui::Window::new(t!("快捷鍵說明", "Keyboard shortcuts")).open(&mut open).resizable(false).show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 140.0).max(160.0)).show(ui, |ui| {
-                    egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).striped(true).show(ui, |ui| {
-                        for (k, v) in rows {
-                            ui.label(RichText::new(k).monospace());
-                            ui.label(v);
-                            ui.end_row();
-                        }
+            crate::ui_kit::dialog(
+                ctx,
+                t!("快捷鍵說明", "Keyboard shortcuts"),
+                &mut open,
+                460.0,
+                Some(460.0),
+                crate::ui_kit::DialogPos::Center,
+                false,
+                |ui| {
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 160.0).max(160.0)).show(ui, |ui| {
+                        egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).striped(true).show(ui, |ui| {
+                            for (k, v) in rows {
+                                ui.label(RichText::new(k).monospace());
+                                ui.label(v);
+                                ui.end_row();
+                            }
+                        });
                     });
-                });
-                ui.add_space(4.0);
-                if ui.button(t!("自訂快捷鍵…", "Customize shortcuts…")).clicked() {
-                    edit = true;
-                }
-            });
+                    ui.add_space(8.0);
+                    if crate::ui_kit::secondary_button(ui, t!("自訂快捷鍵…", "Customize shortcuts…")).clicked() {
+                        edit = true;
+                    }
+                },
+            );
             if edit {
                 self.show_settings = true;
                 self.settings_tab = crate::settingswin::SettingsTab::Keys;
@@ -458,22 +362,144 @@ impl App {
             self.show_help = open;
         }
         if let Some(msg) = self.error.clone() {
-            let mut close = false;
-            egui::Window::new(t!("無法播放", "Can't play"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_max_width(460.0);
-                    ui.add(egui::Label::new(msg).wrap());
-                    ui.add_space(8.0);
-                    if ui.button(t!("確定", "OK")).clicked() {
-                        close = true;
-                    }
-                });
-            if close {
-                self.error = None;
+            self.guided_error_dialog(ctx, &msg);
+        }
+    }
+
+    /// U5 白話引導式錯誤視窗:標題說明「發生了什麼」+ 建議動作按鈕 + 可展開並可複製的詳細技術訊息
+    fn guided_error_dialog(&mut self, ctx: &egui::Context, raw_msg: &str) {
+        let th = crate::theme::theme(ctx);
+        let pal = th.palette;
+        let is_url = self.cur_path.as_deref().is_some_and(is_url_path)
+            || raw_msg.contains("http")
+            || raw_msg.contains("yt-dlp")
+            || raw_msg.contains("網路")
+            || raw_msg.contains("串流")
+            || raw_msg.contains("stream");
+        let is_json = raw_msg.contains("JSON") || raw_msg.contains("外觀設定檔");
+
+        let headline = if is_json {
+            t!("無法匯入外觀設定檔", "Couldn't import appearance file")
+        } else if is_url {
+            t!("無法開啟這部網路影片", "Couldn't open this online video")
+        } else if self.cur_path.is_some() {
+            t!("無法播放這個檔案", "Couldn't play this file")
+        } else {
+            t!("操作未完成", "Operation couldn't complete")
+        };
+
+        let hint = if is_json {
+            t!(
+                "請確認選擇的是由簡易播放器匯出的 .json 外觀檔案,且檔案內容沒有被截斷。",
+                "Make sure you selected a .json appearance file exported from SimplePlayer."
+            )
+        } else if is_url {
+            t!(
+                "可能是網路連線不穩、影片需要帳號登入權限(年齡或會員限制),或網站格式改版需要更新 yt-dlp。",
+                "The connection may have timed out, the video may require sign-in, or yt-dlp may need an update."
+            )
+        } else {
+            t!(
+                "請確認檔案仍然存在、網路磁碟已連線,且檔案沒有損毀或格式不支援。",
+                "Check that the file still exists, any network drive is connected, and the format is supported."
+            )
+        };
+
+        let (summary_msg, extra_tech) = raw_msg
+            .split_once("\n\n詳細訊息：")
+            .or_else(|| raw_msg.split_once("\n\n詳細訊息:"))
+            .or_else(|| raw_msg.split_once("\n\nDetails:"))
+            .unwrap_or((raw_msg, ""));
+
+        let mut open = true;
+        let mut act = 0u8; // 1=close, 2=retry, 3=next, 4=settings
+        crate::ui_kit::dialog(ctx, headline, &mut open, 480.0, None, crate::ui_kit::DialogPos::Center, false, |ui| {
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                crate::ui_kit::paint_icon(ui.painter(), ir, Icon::Error, pal.danger);
+                ui.add(egui::Label::new(RichText::new(summary_msg.trim()).strong().color(pal.text)).wrap());
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(hint).size(th.type_scale[1]).color(pal.text_weak)).wrap());
+            ui.add_space(14.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if self.cur_path.is_some() && !is_json && crate::ui_kit::primary_button(ui, t!("重試", "Retry")).clicked() {
+                    act = 2;
+                }
+                if self.playlist.len() > 1 && !is_json && crate::ui_kit::secondary_button(ui, t!("下一部", "Next")).clicked() {
+                    act = 3;
+                }
+                if !is_json && crate::ui_kit::secondary_button(ui, t!("開啟設定…", "Open settings…")).clicked() {
+                    act = 4;
+                }
+                if crate::ui_kit::secondary_button(ui, t!("關閉", "Close")).clicked() {
+                    act = 1;
+                }
+            });
+
+            // 可展開的技術詳細訊息 + 複製
+            ui.add_space(8.0);
+            ui.separator();
+            let toggle_lbl = if self.err_details_open {
+                t!("[-] 隱藏詳細訊息", "[-] Hide details")
+            } else {
+                t!("[+] 顯示詳細訊息", "[+] Show details")
+            };
+            if ui.add(egui::Button::new(RichText::new(toggle_lbl).size(th.type_scale[1]).color(pal.text_weak)).frame(false)).clicked() {
+                self.err_details_open = !self.err_details_open;
             }
+            if self.err_details_open {
+                let mut detail = format!("Error: {}", summary_msg.trim());
+                if !extra_tech.trim().is_empty() {
+                    detail.push('\n');
+                    detail.push_str(extra_tech.trim());
+                }
+                if let Some(p) = &self.cur_path {
+                    detail.push_str(&format!("\nPath: {}", p.to_string_lossy()));
+                }
+                if !self.last_errors.is_empty() {
+                    detail.push_str("\n--- mpv / yt-dlp log ---");
+                    for line in &self.last_errors {
+                        detail.push('\n');
+                        detail.push_str(line);
+                    }
+                }
+                egui::Frame::new()
+                    .fill(pal.surface_alt)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(egui::CornerRadius::same(th.radius.sm))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&detail).monospace().size(th.type_scale[0]).color(pal.text_weak)).wrap());
+                        });
+                        ui.add_space(4.0);
+                        if ui.small_button(t!("複製詳細訊息", "Copy details")).clicked() {
+                            ui.ctx().copy_text(detail);
+                            self.osd(t!("已複製錯誤詳細訊息", "Error details copied"));
+                        }
+                    });
+            }
+        });
+
+        if !open || act != 0 {
+            self.error = None;
+            self.err_details_open = false;
+        }
+        match act {
+            2 => self.load_current(),
+            3 => self.next_file(),
+            4 => {
+                self.show_settings = true;
+                self.settings_tab = if is_url {
+                    crate::settingswin::SettingsTab::Network
+                } else {
+                    crate::settingswin::SettingsTab::Play
+                };
+            }
+            _ => {}
         }
     }
 }
@@ -495,6 +521,7 @@ pub(crate) fn help(km: &crate::keymap::Keymap) -> Vec<(String, String)> {
         (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
         (t!("滑鼠中鍵", "Middle click"), t!("重置縮放", "Reset zoom")),
         ("Ctrl+V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
+        (t!("右鍵點擊畫面", "Right-click the video"), t!("開啟情境選單", "Open context menu")),
         (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),
     ] {
         out.push((k.to_string(), v.to_string()));
@@ -531,7 +558,12 @@ impl eframe::App for App {
         self.sleep_tick(&ctx);
         self.remote_tick(&ctx);
         self.wt_tick(&ctx);
-        // 每秒:預先解析上一部 / 下一部、把下一部排進 mpv 的清單
+        self.retry_tick(&ctx);
+        // 緩衝中畫面暫停推進:全螢幕控制列隱藏或視窗閒置時也要定期喚醒以執行卡住看門狗與統計
+        if self.st.loaded && self.st.buffering && !self.st.paused {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // 每秒:預先解析上一部 / 下一部、把下一部排進 mpv 的清單、串流監控與看門狗
         if self.prefetch_tick.elapsed() >= Duration::from_secs(1) {
             self.prefetch_tick = Instant::now();
             if self.st.loaded {
@@ -539,6 +571,7 @@ impl eframe::App for App {
                 self.sponsor_prefetch_next();
                 self.queue_next_tick();
                 self.audio_watchdog();
+                self.net_tick();
             }
         }
         self.af_debug_tick();
@@ -563,6 +596,15 @@ impl eframe::App for App {
             self.tex_id = Some(frame.register_native_glow_texture(self.tex_raw));
         }
 
+        // U1:動態同步主題(含「跟隨系統」自動偵測 Windows 深淺色變更)
+        if self.settings.appearance.theme == "system" && self.sys_theme_last_check.elapsed() >= Duration::from_secs(2) {
+            self.sys_theme_last_check = Instant::now();
+            self.sys_theme_dark = crate::theme::system_prefers_dark(Some(&ctx));
+        }
+        let active_theme = crate::theme::build_theme(&self.settings.appearance, self.sys_theme_dark);
+        crate::theme::apply(&ctx, &active_theme);
+        let pal = active_theme.palette;
+
         self.check_refresh(frame);
         self.hwnd = display::hwnd_of(frame);
         self.fs_update(&ctx);
@@ -571,8 +613,9 @@ impl eframe::App for App {
         self.handle_keys(&ctx);
         self.mini_edge_press = self.mini_edges(&ctx);
         let fs = self.fs_layout();
+        let overlay_bar = fs || self.settings.appearance.window_bar == "overlay";
 
-        // 控制列在全螢幕時自動淡出
+        // 控制列與頂部資訊列在全螢幕 / 疊加模式下自動淡出
         let now = Instant::now();
         let active = ctx.input(|i| {
             i.events.iter().any(|e| {
@@ -591,17 +634,52 @@ impl eframe::App for App {
             self.last_activity = now;
         }
         let idle = now.duration_since(self.last_activity);
-        let ctrl_visible = !fs || (idle < Duration::from_millis(2500) && !self.fs_animating());
+        let autohide_secs = self.settings.appearance.autohide_secs;
+        let hide_after = if !fs && autohide_secs <= 0.0 {
+            None
+        } else {
+            Some(Duration::from_secs_f32(if autohide_secs <= 0.0 { 2.5 } else { autohide_secs }))
+        };
+        let ctrl_visible = !overlay_bar
+            || hide_after.is_none_or(|d| idle < d)
+            || egui::Popup::is_any_open(&ctx);
+        let ctrl_visible = ctrl_visible && !self.fs_animating();
 
-        if !fs && !self.is_mini() {
+        // 1. 視窗固定底部控制列(預設模式,不遮擋畫面)
+        if !overlay_bar && !self.is_mini() {
             let r = egui::Panel::bottom("controls")
-                .frame(Frame::new().fill(Color32::from_rgb(28, 30, 36)).inner_margin(Margin::symmetric(10, 4)))
-                .show(ui, |ui| self.controls_ui(ui));
+                .frame(
+                    Frame::new()
+                        .fill(pal.surface)
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .inner_margin(Margin::symmetric(12, 4)),
+                )
+                .show(ui, |ui| self.controls_ui_mode(ui, false));
             self.ctrl_rect = r.response.rect;
         }
+
+        // 2. 停靠播放清單側欄(預設右側停靠,自動縮放 CentralPanel 影片區)
+        if !fs && !self.is_mini() {
+            self.playlist_side_panel(ui);
+        }
+
+        // 3. 中央影片區
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::BLACK))
             .show(ui, |ui| self.video_ui(ui));
+
+        // 4. 影片頂部資訊列與未開檔空狀態 / 載入取消卡
+        let top_vis = (idle < hide_after.unwrap_or(Duration::from_millis(2500)) || self.st.paused) && !self.fs_animating();
+        let top_alpha = ctx.animate_bool_with_time(Id::unique("sp_top_bar_vis"), top_vis, 0.22);
+        let top_rect = self.top_info_bar_ui(&ctx, top_alpha);
+        if hover.is_some_and(|p| top_rect.contains(p)) {
+            self.last_activity = now;
+        }
+        if top_vis && self.st.loaded && self.settings.appearance.top_bar && !self.is_mini() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        self.empty_or_loading_ui(&ctx);
+
         self.paint_danmaku(&ctx);
         self.info_ui(&ctx);
 
@@ -612,31 +690,38 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
-        if fs {
-            let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, 0.25);
+
+        // 5. 全螢幕 / 視窗疊加自動隱藏控制列(一律使用深色半透明 overlay_scrim)
+        if overlay_bar && !self.is_mini() {
+            let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, 0.22);
             if a > 0.01 {
-                let screen = ctx.content_rect();
+                let target_r = if fs { ctx.content_rect() } else { self.vrect };
+                let pad_x = if fs { 0.0 } else { 10.0 };
+                let pad_y = if fs { 0.0 } else { 10.0 };
+                let corner = if fs { 0 } else { active_theme.radius.lg };
                 let r = egui::Area::new(Id::unique("fs_controls"))
                     .order(Order::Foreground)
-                    .anchor(Align2::LEFT_BOTTOM, Vec2::ZERO)
+                    .fixed_pos(Pos2::new(target_r.left() + pad_x, target_r.bottom() - pad_y))
+                    .pivot(Align2::LEFT_BOTTOM)
                     .show(&ctx, |ui| {
                         ui.set_opacity(a);
                         Frame::new()
-                            .fill(Color32::from_black_alpha(205))
-                            .inner_margin(Margin::symmetric(10, 4))
+                            .fill(pal.overlay_scrim)
+                            .corner_radius(egui::CornerRadius::same(corner))
+                            .inner_margin(Margin::symmetric(12, 4))
                             .show(ui, |ui| {
-                                ui.set_width(screen.width() - 20.0);
-                                self.controls_ui(ui);
+                                ui.set_width((target_r.width() - pad_x * 2.0 - 24.0).max(160.0));
+                                self.controls_ui_mode(ui, true);
                             });
                     });
                 self.ctrl_rect = r.response.rect;
             } else {
                 self.ctrl_rect = Rect::NOTHING;
-                if self.vrect.contains(hover.unwrap_or(Pos2::ZERO)) {
+                if fs && self.vrect.contains(hover.unwrap_or(Pos2::ZERO)) {
                     ctx.set_cursor_icon(CursorIcon::None);
                 }
             }
-            if ctrl_visible {
+            if ctrl_visible && hide_after.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
@@ -664,6 +749,18 @@ impl eframe::App for App {
         self.trans_settings_window(&ctx);
         self.url_window(&ctx);
         self.default_prompt_ui(&ctx);
+        self.cmd_palette_ui(&ctx);
+
+        // 底部 Toast 回饋(含播放清單 10 秒復原按鈕)
+        let toast_bottom = if self.ctrl_rect.is_positive() {
+            (ctx.content_rect().bottom() - self.ctrl_rect.top() + 12.0).max(20.0)
+        } else {
+            24.0
+        };
+        if let Some("pl_undo") = crate::ui_kit::show_toast(&ctx, &mut self.toast, toast_bottom) {
+            self.undo_playlist_remove();
+        }
+
         self.drop_overlay(&ctx);
 
         // 記住視窗大小、位置與最大化狀態
@@ -794,12 +891,16 @@ impl App {
             return;
         }
         let mut choice = 0;
-        egui::Window::new(t!("設為預設播放器", "Set as default player"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(430.0);
+        let mut open = true;
+        crate::ui_kit::dialog(
+            ctx,
+            t!("設為預設播放器", "Set as default player"),
+            &mut open,
+            430.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
                 ui.label(RichText::new(t!("要把「簡易播放器」設為預設的影片播放器嗎?", "Make SimplePlayer your default video player?")).strong());
                 ui.add_space(4.0);
                 ui.add(
@@ -810,19 +911,23 @@ impl App {
                     )
                     .wrap(),
                 );
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button(t!("設定…", "Settings…")).clicked() {
+                    if crate::ui_kit::primary_button(ui, t!("設定…", "Settings…")).clicked() {
                         choice = 1;
                     }
-                    if ui.button(t!("以後再說", "Not now")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("以後再說", "Not now")).clicked() {
                         choice = 2;
                     }
-                    if ui.button(t!("不要再問", "Don't ask again")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("不要再問", "Don't ask again")).clicked() {
                         choice = 3;
                     }
                 });
-            });
+            },
+        );
+        if !open && choice == 0 {
+            choice = 2;
+        }
         match choice {
             1 => {
                 self.show_default_prompt = false;
@@ -845,14 +950,32 @@ impl App {
         if !any {
             return;
         }
+        let th = crate::theme::theme(ctx);
+        let pal = th.palette;
         let all_subs = !paths.is_empty() && paths.iter().all(|p| features::is_sub(p));
         let text = if all_subs { t!("放開以載入字幕", "Drop to load subtitles") } else { t!("放開以開啟  (按住 Shift 為加入清單)", "Drop to open  (hold Shift to add to playlist)") };
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("drop_overlay")));
         let r = ctx.content_rect();
-        painter.rect_filled(r, 0.0, Color32::from_black_alpha(150));
-        painter.rect_stroke(r.shrink(12.0), 12.0, Stroke::new(3.0, ACCENT), egui::StrokeKind::Inside);
-        painter.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(26.0), Color32::WHITE);
+        painter.rect_filled(r, 0.0, pal.overlay_scrim);
+        painter.rect_stroke(r.shrink(12.0), f32::from(th.radius.lg), Stroke::new(3.0, pal.accent), egui::StrokeKind::Inside);
+        painter.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(th.type_scale[4]), pal.overlay_text);
         ctx.request_repaint();
+    }
+
+    /// R1:儲存 request_screenshot 抓到的本視窗 framebuffer PNG(不拍使用者桌面)
+    fn save_viewport_shot(name: &str, img: &egui::ColorImage) {
+        let dir = std::env::var_os("SP_SHOT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("sp_shots"));
+        let _ = std::fs::create_dir_all(&dir);
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
+        let out_path = dir.join(format!("{safe}.png"));
+        let [w, h] = img.size;
+        if let Some(bytes) = crate::png::encode_rgba(w, h, img.as_raw()) {
+            if std::fs::write(&out_path, bytes).is_ok() {
+                eprintln!("SHOT_SAVED {} {}x{}", out_path.display(), w, h);
+            }
+        }
     }
 
     /// 自動化測試用:由環境變數啟動,正常使用不會觸發。
@@ -999,14 +1122,178 @@ impl App {
                         eprintln!("export cancel requested");
                         self.export_cancel();
                     } else if let Some(v) = act.strip_prefix("shot:") {
-                        // 截圖測試:shot:格式:品質:字幕(0/1)
                         let p: Vec<&str> = v.split(':').collect();
-                        if p.len() == 3 {
+                        if p.len() == 3 && matches!(p[0], "png" | "jpg" | "webp") {
+                            // 既有影片截圖測試:shot:格式:品質:字幕(0/1)
                             self.settings.shot_format = p[0].into();
                             self.settings.shot_quality = p[1].parse().unwrap_or(90);
                             self.settings.shot_subs = p[2] == "1";
+                            self.screenshot();
+                        } else {
+                            // R1 視窗介面截圖鉤子:shot:<名稱>(透過 egui 0.37 request_screenshot,不拍使用者桌面)
+                            let shot_name = v.to_string();
+                            ctx.request_screenshot(move |img| {
+                                Self::save_viewport_shot(&shot_name, &img);
+                            });
+                            ctx.request_repaint();
                         }
-                        self.screenshot();
+                    } else if let Some(m) = act.strip_prefix("theme:") {
+                        self.settings.appearance.theme = m.into();
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(a) = act.strip_prefix("accent:") {
+                        if let Some(hex) = a.strip_prefix('#').filter(|h| h.len() == 6) {
+                            if let (Ok(r), Ok(g), Ok(b)) = (u8::from_str_radix(&hex[0..2], 16), u8::from_str_radix(&hex[2..4], 16), u8::from_str_radix(&hex[4..6], 16)) {
+                                self.settings.appearance.accent = "custom".into();
+                                self.settings.appearance.accent_custom = [r, g, b];
+                            }
+                        } else {
+                            self.settings.appearance.accent = a.into();
+                        }
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(r) = act.strip_prefix("radius:") {
+                        self.settings.appearance.radius = r.into();
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(sc) = act.strip_prefix("scale:").and_then(|v| v.parse::<f32>().ok()) {
+                        self.settings.ui_scale = sc.clamp(0.75, 2.0);
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(ts) = act.strip_prefix("textsize:") {
+                        self.settings.appearance.text_size = ts.into();
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(f) = act.strip_prefix("uifont:") {
+                        self.settings.appearance.ui_font = if f == "default" { String::new() } else { f.into() };
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(b) = act.strip_prefix("bar:") {
+                        self.settings.appearance.bar_preset = b.into();
+                        self.settings.appearance.bar_items = crate::theme::bar_preset_entries(b);
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(wb) = act.strip_prefix("winbar:") {
+                        self.settings.appearance.window_bar = wb.into();
+                        self.settings.appearance.normalize();
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(pos) = act.strip_prefix("plpos:") {
+                        self.settings.appearance.playlist_pos = pos.into();
+                        self.settings.appearance.normalize();
+                        self.show_playlist = true;
+                        self.settings.save();
+                        ctx.request_repaint();
+                    } else if let Some(sel) = act.strip_prefix("plsel:") {
+                        self.pl_selected.clear();
+                        for tok in sel.split('+') {
+                            if let Ok(idx) = tok.parse::<usize>() {
+                                self.pl_selected.insert(idx);
+                            }
+                        }
+                        ctx.request_repaint();
+                    } else if *act == "plrmsel" {
+                        let v: Vec<usize> = self.pl_selected.iter().copied().collect();
+                        self.remove_many_in_tab(self.view_tab, &v);
+                        ctx.request_repaint();
+                    } else if *act == "plundo" {
+                        self.undo_playlist_remove();
+                        self.toast = None;
+                        ctx.request_repaint();
+                    } else if let Some(q) = act.strip_prefix("palette:") {
+                        self.open_cmd_palette_with(q);
+                        let cmds = crate::cmdpalette::all_commands();
+                        let hits = crate::cmdpalette::match_commands(&cmds, q, &self.cmd_palette.recent);
+                        let top = hits.first().map(|&i| cmds[i].id).unwrap_or("none");
+                        eprintln!("PALETTE q={q:?} hits={} top={top}", hits.len());
+                        ctx.request_repaint();
+                    } else if let Some(q) = act.strip_prefix("setsearch:") {
+                        self.show_settings = true;
+                        self.settings_search = q.to_string();
+                        let hits = crate::settingswin::match_settings_query(q);
+                        eprintln!("SETSEARCH q={q:?} hits={}", hits.len());
+                        ctx.request_repaint();
+                    } else if let Some(w) = act.strip_prefix("open:") {
+                        match w {
+                            "closeall" => {
+                                while self.close_topmost_dialog() {}
+                                self.show_playlist = false;
+                            }
+                            "settings" => {
+                                self.show_settings = true;
+                                self.settings_search.clear();
+                                self.settings_tab = crate::settingswin::SettingsTab::Play;
+                            }
+                            "appearance" => {
+                                self.show_settings = true;
+                                self.settings_search.clear();
+                                self.settings_tab = crate::settingswin::SettingsTab::Appearance;
+                            }
+                            "network" => {
+                                self.show_settings = true;
+                                self.settings_search.clear();
+                                self.settings_tab = crate::settingswin::SettingsTab::Network;
+                            }
+                            "url" => self.show_url = true,
+                            "bookmarks" => self.show_bookmarks = true,
+                            "history" => self.show_history = true,
+                            "opensubs" => self.open_subs_search(),
+                            "subsync" => self.sync.open = true,
+                            "substyle" => self.show_sub_style = true,
+                            "trans" => self.show_trans_settings = true,
+                            "export" => self.open_export(),
+                            "remote" => self.remote_ui.open = true,
+                            "wt" => self.wt.open = true,
+                            "danmaku" => self.show_danmaku_settings = true,
+                            "help" => self.show_help = true,
+                            "playlist" => self.show_playlist = true,
+                            "error" => {
+                                self.error = Some(t!("連線至串流伺服器逾時 (HTTP 504)", "Stream connection timed out (HTTP 504)").into());
+                                self.err_details_open = true;
+                            }
+                            _ => {}
+                        }
+                        ctx.request_repaint();
+                    } else if let Some(p) = act.strip_prefix("appexport:") {
+                        let res = self.export_appearance_to_path(Path::new(p));
+                        eprintln!("APPEXPORT path={p} ok={}", res.is_ok());
+                    } else if let Some(p) = act.strip_prefix("appimport:") {
+                        match self.import_appearance_from_path(Path::new(p)) {
+                            Ok(()) => eprintln!("APPIMPORT path={p} ok=true"),
+                            Err(e) => {
+                                eprintln!("APPIMPORT path={p} ok=false err={e}");
+                                self.error = Some(e);
+                            }
+                        }
+                        ctx.request_repaint();
+                    } else if let Some(dim) = act.strip_prefix("resize:") {
+                        if let Some((ws, hs)) = dim.split_once('x') {
+                            if let (Ok(w), Ok(h)) = (ws.parse::<f32>(), hs.parse::<f32>()) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h)));
+                            }
+                        }
+                    } else if *act == "uistate" {
+                        let atlas_sz = ctx.fonts_mut(|f| f.font_image_size());
+                        eprintln!(
+                            "UISTATE theme={} accent={} radius={} scale={} text={} plpos={} winbar={} vrect={:.0}x{:.0} ctrl={:.0}x{:.0} atlas={:?}",
+                            self.settings.appearance.theme,
+                            self.settings.appearance.accent,
+                            self.settings.appearance.radius,
+                            self.settings.ui_scale,
+                            self.settings.appearance.text_size,
+                            self.settings.appearance.playlist_pos,
+                            self.settings.appearance.window_bar,
+                            self.vrect.width(),
+                            self.vrect.height(),
+                            self.ctrl_rect.width(),
+                            self.ctrl_rect.height(),
+                            atlas_sz,
+                        );
                     } else if *act == "hist" {
                         self.toggle_history();
                     } else if *act == "bmwin" {
@@ -1072,6 +1359,7 @@ impl App {
                         let i = self.view_tab;
                         self.apply_tab_action(crate::playlist::TabAction::StartRename(i));
                     } else if *act == "tabs" {
+                        self.sync_play_tab();
                         let t: Vec<String> = self.tabs.iter().map(|t| format!("{}(saved={},wt={},n={})", t.name, t.saved, t.wt, t.items.len())).collect();
                         eprintln!("tabs primary={} slot={} play_tab={} {:?} rename={:?}", crate::is_primary(), crate::instance_slot(), self.play_tab, t, self.tab_rename.as_ref().map(|r| (&r.1, r.2)));
                     } else if let Some(n) = act.strip_prefix("save:").and_then(|v| v.parse::<usize>().ok()) {
@@ -1134,6 +1422,35 @@ impl App {
                         self.wt_leave();
                     } else if *act == "wtinfo" {
                         eprintln!("wt: {}", self.wt_debug());
+                    } else if *act == "remote" {
+                        self.remote_start();
+                    } else if *act == "netinfo" {
+                        eprintln!("netinfo {}", self.net_debug_info());
+                    } else if let Some(s) = act.strip_prefix("stall:").and_then(|v| v.parse::<f64>().ok()) {
+                        self.debug_inject_stall(s);
+                    } else if let Some(sc) = act.strip_prefix("nettime:").and_then(|v| v.parse::<f64>().ok()) {
+                        if sc.is_finite() && sc > 0.0 {
+                            self.net.time_scale = sc;
+                            eprintln!("nettime scale={sc}");
+                        }
+                    } else if *act == "fakeyt" {
+                        if !self.net.fakeyt {
+                            self.net.fakeyt = true;
+                            if self.st.loaded && self.cur_path.as_deref().is_some_and(is_url_path) {
+                                self.reload_stream_at(self.st.pos);
+                            }
+                        }
+                        eprintln!("fakeyt enabled");
+                    } else if let Some(q) = act.strip_prefix("quality:") {
+                        self.set_user_stream_quality(q);
+                    } else if let Some(v) = act.strip_prefix("autolower:") {
+                        let on = v == "1" || v == "true";
+                        self.settings.stream_auto_lower = on;
+                        if !on && self.net.quality_override.is_some() {
+                            self.net.clear_override();
+                            self.apply_stream_quality();
+                        }
+                        self.settings.save();
                     } else if *act == "pause" {
                         self.toggle_pause();
                     } else if *act == "next" {
@@ -1199,11 +1516,11 @@ impl App {
             eprintln!("SORTED step {} idx={} cur={:?} -> {}", self.dbg_sort_step, self.idx, self.cur_path.as_ref().and_then(|p| p.file_name()), names.join(" | "));
             self.dbg_sort_logged = self.dbg_sort_step;
         }
-        // SP_DEBUG_QUIT_SECS=N:第一個影片畫面出現 N 秒後自動關閉(沒開檔案時從啟動起算),量測用
+        // SP_DEBUG_QUIT_SECS=N:第一個影片畫面出現 N 秒後自動關閉(沒開檔案或純音訊模式時從啟動起算),量測用
         if let Some(n) = std::env::var("SP_DEBUG_QUIT_SECS").ok().and_then(|s| s.parse::<f64>().ok()) {
             let base = match crate::DBG_FIRST_VIDEO.get() {
                 Some(t) => Some(*t),
-                None if self.cur_path.is_none() => crate::START.get().copied(),
+                None if self.cur_path.is_none() || self.audio_mode().is_some() || self.error.is_some() => crate::START.get().copied(),
                 None => None,
             };
             if let Some(b) = base {

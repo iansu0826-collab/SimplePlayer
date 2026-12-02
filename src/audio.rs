@@ -161,7 +161,8 @@ impl App {
             }
         }
         if cur != "auto" && !self.audio_devices.iter().any(|d| d.name == cur) {
-            ui.label(RichText::new(t!("選的裝置目前沒有連接,暫時使用系統預設", "The selected device isn't connected; using the system default for now")).small().color(Color32::from_rgb(240, 180, 80)));
+            let p = crate::theme::palette(ui);
+            ui.label(RichText::new(t!("選的裝置目前沒有連接,暫時使用系統預設", "The selected device isn't connected; using the system default for now")).small().color(p.warning));
         }
         if let Some(p) = pick.filter(|p| *p != cur) {
             self.set_audio_device(&p);

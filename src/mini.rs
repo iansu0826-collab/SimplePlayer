@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::store::{MINI_W_MAX, MINI_W_MIN};
-use crate::ui::{icon_button, Icon};
+use crate::ui::Icon;
 use egui::viewport::ResizeDirection;
 use eframe::egui::{Frame, Margin};
 
@@ -148,24 +148,36 @@ impl App {
             self.ctrl_rect = Rect::NOTHING;
             return;
         }
+        let th = crate::theme::theme(ctx);
+        let p = th.palette;
         let screen = ctx.content_rect();
         let r = egui::Area::new(Id::unique("mini_controls"))
             .order(Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_opacity(a);
-                Frame::new().fill(Color32::from_black_alpha(190)).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                Frame::new().fill(p.overlay_scrim).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.set_width(screen.width() - 16.0);
                     ui.horizontal(|ui| {
                         let playing = self.st.loaded && !self.st.paused;
-                        if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, if playing { t!("暫停", "Pause") } else { t!("播放", "Play") }).clicked() {
+                        if crate::ui_kit::icon_button_ex(
+                            ui,
+                            if playing { Icon::Pause } else { Icon::Play },
+                            20.0,
+                            Vec2::splat(32.0),
+                            if playing { t!("暫停", "Pause") } else { t!("播放", "Play") },
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.toggle_pause();
                         }
-                        if icon_button(ui, Icon::ExitFullscreen, t!("離開迷你模式 (Ctrl+M)", "Leave mini mode (Ctrl+M)")).clicked() {
+                        if crate::ui_kit::icon_button_ex(ui, Icon::ExitFullscreen, 20.0, Vec2::splat(32.0), t!("離開迷你模式 (Ctrl+M)", "Leave mini mode (Ctrl+M)"), true, false).clicked() {
                             let ctx = ui.ctx().clone();
                             self.exit_mini(&ctx);
                         }
-                        ui.label(RichText::new(fmt_time(self.st.pos)).small().color(Color32::LIGHT_GRAY));
+                        ui.label(RichText::new(fmt_time(self.st.pos)).small().color(p.overlay_text_weak));
                     });
                     self.seekbar(ui);
                 });

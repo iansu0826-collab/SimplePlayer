@@ -83,6 +83,9 @@ pub struct Settings {
     pub deband: bool,
     /// 串流畫質上限:"best" | "2160" | "1440" | "1080" | "720" | "480" | "audio"
     pub stream_quality: String,
+    /// 網路不穩時自動暫時降低串流畫質、網速恢復後升回原設定
+    #[serde(default = "default_true")]
+    pub stream_auto_lower: bool,
     /// 串流時避開 AV1 編碼(舊顯示卡沒有 AV1 硬體解碼)
     pub avoid_av1: bool,
     /// 串流時的 AV1:"auto"(依顯示卡能否硬體解碼自動決定)| "avoid"(一律避開)| "allow"(不避開)
@@ -263,6 +266,9 @@ pub struct Settings {
     /// 一起看:依檔名尋找本機檔案時另外搜尋的資料夾
     #[serde(default)]
     pub wt_media_dirs: Vec<String>,
+    /// 外觀與自訂介面設定(v1.5)
+    #[serde(default)]
+    pub appearance: crate::theme::Appearance,
     /// 上次讀取 / 寫入時磁碟上的內容。存檔時只寫回和它不同的欄位(本視窗改過的),
     /// 其他欄位保留磁碟上的值,多個播放器同時開著時才不會互相覆蓋設定。None = 全部寫回
     #[serde(skip)]
@@ -285,6 +291,7 @@ impl Default for Settings {
             render_quality: "standard".into(),
             deband: false,
             stream_quality: "1080".into(),
+            stream_auto_lower: true,
             avoid_av1: false,
             av1_mode: "auto".into(),
             av1_hw: None,
@@ -377,6 +384,7 @@ impl Default for Settings {
             wt_last_host: String::new(),
             wt_auto_open: true,
             wt_media_dirs: Vec::new(),
+            appearance: Default::default(),
             base: None,
         }
     }
@@ -600,6 +608,7 @@ impl Settings {
         if s.shot_dir.len() > 1024 || s.shot_dir.contains(char::is_control) {
             s.shot_dir.clear();
         }
+        s.appearance.normalize();
         s
     }
 
@@ -845,6 +854,66 @@ fn default_mini_w() -> f32 {
     480.0
 }
 
+/// 匯出外觀設定為格式化 JSON(含 ui_scale)
+#[derive(Serialize, Deserialize)]
+struct AppearanceBundle {
+    version: u32,
+    #[serde(default = "default_ui_scale")]
+    ui_scale: f32,
+    appearance: crate::theme::Appearance,
+}
+
+pub fn export_appearance_json(app: &crate::theme::Appearance, ui_scale: f32) -> Result<String, String> {
+    let bundle = AppearanceBundle { version: 1, ui_scale, appearance: app.clone() };
+    serde_json::to_string_pretty(&bundle).map_err(|e| tf!("無法匯出外觀設定:{e}", "Couldn't export appearance settings: {e}"))
+}
+
+/// 匯入外觀設定 JSON(同時接受完整 `AppearanceBundle` 或單獨的 `Appearance` 物件;壞掉的 JSON 回傳白話錯誤)
+pub fn import_appearance_json(text: &str) -> Result<(crate::theme::Appearance, Option<f32>), String> {
+    if text.len() > 256 * 1024 {
+        return Err(t!("外觀設定檔太大(上限 256 KB),請確認是否選對了 JSON 檔案。", "The appearance file is too large (limit 256 KB); make sure you picked the right JSON file.").into());
+    }
+    let clean = strip_bom(text.to_string());
+    let val: serde_json::Value = serde_json::from_str(&clean).map_err(|_| {
+        t!(
+            "無法讀取這份外觀設定檔:檔案不是有效的 JSON 格式,可能已損毀或選錯了檔案。",
+            "Can't read this appearance file: it isn't valid JSON (the file may be corrupted or the wrong type)."
+        )
+        .to_string()
+    })?;
+    let Some(obj) = val.as_object() else {
+        return Err(t!("外觀設定檔內容必須是 JSON 物件。", "The appearance file must contain a JSON object.").into());
+    };
+    if obj.contains_key("appearance") {
+        let mut b: AppearanceBundle = serde_json::from_value(val).map_err(|_| {
+            t!(
+                "外觀設定檔中的欄位型別不正確,無法套用。",
+                "Some fields in the appearance file have invalid types and couldn't be applied."
+            )
+            .to_string()
+        })?;
+        b.appearance.normalize();
+        let sc = if b.ui_scale.is_finite() && (0.75..=2.0).contains(&b.ui_scale) { Some(b.ui_scale) } else { None };
+        Ok((b.appearance, sc))
+    } else if obj.keys().any(|k| ["theme", "accent", "radius", "bar_items", "playlist_pos"].contains(&k.as_str())) {
+        let mut a: crate::theme::Appearance = serde_json::from_value(val).map_err(|_| {
+            t!(
+                "外觀設定檔中的欄位型別不正確,無法套用。",
+                "Some fields in the appearance file have invalid types and couldn't be applied."
+            )
+            .to_string()
+        })?;
+        a.normalize();
+        Ok((a, None))
+    } else {
+        Err(t!(
+            "這份 JSON 檔案裡沒有簡易播放器的外觀設定欄位。",
+            "This JSON file doesn't contain SimplePlayer appearance settings."
+        )
+        .into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,6 +1025,45 @@ mod tests {
         let r = Settings::from_text(Some(&t));
         assert_eq!(r.volume, 42.0);
         assert_eq!(r.hwdec, "nvdec");
+    }
+
+    #[test]
+    fn legacy_v13_v14_settings_load_without_data_loss() {
+        let legacy = r#"{
+            "volume": 65.0,
+            "hwdec": "d3d11va",
+            "stream_quality": "720",
+            "stream_auto_lower": false,
+            "ui_scale": 1.25,
+            "on_top": "playing"
+        }"#;
+        let s = Settings::from_text(Some(legacy));
+        assert_eq!(s.volume, 65.0);
+        assert_eq!(s.hwdec, "d3d11va");
+        assert_eq!(s.stream_quality, "720");
+        assert!(!s.stream_auto_lower);
+        assert_eq!(s.ui_scale, 1.25);
+        assert_eq!(s.on_top, "playing");
+        assert_eq!(s.appearance, crate::theme::Appearance::default());
+    }
+
+    #[test]
+    fn appearance_export_import_round_trip_and_bad_json_errors() {
+        let a = crate::theme::Appearance {
+            theme: "light".into(),
+            accent: "emerald".into(),
+            radius: "lg".into(),
+            playlist_pos: "left".into(),
+            ..Default::default()
+        };
+        let json = export_appearance_json(&a, 1.5).unwrap();
+        let (parsed, sc) = import_appearance_json(&json).unwrap();
+        assert_eq!(parsed, a);
+        assert_eq!(sc, Some(1.5));
+
+        assert!(import_appearance_json("not valid json {{{").is_err());
+        assert!(import_appearance_json("[1, 2, 3]").is_err());
+        assert!(import_appearance_json(r#"{"unrelated_key": 123}"#).is_err());
     }
 
     #[test]

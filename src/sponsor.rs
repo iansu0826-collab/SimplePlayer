@@ -623,8 +623,10 @@ impl crate::App {
 
     /// 片段中顯示的「略過」按鈕(影片右下角,控制列上方)
     pub(crate) fn sponsor_skip_ui(&mut self, ctx: &eframe::egui::Context) {
-        use eframe::egui::{Align2, Area, Button, Color32, Id, Order, Pos2, RichText};
+        use eframe::egui::{Align2, Area, Button, CornerRadius, Id, Order, Pos2, RichText, Stroke};
         let Some((i, cat)) = self.sponsor_button() else { return };
+        let th = crate::theme::theme(ctx);
+        let p = th.palette;
         let vr = self.vrect;
         let bottom = if self.ctrl_rect.is_positive() { self.ctrl_rect.top().min(vr.bottom()) } else { vr.bottom() };
         let mut clicked = false;
@@ -633,9 +635,10 @@ impl crate::App {
             .pivot(Align2::RIGHT_BOTTOM)
             .fixed_pos(Pos2::new(vr.right() - 16.0, bottom - 16.0))
             .show(ctx, |ui| {
-                let b = Button::new(RichText::new(tf!("略過{}  ▸   (G)", "Skip {}  ▸   (G)", label(cat))).size(16.0).color(Color32::WHITE))
-                    .fill(Color32::from_black_alpha(190))
-                    .corner_radius(8.0);
+                let b = Button::new(RichText::new(tf!("略過{}  ▶   (G)", "Skip {}  ▶   (G)", label(cat))).size(th.type_scale[2]).color(p.overlay_text))
+                    .fill(p.overlay_scrim)
+                    .stroke(Stroke::new(1.0, p.accent))
+                    .corner_radius(CornerRadius::same(th.radius.md));
                 clicked = ui.add(b).clicked();
             });
         if clicked {

@@ -186,14 +186,15 @@ pub enum Act {
     FindLyrics,
     Remote,
     WatchTogether,
+    CommandPalette,
 }
 
 pub struct ActDef {
     pub act: Act,
     /// 設定檔裡的名稱(不能改)
     pub id: &'static str,
-    zh: &'static str,
-    en: &'static str,
+    pub(crate) zh: &'static str,
+    pub(crate) en: &'static str,
     pub defaults: &'static [&'static str],
 }
 
@@ -266,6 +267,7 @@ acts! {
     FindLyrics, "find_lyrics", "線上找歌詞", "Find lyrics online", [];
     Remote, "remote", "手機遙控視窗", "Phone remote window", [];
     WatchTogether, "watch_together", "一起看視窗", "Watch together window", [];
+    CommandPalette, "command_palette", "指令面板", "Command palette", ["Ctrl+K"];
 }
 
 pub fn def(a: Act) -> &'static ActDef {
@@ -506,24 +508,25 @@ impl App {
             Act::FindLyrics => self.audio_online_lyrics(true),
             Act::Remote => self.remote_ui.open = !self.remote_ui.open,
             Act::WatchTogether => self.wt.open = !self.wt.open,
+            Act::CommandPalette => self.toggle_cmd_palette(),
         }
     }
 
     /// 設定視窗的「按鍵」分頁
     pub(crate) fn settings_keys(&mut self, ui: &mut egui::Ui) {
-        use crate::settingswin::note;
+        use crate::ui_kit::note;
+        let pal = crate::theme::palette(ui);
         note(ui, t!("按「+」後按下想要的按鍵(可以搭配 Ctrl / Shift / Alt)。同一個按鍵只能給一個動作,設給新的動作時會從原本的動作拿掉。Esc 與 Ctrl+V(貼上網址)固定不能改。", "Press '+' and then the key you want (Ctrl / Shift / Alt combinations work). A key can only do one thing; assigning it to a new action removes it from the old one. Esc and Ctrl+V (paste a URL) are fixed."));
         ui.horizontal(|ui| {
-            ui.label(t!("搜尋", "Search"));
-            ui.add(egui::TextEdit::singleline(&mut self.key_editor.filter).desired_width(160.0));
-            if ui.button(t!("全部還原預設", "Reset all")).clicked() {
+            crate::ui_kit::search_field(ui, "keymap_search", &mut self.key_editor.filter, t!("搜尋動作或按鍵…", "Search actions or keys…"), 220.0);
+            if crate::ui_kit::secondary_button(ui, t!("全部還原預設", "Reset all")).clicked() {
                 self.key_editor.capture = None;
                 self.key_editor.msg = t!("已還原全部預設按鍵", "All keys reset to defaults").into();
                 self.set_keymap(Keymap::build(&BTreeMap::new()));
             }
         });
         if !self.key_editor.msg.is_empty() {
-            ui.label(RichText::new(&self.key_editor.msg).small().color(ACCENT));
+            ui.label(RichText::new(&self.key_editor.msg).small().color(pal.accent));
         }
         ui.add_space(4.0);
         let filter = self.key_editor.filter.trim().to_lowercase();
@@ -550,7 +553,7 @@ impl App {
                         }
                     }
                     if self.key_editor.capture == Some(d.act) {
-                        ui.label(RichText::new(t!("請按下按鍵…(Esc 取消)", "Press a key… (Esc to cancel)")).color(ACCENT));
+                        ui.label(RichText::new(t!("請按下按鍵…(Esc 取消)", "Press a key… (Esc to cancel)")).color(pal.accent));
                         ui.ctx().request_repaint_after(Duration::from_millis(200));
                     } else if ui.small_button("+").on_hover_text(t!("新增按鍵", "Add a key")).clicked() {
                         capture = Some(d.act);

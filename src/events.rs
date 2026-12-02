@@ -42,6 +42,11 @@ impl App {
                     dbg_t("FILE_LOADED handled");
                 }
                 mpv::EV_PLAYBACK_RESTART => {
+                    self.reload_target_pos = None;
+                    if self.cur_path.as_deref().is_some_and(is_url_path) {
+                        self.net.stalls.on_playback_restart_at(Instant::now(), self.st.pos);
+                    }
+                    self.wt_on_playback_restart();
                     // 網路串流:播放開始後(解碼器已初始化,同步讀屬性不會卡住)把解析好的串流網址交給縮圖
                     if self.stream_thumb_pending {
                         self.stream_thumb_pending = false;
@@ -170,16 +175,26 @@ impl App {
                         continue;
                     }
                     let ev = unsafe { &*(data as *const mpv::EventProperty) };
+                    let name = unsafe { std::ffi::CStr::from_ptr(ev.name) }.to_string_lossy().into_owned();
                     if ev.data.is_null() {
+                        if name == "cache-buffering-state" {
+                            self.net.buffering_pct = None;
+                        }
                         continue; // 屬性目前無值
                     }
-                    let name = unsafe { std::ffi::CStr::from_ptr(ev.name) }.to_string_lossy().into_owned();
                     unsafe {
                         match (name.as_str(), ev.format) {
                             ("time-pos", mpv::FMT_DOUBLE) => {
-                                self.st.pos = *(ev.data as *const f64);
+                                let p = *(ev.data as *const f64);
+                                if self.reload_target_pos.is_some_and(|t| t > 2.0) && p < 1.0 {
+                                    continue;
+                                }
+                                self.st.pos = p;
                                 self.pos_at = Instant::now();
                                 self.play_pos.store(self.st.pos.to_bits(), Ordering::Relaxed);
+                                if self.cur_path.as_deref().is_some_and(is_url_path) {
+                                    self.net.stalls.on_pos(p);
+                                }
                                 self.sponsor_on_pos();
                             }
                             ("duration", mpv::FMT_DOUBLE) => self.st.dur = *(ev.data as *const f64),
@@ -190,7 +205,18 @@ impl App {
                             ("dwidth", mpv::FMT_INT64) => self.st.dw = *(ev.data as *const i64),
                             ("dheight", mpv::FMT_INT64) => self.st.dh = *(ev.data as *const i64),
                             ("video-params/rotate", mpv::FMT_INT64) => self.st.rot = *(ev.data as *const i64),
-                            ("paused-for-cache", mpv::FMT_FLAG) => self.st.buffering = *(ev.data as *const i32) != 0,
+                            ("paused-for-cache", mpv::FMT_FLAG) => {
+                                let b = *(ev.data as *const i32) != 0;
+                                self.st.buffering = b;
+                                if !b {
+                                    self.net.buffering_pct = None;
+                                }
+                                self.on_stream_buffering(b);
+                            }
+                            ("cache-buffering-state", mpv::FMT_INT64) => {
+                                let v = *(ev.data as *const i64);
+                                self.net.buffering_pct = (0..=100).contains(&v).then_some(v as u8);
+                            }
                             ("chapter", mpv::FMT_INT64) => {
                                 let c = *(ev.data as *const i64);
                                 if c != self.st.chapter {
@@ -202,6 +228,9 @@ impl App {
                                         if let Some(ch) = self.chapters.get(c as usize) {
                                             self.chap_osd = Some((ch.title.clone(), Instant::now()));
                                         }
+                                    }
+                                    if self.net.pending_raise_chapter.is_some() {
+                                        self.net_quality_step(Instant::now());
                                     }
                                 }
                             }

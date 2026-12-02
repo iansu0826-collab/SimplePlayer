@@ -154,19 +154,29 @@ impl App {
         self.mpv.set_str("ytdl-format", &f);
         // 正在播放串流:從目前位置重新載入以套用新畫質
         if self.cur_path.as_deref().map(is_url_path).unwrap_or(false) && self.st.loaded {
-            let pos = self.st.pos;
-            if let Some(p) = self.cur_path.clone() {
-                self.load_start = format!("{pos:.3}");
-                let _ = self.loadfile(&p);
-                self.st.loaded = false;
-                self.osd(t!("以新畫質重新載入串流…", "Reloading the stream at the new quality…"));
-            }
+            self.reload_stream_at(self.st.pos);
+            self.osd(t!("以新畫質重新載入串流…", "Reloading the stream at the new quality…"));
         }
+    }
+
+    /// 使用者手動選擇串流畫質(清除自動降級的暫時覆寫並存檔)
+    pub(crate) fn set_user_stream_quality(&mut self, sq: &str) {
+        self.net.clear_override();
+        self.settings.stream_quality = sq.to_string();
+        self.apply_stream_quality();
+        self.settings.save();
     }
 
     pub(crate) fn quality_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(t!("畫面", "Video"), |ui| {
-            ui.set_min_width(240.0);
+            self.quality_popup_ui(ui);
+        });
+    }
+
+    pub(crate) fn quality_popup_ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(248.0);
+        let max_h = (ui.ctx().content_rect().height() - 120.0).max(160.0);
+        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
             self.transform_menu(ui);
             ui.separator();
             ui.label(RichText::new(t!("渲染品質", "Rendering quality")).strong());
@@ -189,6 +199,7 @@ impl App {
 
             ui.label(RichText::new(t!("串流畫質(YouTube 等)", "Stream quality (YouTube etc.)")).strong());
             let mut sq = self.settings.stream_quality.clone();
+            let mut picked_manual = false;
             for (v, l) in [
                 ("best", t!("最佳", "Best")),
                 ("2160", "2160p (4K)"),
@@ -198,7 +209,39 @@ impl App {
                 ("480", "480p"),
                 ("audio", t!("僅音訊", "Audio only")),
             ] {
-                ui.radio_value(&mut sq, v.to_string(), l);
+                if ui.radio_value(&mut sq, v.to_string(), l).clicked() {
+                    picked_manual = true;
+                }
+            }
+            if let Some(ovr) = self.net.quality_override.as_deref() {
+                let p = crate::theme::palette(ui);
+                ui.label(
+                    RichText::new(tf!(
+                        "目前因網路不穩暫時改用 {}",
+                        "Temporarily using {} due to unstable network",
+                        crate::netstat::quality_label(ovr)
+                    ))
+                    .small()
+                    .color(p.warning),
+                );
+            }
+            let mut auto_low = self.settings.stream_auto_lower;
+            if ui
+                .checkbox(
+                    &mut auto_low,
+                    t!(
+                        "依網路狀況自動調整畫質(不會超過上面選的畫質)",
+                        "Adjust quality automatically for network conditions (up to the choice above)"
+                    ),
+                )
+                .changed()
+            {
+                self.settings.stream_auto_lower = auto_low;
+                if !auto_low && self.net.quality_override.is_some() {
+                    self.net.clear_override();
+                    self.apply_stream_quality();
+                }
+                self.settings.save();
             }
             ui.add_space(4.0);
             ui.label(RichText::new(t!("AV1 編碼", "AV1 codec")).strong());
@@ -216,7 +259,8 @@ impl App {
                 _ => t!("這張顯示卡:尚未偵測(第一次播放 AV1 串流時偵測)", "This GPU: not detected yet (detected the first time an AV1 stream plays)"),
             };
             ui.label(RichText::new(status).small().weak());
-            if sq != self.settings.stream_quality || am != self.settings.av1_mode {
+            if sq != self.settings.stream_quality || am != self.settings.av1_mode || (picked_manual && self.net.quality_override.is_some()) {
+                self.net.clear_override();
                 self.settings.stream_quality = sq;
                 self.settings.avoid_av1 = am == "avoid";
                 self.settings.av1_mode = am;

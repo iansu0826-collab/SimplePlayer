@@ -40,6 +40,37 @@ pub fn mpv_escape(v: &str) -> String {
     format!("%{}%{}", v.len(), v)
 }
 
+/// FFmpeg HTTP 協定的底層自動重連選項(`stream-lavf-o`)。
+/// - 一般 http(s) 直連在本程式隨附的 libmpv 0.42 預設走 `curl` 後端(內建 `curl-max-retries=5` 自動帶 Range 續傳);
+///   HLS / DASH 分段與 `ffmpeg://` 則走 lavf 的 HTTP 協定,靠這組選項在短暫斷線時自動重連。
+/// - 不加 `reconnect_at_eof`:避免直播或影片正常結束時被誤判為斷線而重連。
+/// - `ytdl_hook` 與 `ytdirect` 設定 per-file `stream-lavf-o` 時會整串覆蓋全域值,因此統一由此函式組出完整清單。
+pub fn lavf_opts(extra: &[(&str, &str)]) -> String {
+    const BASE: &[(&str, &str)] = &[
+        ("reconnect", "1"),
+        ("reconnect_streamed", "1"),
+        ("reconnect_on_network_error", "1"),
+        ("reconnect_delay_max", "5"),
+    ];
+    BASE.iter()
+        .chain(extra.iter())
+        .map(|(k, v)| {
+            if v.contains([',', '=', '%']) {
+                format!("{k}={}", mpv_escape(v))
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 網路串流開檔時的共用 per-file 快取選項:開頭先緩衝到門檻再播、基礎門檻調為 `pause_wait` 秒。
+/// 以 per-file 選項帶給 `loadfile`,切換回本機或網路磁碟檔案時 mpv 會自動還原預設值(`1` 秒、`no`)。
+pub fn stream_cache_opts(pause_wait: f64) -> String {
+    format!("cache-pause-initial=yes,cache-pause-wait={pause_wait:.1}")
+}
+
 /// mpv 的字幕語言偏好(slang):繁中 → 其他中文
 pub const SUB_LANG_PREF: &str = "zh-Hant,zh-TW,zh-HK,zht,cht,zh,chi,zho,zh-Hans,zh-CN,chs";
 
@@ -377,6 +408,7 @@ impl App {
         mpv.option("sub-file-paths", "sub;subs;Subs;subtitles;Subtitles;字幕");
         mpv.option("af", &af_chain(settings));
         mpv.option("network-timeout", "30");
+        mpv.option("stream-lavf-o", &lavf_opts(&[]));
     }
 
     /// mpv 初始化後呼叫。
@@ -515,5 +547,24 @@ mod tests {
         assert!(is_youtube(Path::new("https://youtu.be/QtiSmhbnzm4")));
         assert!(!is_youtube(Path::new("https://www.bilibili.com/video/BV1Xx411c7cH")));
         assert!(!is_youtube(Path::new("https://evil.example/www.youtube.com/watch?v=QtiSmhbnzm4")));
+    }
+
+    #[test]
+    fn lavf_opts_global_and_per_file() {
+        let base = lavf_opts(&[]);
+        assert_eq!(base, "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
+        assert!(!base.contains("reconnect_at_eof"));
+
+        let yt = lavf_opts(&[("request_size", "10485760")]);
+        assert_eq!(
+            yt,
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5,request_size=10485760"
+        );
+        let escaped = format!("stream-lavf-o={}", mpv_escape(&yt));
+        assert_eq!(escaped, format!("stream-lavf-o=%{}%{yt}", yt.len()));
+
+        // 值本身含逗號時會以 %長度% 跳脫,不會被 mpv 當成下一個選項
+        let tricky = lavf_opts(&[("headers", "X-A: 1,2")]);
+        assert!(tricky.ends_with(",headers=%8%X-A: 1,2"), "{tricky}");
     }
 }

@@ -402,23 +402,26 @@ impl App {
             return;
         }
         let mut open = true;
-        let screen = ctx.content_rect();
         let (mp4_ok, gif_ok) = self.export.encoders.unwrap_or((false, false));
         let dur = self.st.dur;
         let local = self.export_source().is_some();
         let mut act: Option<&str> = None;
-        egui::Window::new(t!("匯出片段", "Export clip"))
-            .open(&mut open)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(screen.center())
-            .resizable(false)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("匯出片段", "Export clip"),
+            &mut open,
+            400.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
+                let pal = crate::theme::palette(ui);
                 let busy = self.export.job.is_some();
                 if !local {
-                    ui.label(RichText::new(t!("只能匯出本機檔案(網路串流不支援)", "Only local files can be exported (network streams aren't supported)")).color(Color32::from_rgb(230, 160, 60)));
+                    ui.label(RichText::new(t!("只能匯出本機檔案(網路串流不支援)", "Only local files can be exported (network streams aren't supported)")).color(pal.warning));
                 }
                 if !mp4_ok && !gif_ok {
-                    ui.label(RichText::new(t!("這個 libmpv 沒有內建需要的編碼器", "This libmpv doesn't include the required encoders")).color(Color32::from_rgb(230, 160, 60)));
+                    ui.label(RichText::new(t!("這個 libmpv 沒有內建需要的編碼器", "This libmpv doesn't include the required encoders")).color(pal.warning));
                 }
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
@@ -450,18 +453,18 @@ impl App {
                 let check = check_range(self.export.a, self.export.b, dur, self.export.fmt);
                 ui.label(RichText::new(tf!("長度 {}", "Length {}", fmt_time(len.max(0.0)))).weak());
                 if let Err(e) = &check {
-                    ui.label(RichText::new(e).color(Color32::from_rgb(230, 160, 60)));
+                    ui.label(RichText::new(e).color(pal.warning));
                 }
                 ui.separator();
                 if let Some(job) = self.export.job.as_ref() {
                     let p = f64::from_bits(job.progress.load(Ordering::Acquire)) as f32;
                     ui.add(egui::ProgressBar::new(p).show_percentage());
-                    if ui.button(t!("取消", "Cancel")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("取消", "Cancel")).clicked() {
                         act = Some("cancel");
                     }
                 } else {
                     let can = local && check.is_ok() && (mp4_ok || gif_ok);
-                    if ui.add_enabled(can, egui::Button::new(t!("匯出…", "Export…"))).clicked() {
+                    if ui.add_enabled_ui(can, |ui| crate::ui_kit::primary_button(ui, t!("匯出…", "Export…"))).inner.clicked() {
                         act = Some("export");
                     }
                 }

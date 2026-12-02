@@ -174,7 +174,14 @@ impl App {
 
     pub(crate) fn tracks_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(t!("音軌 / 字幕", "Audio / Subtitles"), |ui| {
-            ui.set_min_width(260.0);
+            self.tracks_popup_ui(ui);
+        });
+    }
+
+    pub(crate) fn tracks_popup_ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(264.0);
+        let max_h = (ui.ctx().content_rect().height() - 120.0).max(160.0);
+        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
             let audio = self.tracks_of("audio");
             let subs = self.tracks_of("sub");
             let mut pick: Option<(&str, Option<i64>)> = None;

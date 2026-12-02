@@ -192,22 +192,24 @@ impl App {
         let mut clear = false;
         let missing = self.history_missing.lock().map(|m| m.clone()).unwrap_or_default();
         let now = now();
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("最近播放", "Recently played"))
-            .open(&mut open)
-            .pivot(Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .default_width(420.0)
-            .default_height(420.0)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("最近播放", "Recently played"),
+            &mut open,
+            440.0,
+            Some(440.0),
+            crate::ui_kit::DialogPos::TopRight,
+            true,
+            |ui| {
+                let pal = crate::theme::palette(ui);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text(t!("搜尋", "Search")).desired_width(160.0));
+                    crate::ui_kit::search_field(ui, "history_search", &mut self.history_filter, t!("搜尋標題或路徑…", "Search history…"), 200.0);
                     let mut en = self.settings.history_enabled;
                     if ui.checkbox(&mut en, t!("記錄", "Record")).on_hover_text(t!("關閉後不再新增記錄(已有的記錄保留)", "When off, nothing new is recorded (existing entries are kept)")).changed() {
                         self.settings.history_enabled = en;
                         self.settings.save();
                     }
-                    if ui.add_enabled(!self.history.items().is_empty(), egui::Button::new(t!("清除全部", "Clear all"))).clicked() {
+                    if !self.history.items().is_empty() && crate::ui_kit::danger_button(ui, t!("清除全部", "Clear all")).clicked() {
                         clear = true;
                     }
                 });
@@ -220,10 +222,15 @@ impl App {
                     .filter(|i| filter.is_empty() || i.title.to_lowercase().contains(&filter) || i.path.to_lowercase().contains(&filter))
                     .collect();
                 if items.is_empty() {
-                    ui.label(RichText::new(if self.history.items().is_empty() { t!("還沒有播放記錄。", "No playback history yet.") } else { t!("沒有符合的項目。", "No matching items.") }).weak());
+                    crate::ui_kit::empty_state(
+                        ui,
+                        crate::ui_kit::Icon::History,
+                        if self.history.items().is_empty() { t!("還沒有播放記錄", "No playback history yet") } else { t!("沒有符合的項目", "No matching items") },
+                        "",
+                        |_| {},
+                    );
                     return;
                 }
-                // 在捲動區外量寬度:列內再用 available_width 會讓視窗每幀變寬一點
                 let text_w = (ui.available_width() - 72.0).max(120.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     for it in items {
@@ -235,14 +242,14 @@ impl App {
                                 ui.set_width(text_w);
                                 let mut title = RichText::new(&it.title);
                                 if gone {
-                                    title = title.color(Color32::from_gray(110)).strikethrough();
+                                    title = title.color(pal.text_weak).strikethrough();
                                 } else if current {
-                                    title = title.color(ACCENT);
+                                    title = title.color(pal.accent).strong();
                                 }
                                 let r = ui.add(egui::Label::new(title).truncate().sense(Sense::click()));
                                 let hint = if gone { t!("檔案已不存在", "The file no longer exists").to_string() } else { tf!("{}\n點兩下:開啟並從上次的位置繼續", "{}\nDouble-click: open and continue where you left off", it.path) };
                                 let r = r.on_hover_text(hint);
-                                if r.double_clicked() && !gone {
+                                if (r.double_clicked() || (r.clicked() && ui.input(|i| i.modifiers.ctrl))) && !gone {
                                     play = Some(p.clone());
                                 }
                                 let pct = if it.dur > 0.0 { (it.pos / it.dur * 100.0).clamp(0.0, 100.0) } else { 0.0 };
@@ -250,10 +257,10 @@ impl App {
                                 let sub = crate::media::media_subtitle(&p);
                                 ui.label(RichText::new(format!("{}  ·  {sub}{progress}", relative_time(it.at, now))).small().weak());
                                 if it.dur > 0.0 {
-                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(text_w, 2.0), Sense::hover());
-                                    ui.painter().rect_filled(rect, 1.0, Color32::from_gray(60));
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(text_w, 2.5), Sense::hover());
+                                    ui.painter().rect_filled(rect, 1.0, pal.surface_alt);
                                     let w = rect.width() * (pct / 100.0) as f32;
-                                    ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(w, 2.0)), 1.0, ACCENT);
+                                    ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(w, 2.5)), 1.0, pal.accent);
                                 }
                             });
                             if ui.small_button(t!("刪除", "Delete")).clicked() {
@@ -263,7 +270,8 @@ impl App {
                         ui.add_space(4.0);
                     }
                 });
-            });
+            },
+        );
         if !open {
             self.show_history = false;
         }

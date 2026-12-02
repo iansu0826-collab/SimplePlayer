@@ -473,7 +473,16 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new(t!("手機遙控", "Phone remote")).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("手機遙控", "Phone remote"),
+            &mut open,
+            380.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
+            let pal = crate::theme::palette(ui);
             ui.set_max_width(360.0);
             let mut on = self.remote_ui.running();
             if ui.checkbox(&mut on, t!("開啟手機遙控", "Enable phone remote")).changed() {
@@ -486,7 +495,7 @@ impl App {
                 }
             }
             if !self.remote_ui.err.is_empty() {
-                ui.label(RichText::new(&self.remote_ui.err).color(ACCENT));
+                ui.label(RichText::new(&self.remote_ui.err).color(pal.danger));
             }
             if let Some((url, m)) = &self.remote_ui.qr {
                 ui.add_space(6.0);

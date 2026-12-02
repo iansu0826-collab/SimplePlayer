@@ -238,11 +238,16 @@ impl App {
     pub(crate) fn bookmark_prompt_ui(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.bm_prompt.take() else { return };
         let mut done: Option<bool> = None; // Some(true) = 儲存,Some(false) = 取消
-        egui::Window::new(tf!("新增書籤 {}", "New bookmark at {}", fmt_time(p.t)))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
+        let mut open_win = true;
+        crate::ui_kit::dialog(
+            ctx,
+            &tf!("新增書籤 {}", "New bookmark at {}", fmt_time(p.t)),
+            &mut open_win,
+            320.0,
+            None,
+            crate::ui_kit::DialogPos::Center,
+            false,
+            |ui| {
                 ui.label(t!("備註(可以留空):", "Note (optional):"));
                 let r = ui.add(egui::TextEdit::singleline(&mut p.note).desired_width(280.0).char_limit(MAX_NOTE).hint_text(t!("例如:精彩片段", "e.g. great scene")));
                 if !p.focused {
@@ -253,20 +258,24 @@ impl App {
                 if enter {
                     done = Some(true);
                 } else if esc {
-                    // Esc:只存時間
                     p.note.clear();
                     done = Some(true);
                 }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button(t!("儲存 (Enter)", "Save (Enter)")).clicked() {
+                    if crate::ui_kit::primary_button(ui, t!("儲存 (Enter)", "Save (Enter)")).clicked() {
                         done = Some(true);
                     }
-                    if ui.button(t!("取消", "Cancel")).clicked() {
+                    if crate::ui_kit::secondary_button(ui, t!("取消", "Cancel")).clicked() {
                         done = Some(false);
                     }
                 });
                 ui.label(RichText::new(t!("Esc:不寫備註,直接儲存", "Esc: save without a note")).small().weak());
-            });
+            },
+        );
+        if !open_win && done.is_none() {
+            done = Some(false);
+        }
         match done {
             Some(true) => {
                 let note = p.note.clone();
@@ -287,14 +296,15 @@ impl App {
         let mut jump = None;
         let mut remove = None;
         let mut edit: Option<(f64, String)> = None;
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("書籤", "Bookmarks"))
-            .open(&mut open)
-            .pivot(Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .default_width(340.0)
-            .default_height(320.0)
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("書籤", "Bookmarks"),
+            &mut open,
+            360.0,
+            Some(340.0),
+            crate::ui_kit::DialogPos::TopRight,
+            true,
+            |ui| {
             ui.horizontal(|ui| {
                 if ui.add_enabled(self.st.loaded, egui::Button::new(t!("＋ 在目前時間加書籤 (B)", "＋ Bookmark the current time (B)"))).clicked() {
                     self.bookmark_prompt();

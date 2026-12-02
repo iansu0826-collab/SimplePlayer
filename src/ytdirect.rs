@@ -218,7 +218,10 @@ pub fn build(json: &[u8]) -> Option<Direct> {
     // 不設 per-file 的 ytdl=no:mpv 會因此卸載 ytdl hook,這部播完才重新載入;
     // 剛好接著用 yt-dlp 開下一部時 hook 還沒載入,網址會被當成一般檔案開而失敗(實測)。
     // edl:// 網址 ytdl hook 本來就不處理
-    let mut opts = vec![format!("curl-max-request-size={REQUEST_SIZE}"), format!("stream-lavf-o={}", mpv_escape(&format!("request_size={REQUEST_SIZE}")))];
+    let mut opts = vec![
+        format!("curl-max-request-size={REQUEST_SIZE}"),
+        format!("stream-lavf-o={}", mpv_escape(&crate::features::lavf_opts(&[("request_size", REQUEST_SIZE)]))),
+    ];
     let title = s(&v, "title");
     if !title.is_empty() {
         let t: String = title.chars().filter(|c| !c.is_control()).take(300).collect();
@@ -291,6 +294,7 @@ mod tests {
         assert!(!d.url.contains("videoplayback?d=4") && !d.url.contains("videoplayback?e=5") && !d.url.contains("videoplayback?f=6"));
         assert!(d.opts.contains(&"force-media-title=%11%Test, video".to_string()));
         assert!(d.opts.contains(&"user-agent=%16%Mozilla/5.0 Test".to_string()));
+        assert!(d.opts.iter().any(|o| o.starts_with("stream-lavf-o=") && o.contains("reconnect=1") && o.contains("request_size=10485760")));
         assert!(!d.opts.iter().any(|o| o.starts_with("ytdl")));
         // 字幕:和 ytdl hook 相同的格式(字幕功能靠它辨認 YouTube 字幕)
         assert_eq!(d.subs.len(), 1);

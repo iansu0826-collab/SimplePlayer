@@ -45,3 +45,22 @@ pub fn is_network(p: &Path) -> bool {
     }
     best.map(|(_, n)| n).unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_and_local_paths() {
+        for unc in [r"\\nas\videos\movie.mkv", r"\\?\UNC\nas\videos\movie.mkv"] {
+            let p = Path::new(unc);
+            assert!(is_network(p), "{unc}");
+            // 網路磁碟走 netfs 設定,不套用 http(s) 串流邏輯
+            assert!(!crate::features::is_url_path(p), "{unc}");
+        }
+        for local in [r"C:\videos\movie.mkv", r"\\?\C:\videos\movie.mkv", r"\\.\NUL"] {
+            assert!(!is_network(Path::new(local)), "{local}");
+        }
+    }
+}

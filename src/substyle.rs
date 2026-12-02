@@ -558,15 +558,17 @@ impl App {
         }
         let mut open = true;
         let mut s = self.settings.sub_style.clone();
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("字幕樣式", "Subtitle style"))
-            .open(&mut open)
-            .resizable(false)
-            .default_width(330.0)
-            // 和設定視窗一樣:第一次開啟時出現在右上角
-            .pivot(egui::Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("字幕樣式", "Subtitle style"),
+            &mut open,
+            350.0,
+            None,
+            crate::ui_kit::DialogPos::TopRight,
+            false,
+            |ui| {
+            let max_h = (ctx.content_rect().height() - 120.0).max(180.0);
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
             ui.label(RichText::new(t!("變更會立即套用到畫面上的字幕", "Changes apply to the on-screen subtitles immediately")).small().weak());
             ui.add_space(4.0);
             egui::Grid::new("sub_style_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -627,6 +629,7 @@ impl App {
                 s = SubStyle::default();
                 s.bilingual = bil;
             }
+            });
         });
         if s != self.settings.sub_style {
             let bil_changed = s.bilingual != self.settings.sub_style.bilingual;
@@ -653,13 +656,14 @@ impl App {
 
     /// 本機翻譯:模型狀態、下載 / 取消 / 刪除、只用 CPU、測試
     fn local_translate_ui(&mut self, ui: &mut egui::Ui, changed: &mut bool) {
+        let pal = crate::theme::palette(ui);
         let installed = localtr::installed();
         ui.horizontal(|ui| {
             ui.label(tf!("翻譯模型:{}", "Translation model: {}", localtr::MODEL_LABEL));
             if installed {
-                ui.label(RichText::new(t!("已下載", "Downloaded")).color(Color32::LIGHT_GREEN));
+                ui.label(RichText::new(t!("已下載", "Downloaded")).color(pal.success));
             } else if self.local_install.is_none() {
-                ui.label(RichText::new(t!("尚未下載", "Not downloaded")).color(ACCENT));
+                ui.label(RichText::new(t!("尚未下載", "Not downloaded")).color(pal.warning));
             }
         });
         if let Some(job) = self.local_install.clone() {
@@ -755,14 +759,16 @@ impl App {
         let mut open = true;
         let has_key = translate::open_key(&self.settings.gct_key).is_some();
         let mut changed = false;
-        let screen = ctx.content_rect();
-        egui::Window::new(t!("字幕翻譯設定", "Subtitle translation settings"))
-            .open(&mut open)
-            .resizable(false)
-            .default_width(420.0)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .default_pos(screen.right_top() + Vec2::new(-12.0, 40.0))
-            .show(ctx, |ui| {
+        crate::ui_kit::dialog(
+            ctx,
+            t!("字幕翻譯設定", "Subtitle translation settings"),
+            &mut open,
+            440.0,
+            None,
+            crate::ui_kit::DialogPos::TopRight,
+            false,
+            |ui| {
+            let pal = crate::theme::palette(ui);
             ui.label(RichText::new(t!("簡體中文", "Simplified Chinese")).strong());
             changed |= ui.checkbox(&mut self.settings.sub_s2twp, t!("簡體字幕檔自動轉成繁體(台灣用語,在本機轉換、免費)", "Convert Simplified Chinese subtitle files to Traditional (Taiwan usage; done locally, free)")).changed();
             ui.separator();
@@ -777,7 +783,7 @@ impl App {
             } else {
             ui.horizontal(|ui| {
                 ui.label(t!("API 金鑰:", "API key:"));
-                ui.label(if has_key { RichText::new(t!("已設定(加密存放)", "Set (stored encrypted)")).color(Color32::LIGHT_GREEN) } else { RichText::new(t!("未設定", "Not set")).color(ACCENT) });
+                ui.label(if has_key { RichText::new(t!("已設定(加密存放)", "Set (stored encrypted)")).color(pal.success) } else { RichText::new(t!("未設定", "Not set")).color(pal.warning) });
             });
             ui.horizontal(|ui| {
                 ui.add(TextEdit::singleline(&mut self.key_input).password(true).hint_text(t!("貼上新的 API 金鑰", "Paste a new API key")).desired_width(240.0));

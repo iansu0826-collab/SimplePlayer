@@ -62,8 +62,12 @@ mod audioview;
 mod lyrics;
 mod musicbg;
 mod net;
+mod netstat;
 mod remote;
 mod together;
+mod theme;
+mod ui_kit;
+mod cmdpalette;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,
@@ -258,7 +262,6 @@ const AUDIO_EXTS: &[&str] = &[
     "mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "wma", "ape", "wv", "aif", "aiff", "alac", "dsf", "mka", "mpc", "tta",
 ];
 const SPEEDS: &[f64] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
-const ACCENT: Color32 = Color32::from_rgb(0xff, 0x45, 0x45);
 
 // ============================================================================
 // 小工具
@@ -332,11 +335,11 @@ fn pictures_dir() -> PathBuf {
 }
 
 fn setup_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(build_fonts(None));
+    ctx.set_fonts(build_fonts(None, None));
 }
 
-/// 字型設定:系統的中文字型當備用字型;`lyrics` = 歌詞用的字型(家族 "lyrics",缺字時用中文字型)
-pub(crate) fn build_fonts(lyrics: Option<(&Path, u32)>) -> egui::FontDefinitions {
+/// 字型設定:可指定介面字型(`ui_font`)與歌詞字型(`lyrics`),缺字時以系統中文字型與內建字型備援
+pub(crate) fn build_fonts(ui_font: Option<(&Path, u32)>, lyrics: Option<(&Path, u32)>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut cands: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
@@ -354,8 +357,6 @@ pub(crate) fn build_fonts(lyrics: Option<(&Path, u32)>) -> egui::FontDefinitions
             cands.push(PathBuf::from(n));
         }
     }
-    // 只載入第一個找到的 CJK 字型,避免多載浪費記憶體。
-    // 用記憶體映射而不是整檔讀入:只有用到的字形頁面才會載入,也不算私有記憶體
     for p in cands {
         if let Some(map) = fontmap::MappedFile::open(&p) {
             fonts
@@ -367,6 +368,16 @@ pub(crate) fn build_fonts(lyrics: Option<(&Path, u32)>) -> egui::FontDefinitions
                 }
             }
             break;
+        }
+    }
+    if let Some((p, idx)) = ui_font {
+        if let Some(map) = fontmap::MappedFile::open(p) {
+            fonts
+                .font_data
+                .insert("ui_custom".to_owned(), Arc::new(egui::FontData::from_blob(Arc::new(map), idx)));
+            if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                list.insert(0, "ui_custom".to_owned());
+            }
         }
     }
     if let Some((p, idx)) = lyrics {
@@ -732,8 +743,14 @@ struct App {
     yt_prefetch_used: Option<PathBuf>,
     /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
     vcodec: String,
-    /// 串流中斷時的自動重連:(哪個網址, 已重試次數, 上次重試時間, 從哪個位置重開)
-    stream_retry: Option<(PathBuf, u32, Instant, f64)>,
+    /// 串流中斷時的自動重連排程(含退避等待)
+    stream_retry: Option<netstat::StreamRetry>,
+    /// 網路串流統計、動態緩衝門檻、卡住看門狗與自動畫質狀態
+    net: netstat::NetState,
+    /// 已解析過的 YouTube 影片各畫質階層碼率(bytes/s)
+    yt_bitrates: HashMap<PathBuf, netstat::TierBitrates>,
+    /// 同一部串流重開(重連 / 換畫質)期間的目標位置:避免重開完成前瞬間的 0 秒狀態影響一起看
+    reload_target_pos: Option<f64>,
     /// 已經檢查過 AV1 解碼方式的影片(每部只查一次)
     av1_checked_for: Option<PathBuf>,
     // 播放清單分頁(見 tabs.rs)
@@ -749,11 +766,16 @@ struct App {
     promote_check: Instant,
     /// pl_rev 的快取(計算時間、值)
     pl_rev_cache: Option<(Instant, u64)>,
-    /// 歌詞字型:已經可以使用的(字型名稱)、這一格剛設定、下一格才生效的
+    /// 介面字型與歌詞字型載入狀態
+    ui_font_loaded: Option<String>,
     lyr_font_loaded: Option<String>,
-    lyr_font_pending: Option<Option<String>>,
+    fonts_pending: Option<(Option<String>, Option<String>)>,
     /// 重新命名中的分頁與輸入框內容
     tab_rename: Option<(usize, String, bool)>,
+    /// 播放清單多選索引、錨點與復原快照(v1.5 U4)
+    pl_selected: std::collections::BTreeSet<usize>,
+    pl_select_anchor: Option<usize>,
+    pl_undo: Option<playlist::UndoRemoveSnapshot>,
     // 播放清單排序(見 sort.rs)
     sort_tx: std::sync::mpsc::Sender<tabs::SortDone>,
     sort_rx: std::sync::mpsc::Receiver<tabs::SortDone>,
@@ -797,6 +819,14 @@ struct App {
     /// 設定視窗
     show_settings: bool,
     settings_tab: settingswin::SettingsTab,
+    settings_search: String,
+    confirm_reset_appearance: bool,
+    /// 指令面板(Ctrl+K)、底部 Toast 與錯誤詳細展開狀態(v1.5)
+    cmd_palette: cmdpalette::CmdPaletteState,
+    toast: Option<ui_kit::Toast>,
+    err_details_open: bool,
+    sys_theme_dark: bool,
+    sys_theme_last_check: Instant,
     /// 目前套用的最上層狀態(None = 還沒套用)
     on_top_applied: Option<bool>,
     /// 目前設給 mpv 的 secondary-sid(雙語字幕的原文,在最下排)
@@ -838,10 +868,16 @@ impl App {
         dbg_t("App::new entered (window + GL ready)");
         let _ = IPC_CTX.set(cc.egui_ctx.clone());
         setup_fonts(&cc.egui_ctx);
-        // 介面全部是深色設計:不跟隨 Windows 淺色模式,否則控制列按鈕變成淺底配淺字
-        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         dbg_t("setup_fonts done (file read)");
         let settings = Settings::load();
+        let pref = match settings.appearance.theme.as_str() {
+            "system" => egui::ThemePreference::System,
+            "light" => egui::ThemePreference::Light,
+            _ => egui::ThemePreference::Dark,
+        };
+        cc.egui_ctx.set_theme(pref);
+        let sys_theme_dark = theme::system_prefers_dark(Some(&cc.egui_ctx));
+        theme::apply(&cc.egui_ctx, &theme::build_theme(&settings.appearance, sys_theme_dark));
         let gl = cc.gl.as_ref().ok_or(t!("目前的繪圖後端沒有提供 OpenGL", "The current rendering backend doesn't provide OpenGL"))?.clone();
         let (gl_version, gl_renderer) = unsafe {
             (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::RENDERER))
@@ -989,6 +1025,8 @@ impl App {
             (25, "audio-device-list", mpv::FMT_NODE),
             // 歌曲資訊(純音訊模式顯示標題、演出者、專輯;網路電台的目前歌名)
             (26, "metadata", mpv::FMT_NODE),
+            // 網路串流緩衝進度百分比(0..=100)
+            (27, "cache-buffering-state", mpv::FMT_INT64),
         ] {
             mpv.observe(id, name, fmt);
         }
@@ -1166,6 +1204,9 @@ impl App {
             yt_prefetch_used: None,
             vcodec: String::new(),
             stream_retry: None,
+            net: Default::default(),
+            yt_bitrates: HashMap::new(),
+            reload_target_pos: None,
             av1_checked_for: None,
             tabs: Vec::new(),
             play_tab: 0,
@@ -1174,9 +1215,13 @@ impl App {
             tabs_sig: (0, 0, 0),
             promote_check: Instant::now(),
             pl_rev_cache: None,
+            ui_font_loaded: None,
             lyr_font_loaded: None,
-            lyr_font_pending: None,
+            fonts_pending: None,
             tab_rename: None,
+            pl_selected: Default::default(),
+            pl_select_anchor: None,
+            pl_undo: None,
             sort_tx,
             sort_rx,
             sort_busy: false,
@@ -1202,6 +1247,13 @@ impl App {
             show_sub_style: false,
             show_settings: false,
             settings_tab: Default::default(),
+            settings_search: String::new(),
+            confirm_reset_appearance: false,
+            cmd_palette: Default::default(),
+            toast: None,
+            err_details_open: false,
+            sys_theme_dark,
+            sys_theme_last_check: Instant::now(),
             on_top_applied: None,
             secondary_sid: "no".into(),
             bil_lines: 1,

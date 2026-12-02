@@ -18,7 +18,13 @@ impl App {
             }
             self.sync.points = [None, None];
             self.sync.speed = 1.0;
+            self.net.reset_for_new_file(Instant::now());
+            let f = self.ytdl_fmt();
+            self.mpv.set_str("ytdl-format", &f);
+        } else {
+            self.net.on_same_file_reload(Instant::now());
         }
+        self.reload_target_pos = None;
         let ps = path.to_string_lossy().into_owned();
         let mut resumed = None;
         if let Some(sec) = self.resume.get(&ps) {
@@ -37,8 +43,11 @@ impl App {
         self.sub_autoselected_for = None;
         self.sub_reloading = false;
         self.sub_needs_reload.clear();
-        // 換了一部:上一部的串流重連狀態不再適用
-        if self.stream_retry.as_ref().map(|(p, ..)| *p != path).unwrap_or(false) {
+        // 換了一部,或等待重連期間手動重開 / 換片:取消舊的串流重連排程
+        if self.stream_retry.as_ref().is_some_and(|r| r.path != path || r.due.is_some()) {
+            if self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
+                dbg_t("stream retry cancelled");
+            }
             self.stream_retry = None;
         }
         self.st.pos = 0.0;
@@ -115,7 +124,7 @@ impl App {
         }
         dbg_t(&format!("stream thumbnails: {} ({} bytes)", if path.starts_with("edl://") { "edl" } else { "url" }, path.len()));
         if crate::dbg_on() {
-            for k in ["user-agent", "referrer", "http-header-fields", "file-local-options/http-header-fields", "file-local-options/referrer", "cookies-file", "stream-lavf-o"] {
+            for k in ["user-agent", "referrer", "http-header-fields", "file-local-options/http-header-fields", "file-local-options/referrer", "cookies-file", "stream-lavf-o", "file-local-options/stream-lavf-o"] {
                 eprintln!("thumb src prop {k} = {:?}", s(k).map(|v| v.chars().take(120).collect::<String>()));
             }
         }
@@ -141,6 +150,18 @@ impl App {
         // 上一個檔案若帶有 per-file 選項(排好的下一部),它結束時 mpv 會把那些選項還原,蓋掉剛設的全域值(實測)
         let start = format!("start={}", std::mem::replace(&mut self.load_start, "none".into()));
         if is_url_path(path) {
+            if self.net.fakeyt {
+                let eff = self.effective_stream_quality().to_string();
+                let sep = if ps.contains('?') { '&' } else { '?' };
+                let actual = format!("{ps}{sep}q={eff}");
+                let opts = format!(
+                    "access-references=yes,{},stream-lavf-o={},{start}",
+                    features::stream_cache_opts(self.net.pause_wait),
+                    features::mpv_escape(&features::lavf_opts(&[]))
+                );
+                dbg_t(&format!("loadfile url (fakeyt q={eff}): {actual}"));
+                return self.mpv.command(&["loadfile", &actual, "replace", "-1", &opts]);
+            }
             match self.prefetch_plan(path) {
                 Some(features::LoadPlan::Direct { url, opts, subs }) => {
                     dbg_t("loadfile url (prefetched, direct)");
@@ -154,7 +175,11 @@ impl App {
                 None => {
                     dbg_t("loadfile url (prefetched: false)");
                     // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
-                    let mut opts = format!("access-references=yes,{start}");
+                    let mut opts = format!(
+                        "access-references=yes,{},stream-lavf-o={},{start}",
+                        features::stream_cache_opts(self.net.pause_wait),
+                        features::mpv_escape(&features::lavf_opts(&[]))
+                    );
                     self.bili_cookie_used = false;
                     self.yt_cookie_used = false;
                     if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
@@ -353,18 +378,7 @@ impl App {
             if self.retry_stream() {
                 return;
             }
-            // 重試都失敗:清單裡的 YouTube 影片跳下一部,其他顯示錯誤
-            dbg_t("stream retries exhausted");
-            if self.yt_skip_failed() {
-                return;
-            }
-            let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            let mut msg = tf!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。", "{name}\n\nThe stream was interrupted and reconnecting twice failed.");
-            if !self.last_errors.is_empty() {
-                msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
-                msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
-            }
-            self.error = Some(msg);
+            self.on_stream_retries_exhausted();
             return;
         }
         // 睡眠定時「播完這部」:暫停或關閉,不接著播下一部
@@ -380,28 +394,40 @@ impl App {
         }
     }
 
+    /// 重試次數已全部用完:YouTube 清單跳下一部,其餘顯示錯誤訊息
+    pub(crate) fn on_stream_retries_exhausted(&mut self) {
+        dbg_t("stream retries exhausted");
+        if self.yt_skip_failed() {
+            return;
+        }
+        let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let n = netstat::MAX_STREAM_RETRIES;
+        let mut msg = tf!(
+            "{name}\n\n串流中斷,自動重新連線 {n} 次仍然失敗。",
+            "{name}\n\nThe stream was interrupted and reconnecting {n} times failed."
+        );
+        if !self.last_errors.is_empty() {
+            msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
+            msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
+        }
+        self.error = Some(msg);
+    }
+
     /// 串流中斷後的自動重開,自己又在開啟時就失敗(例如又被拒絕):算同一次中斷,繼續重試。
     /// 回傳 true 表示已處理(重試中,或重試用完已顯示錯誤 / 跳下一部)。
     pub(crate) fn retry_after_open_failure(&mut self) -> bool {
-        let retrying = matches!(&self.stream_retry,
-            Some((p, _, at, _)) if Some(p) == self.cur_path.as_ref() && at.elapsed() < Duration::from_secs(60));
+        let now = Instant::now();
+        let retrying = self
+            .cur_path
+            .as_deref()
+            .is_some_and(|cur| self.stream_retry.as_ref().is_some_and(|r| r.active_for(cur, now)));
         if !retrying {
             return false;
         }
         if self.retry_stream() {
             return true;
         }
-        dbg_t("stream retries exhausted");
-        if self.yt_skip_failed() {
-            return true;
-        }
-        let name = self.cur_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let mut msg = tf!("{name}\n\n串流中斷,自動重新連線 2 次仍然失敗。", "{name}\n\nThe stream was interrupted and reconnecting twice failed.");
-        if !self.last_errors.is_empty() {
-            msg += t!("\n\n詳細訊息:\n", "\n\nDetails:\n");
-            msg += &self.last_errors.iter().cloned().collect::<Vec<_>>().join("\n");
-        }
-        self.error = Some(msg);
+        self.on_stream_retries_exhausted();
         true
     }
 
@@ -411,7 +437,7 @@ impl App {
     pub(crate) fn audio_watchdog(&mut self) {
         let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
         let has_audio = self.aid != "no" && self.tracks.iter().any(|t| t.kind == "audio");
-        if !url || !self.st.loaded || self.st.paused || !has_audio {
+        if !url || !self.st.loaded || self.st.paused || !has_audio || self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
             self.audio_dead = None;
             return;
         }
@@ -437,27 +463,67 @@ impl App {
         url && self.st.loaded && self.st.dur > 10.0 && self.st.pos < self.st.dur - 3.0
     }
 
-    /// 從中斷的位置重新載入(重新執行 yt-dlp 取得新的串流網址)。同一部最多連續重試 2 次;
-    /// 重試後正常播放超過 60 秒才重新計算。回傳 false 表示已經用完重試次數。
+    /// 排程從中斷的位置退避重新載入(第 1/2/3 次分別等 2/6/15 秒)。
+    /// 距離最後一次重試超過 60 秒才重新計算次數;回傳 false 表示已用完重試次數。
     pub(crate) fn retry_stream(&mut self) -> bool {
         let Some(path) = self.cur_path.clone() else { return false };
-        // 同一次中斷的後續重試沿用第一次記下的位置(不要每次再往回退)
-        let (count, pos) = match &self.stream_retry {
-            Some((p, n, at, pos)) if *p == path && at.elapsed() < Duration::from_secs(60) => (*n, *pos),
-            _ => (0, (self.st.pos - 2.0).max(0.0)),
-        };
-        if count >= 2 {
+        let already_waiting = self.stream_retry.as_ref().is_some_and(|r| r.path == path && r.due.is_some());
+        let now = Instant::now();
+        let Some((next, wait_secs)) = netstat::StreamRetry::schedule(self.stream_retry.as_ref(), path, self.st.pos, now) else {
             self.stream_retry = None;
+            self.reload_target_pos = None;
             self.mpv.set_str("start", "none");
             return false;
+        };
+        if !already_waiting {
+            let max = netstat::MAX_STREAM_RETRIES;
+            dbg_t(&format!(
+                "stream interrupted at {:.1}/{:.1} s, retry {}/{max} in {wait_secs}s from {:.1} s",
+                self.st.pos, self.st.dur, next.count, next.pos
+            ));
+            self.osd(tf!(
+                "串流中斷,{wait_secs} 秒後重新連線…({}/{max})",
+                "Stream interrupted, reconnecting in {wait_secs} s… ({}/{max})",
+                next.count
+            ));
+            self.reload_target_pos = Some(next.pos);
+            self.st.loaded = false;
         }
-        dbg_t(&format!("stream interrupted at {:.1}/{:.1} s, retry {} from {pos:.1} s", self.st.pos, self.st.dur, count + 1));
-        self.stream_retry = Some((path.clone(), count + 1, Instant::now(), pos));
-        self.osd(tf!("串流中斷,正在重新連線…({}/2)", "Stream interrupted, reconnecting… ({}/2)", count + 1));
+        self.stream_retry = Some(next);
+        true
+    }
+
+    /// 取消等待中的串流重連排程(使用者按播放 / 換片時)
+    pub(crate) fn cancel_stream_retry(&mut self, why: &str) {
+        if self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
+            dbg_t(&format!("stream retry cancelled ({why})"));
+            self.stream_retry = None;
+            self.reload_target_pos = None;
+        }
+    }
+
+    /// 每格檢查退避排程是否到時(開檔失敗後 `st.loaded == false` 時也要能觸發)
+    pub(crate) fn retry_tick(&mut self, ctx: &egui::Context) {
+        if self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let now = Instant::now();
+        let Some((path, count, pos)) = self.stream_retry.as_mut().and_then(|r| r.poll_due(now)) else {
+            return;
+        };
+        if self.cur_path.as_ref() != Some(&path) {
+            self.stream_retry = None;
+            self.reload_target_pos = None;
+            return;
+        }
+        let max = netstat::MAX_STREAM_RETRIES;
+        dbg_t(&format!("stream retry {count}/{max}: loading from {pos:.1} s"));
+        self.osd(tf!("正在重新連線…({count}/{max})", "Reconnecting… ({count}/{max})"));
+        self.net.on_same_file_reload(now);
+        self.reload_target_pos = Some(pos);
         if pos > 1.0 {
             self.load_start = format!("{pos:.3}");
         }
-        self.mpv.set_flag("pause", false);
         self.st.loaded = false;
         self.last_errors.clear();
         // 預先解析的串流網址可能就是失效的那組:重新解析
@@ -465,7 +531,30 @@ impl App {
         if let Err(e) = self.loadfile(&path) {
             self.error = Some(format!("{}\n\n{}", path.display(), e));
         }
-        true
+        self.mpv.set_flag("pause", false);
+        self.st.paused = false;
+    }
+
+    /// 從指定位置重新開啟目前串流(手動或自動切換畫質時共用)
+    pub(crate) fn reload_stream_at(&mut self, pos: f64) {
+        let f = self.ytdl_fmt();
+        self.mpv.set_str("ytdl-format", &f);
+        let Some(p) = self.cur_path.clone().filter(|p| is_url_path(p)) else { return };
+        let was_paused = self.st.paused;
+        let target = pos.max(0.0);
+        self.stream_retry = None;
+        self.net.on_same_file_reload(Instant::now());
+        self.reload_target_pos = Some(target);
+        if target > 0.5 {
+            self.load_start = format!("{target:.3}");
+        }
+        self.st.loaded = false;
+        self.last_errors.clear();
+        let _ = self.loadfile(&p);
+        if was_paused {
+            self.mpv.set_flag("pause", true);
+            self.st.paused = true;
+        }
     }
 
     /// 實際播放 AV1 時,記下這張顯示卡能不能硬體解碼 AV1(自動模式依此決定串流要不要避開 AV1)。
@@ -505,8 +594,13 @@ impl App {
         }
     }
 
+    /// 目前實際採用的串流畫質(考慮自動調整的暫時覆寫,不超過使用者設定)
+    pub(crate) fn effective_stream_quality(&self) -> &str {
+        netstat::effective_quality(&self.settings.stream_quality, self.net.quality_override.as_deref())
+    }
+
     /// 目前設定下給 yt-dlp 的格式
     pub(crate) fn ytdl_fmt(&self) -> String {
-        features::ytdl_format(&self.settings.stream_quality, features::avoid_av1(&self.settings, &self.gl_renderer))
+        features::ytdl_format(self.effective_stream_quality(), features::avoid_av1(&self.settings, &self.gl_renderer))
     }
 }
