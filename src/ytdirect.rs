@@ -31,7 +31,7 @@ pub struct SubTrack {
 }
 
 /// YouTube 串流的請求大小(和 ytdl hook 相同:避免 googlevideo 對大範圍請求限速)
-const REQUEST_SIZE: &str = "10485760";
+pub(crate) const REQUEST_SIZE: &str = "10485760";
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")

@@ -1322,6 +1322,65 @@ impl crate::App {
 // 單元測試
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 影像 / 聲音單軌停擺偵測
+// ---------------------------------------------------------------------------
+
+/// 播放位置往前走了這麼多秒,影像解碼器卻一直不存在(`estimated-vf-fps` 沒有值)→ 影像串流壞了。
+/// 不能看 `estimated-frame-number`:影像軌結束後 mpv 仍會依播放時間推算而繼續增加(實測)
+pub const VIDEO_STALL_SECS: f64 = 5.0;
+/// 同上,聲音時間(`audio-pts`)沒有前進 → 聲音串流壞了
+pub const AUDIO_STALL_SECS: f64 = 3.0;
+
+/// 單一軌道(影像或聲音)的停擺偵測:每秒餵入「播放位置」與「該軌的進度值」。
+///
+/// Bilibili / YouTube 的影像與聲音是兩條獨立的串流,其中一條被 CDN 拒絕(HTTP 403)或中途斷線時,
+/// mpv 只把那一軌當成播完,另一軌照常播放,不算錯誤。這裡以「位置前進但該軌進度沒動」判斷。
+#[derive(Debug, Clone, Default)]
+pub struct TrackStall {
+    /// (基準位置, 基準進度值);進度值一有變化就重設
+    base: Option<(f64, Option<f64>)>,
+}
+
+impl TrackStall {
+    pub fn reset(&mut self) {
+        self.base = None;
+    }
+
+    /// `pos`:播放位置(秒);`value`:該軌進度(畫格數或 audio-pts,沒有值是 None);
+    /// `limit`:位置前進多少秒仍沒有進度就算停擺。回傳 true 表示已停擺。
+    pub fn feed(&mut self, pos: f64, value: Option<f64>, limit: f64) -> bool {
+        let moved = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(x), Some(y)) => (x - y).abs() > 1e-6,
+            (None, None) => false,
+            _ => true,
+        };
+        match self.base {
+            // 進度有變、或位置倒退(跳轉)→ 重設基準
+            Some((p0, v0)) if !moved(v0, value) && pos >= p0 => pos - p0 >= limit,
+            _ => {
+                self.base = Some((pos, value));
+                false
+            }
+        }
+    }
+
+    /// 「該軌存在與否」版本:`present` 為 false 持續、位置前進 `limit` 秒以上才算停擺;有出現就重設。
+    pub fn feed_present(&mut self, pos: f64, present: bool, limit: f64) -> bool {
+        if present {
+            self.base = None;
+            return false;
+        }
+        match self.base {
+            Some((p0, _)) if pos >= p0 => pos - p0 >= limit,
+            _ => {
+                self.base = Some((pos, None));
+                false
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1750,5 +1809,65 @@ mod tests {
         assert_eq!(tr.stalls_in(later, STALL_WINDOW), 1);
         assert_eq!(tr.stalls_since(Some(lowered_at), later, STALL_WINDOW), 0);
         assert_eq!(tr.max_stall_since(Some(lowered_at), later, STALL_WINDOW), Duration::ZERO);
+    }
+
+    #[test]
+    fn track_stall_detects_frozen_video() {
+        let mut t = TrackStall::default();
+        // 畫格數持續增加:不算停擺
+        for i in 0..20 {
+            assert!(!t.feed(i as f64, Some(i as f64 * 30.0), VIDEO_STALL_SECS));
+        }
+        // 畫格數卡在 600,位置繼續前進
+        let mut hit = None;
+        for i in 20..40 {
+            if t.feed(i as f64, Some(600.0), VIDEO_STALL_SECS) {
+                hit = Some(i);
+                break;
+            }
+        }
+        assert_eq!(hit, Some(25), "第一次看到 600 在 pos=20 當基準,前進 5 秒後判定");
+    }
+
+    #[test]
+    fn track_stall_resets_on_progress_and_seek() {
+        let mut t = TrackStall::default();
+        assert!(!t.feed(10.0, Some(1.0), 3.0));
+        assert!(!t.feed(12.0, Some(1.0), 3.0));
+        // 有進度 → 重設
+        assert!(!t.feed(14.0, Some(2.0), 3.0));
+        assert!(!t.feed(16.0, Some(2.0), 3.0));
+        // 往回跳轉 → 重設,不誤判
+        assert!(!t.feed(1.0, Some(2.0), 3.0));
+        assert!(!t.feed(3.0, Some(2.0), 3.0));
+        assert!(t.feed(4.5, Some(2.0), 3.0));
+        t.reset();
+        assert!(!t.feed(100.0, Some(2.0), 3.0));
+    }
+
+    #[test]
+    fn track_stall_none_value_counts_as_stalled_only_when_persistent() {
+        let mut t = TrackStall::default();
+        assert!(!t.feed(0.0, None, 3.0));
+        assert!(!t.feed(2.0, None, 3.0));
+        assert!(t.feed(3.0, None, 3.0));
+        // 值從 None 變成有值 = 有進度
+        assert!(!t.feed(4.0, Some(0.5), 3.0));
+    }
+
+    #[test]
+    fn track_stall_feed_present() {
+        let mut t = TrackStall::default();
+        assert!(!t.feed_present(0.0, true, 5.0));
+        assert!(!t.feed_present(1.0, false, 5.0));
+        assert!(!t.feed_present(5.9, false, 5.0));
+        assert!(t.feed_present(6.0, false, 5.0));
+        // 出現就重設(例如跳轉後解碼器重新建立)
+        assert!(!t.feed_present(7.0, true, 5.0));
+        assert!(!t.feed_present(8.0, false, 5.0));
+        // 位置倒退 → 重設基準
+        assert!(!t.feed_present(2.0, false, 5.0));
+        assert!(!t.feed_present(6.9, false, 5.0));
+        assert!(t.feed_present(7.0, false, 5.0));
     }
 }

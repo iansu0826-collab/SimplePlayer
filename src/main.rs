@@ -741,6 +741,9 @@ struct App {
     advancing: Option<PathBuf>,
     /// 網址播放時沒有聲音輸出的開始時間與位置(聲音串流開不起來的偵測)
     audio_dead: Option<(Instant, f64)>,
+    /// 影像 / 聲音單軌停擺偵測(另一軌還在播,但這一軌的串流被拒絕或中途斷線)
+    video_stall: netstat::TrackStall,
+    audio_stall: netstat::TrackStall,
     /// 下一次 loadfile 的開始位置(秒數或 "none"),以 per-file 選項帶給 mpv
     load_start: String,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
@@ -1206,6 +1209,8 @@ impl App {
             mpv_next_requested: false,
             advancing: None,
             audio_dead: None,
+            video_stall: Default::default(),
+            audio_stall: Default::default(),
             load_start: "none".into(),
             yt_prefetch_used: None,
             vcodec: String::new(),

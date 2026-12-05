@@ -464,6 +464,49 @@ impl App {
         }
     }
 
+    /// 網址播放時,影像或聲音其中一條串流中途壞掉(CDN 回 HTTP 403、連線被切斷):mpv 只把那一軌當成播完,
+    /// 另一軌照常播,結果是「只有聲音」或「只有影像」。位置往前走、但該軌進度沒動 → 從目前位置重新連線
+    /// (重新解析網址,通常會換到另一個 CDN 主機)。每秒呼叫一次
+    pub(crate) fn track_watchdog(&mut self) {
+        let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
+        let waiting = self.stream_retry.as_ref().is_some_and(|r| r.due.is_some());
+        let near_end = self.st.dur > 0.0 && self.st.pos > self.st.dur - 3.0;
+        if !url || !self.st.loaded || self.st.paused || self.st.buffering || waiting || near_end {
+            self.video_stall.reset();
+            self.audio_stall.reset();
+            return;
+        }
+        let pos = self.st.pos;
+        let has_video = self.tracks.iter().any(|t| t.kind == "video" && t.selected && !t.albumart);
+        let has_audio = self.aid != "no" && self.tracks.iter().any(|t| t.kind == "audio" && t.selected);
+        let finite = |v: Option<f64>| v.filter(|x| x.is_finite());
+        let v_dead = has_video && {
+            // 影像解碼器還在時 estimated-vf-fps 有值;影像串流壞掉(影像軌 EOF)後沒有值
+            let alive = finite(self.mpv.get_f64("estimated-vf-fps")).is_some();
+            self.video_stall.feed_present(pos, alive, netstat::VIDEO_STALL_SECS)
+        };
+        let a_dead = has_audio && {
+            let apts = finite(self.mpv.get_f64("audio-pts"));
+            // 完全沒有聲音的情況由 audio_watchdog 處理;這裡處理播到一半停掉
+            apts.is_some() && self.audio_stall.feed(pos, apts, netstat::AUDIO_STALL_SECS)
+        };
+        if !has_video {
+            self.video_stall.reset();
+        }
+        if !has_audio {
+            self.audio_stall.reset();
+        }
+        if v_dead || a_dead {
+            self.video_stall.reset();
+            self.audio_stall.reset();
+            let which = if v_dead { "video" } else { "audio" };
+            dbg_t(&format!("{which} stream stalled while playback advances at {pos:.1} s: reconnecting"));
+            if !self.retry_stream() {
+                self.osd(t!("影像或聲音串流中斷,重新連線失敗。可按「下一部」或稍後再試", "The video or audio stream stopped and reconnecting failed. Press 'Next' or try again later"));
+            }
+        }
+    }
+
     /// 網址播放、知道影片長度,而且停在離結尾 3 秒以上的地方 → 串流中斷,不是真的播完
     pub(crate) fn stream_interrupted(&self) -> bool {
         let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);

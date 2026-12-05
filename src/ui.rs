@@ -572,6 +572,7 @@ impl eframe::App for App {
                 self.sponsor_prefetch_next();
                 self.queue_next_tick();
                 self.audio_watchdog();
+                self.track_watchdog();
                 self.net_tick();
             }
         }

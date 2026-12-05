@@ -409,6 +409,10 @@ impl App {
         mpv.option("af", &af_chain(settings));
         mpv.option("network-timeout", "30");
         mpv.option("stream-lavf-o", &lavf_opts(&[]));
+        // 網址串流走 mpv 的 curl 後端,預設送開放式 Range(`bytes=0-`)。Bilibili 的 akamaized 鏡像主機會對它回 HTTP 403,
+        // 那一軌(影像或聲音)就被當成播完 → 只有聲音 / 只有影像(實測 8/8 失敗;限制每次請求長度後 0 失敗)。
+        // YouTube 直連(ytdirect)原本就用同樣的值;這裡改成全域,讓經過 ytdl hook 的網址也一樣
+        mpv.option("curl-max-request-size", crate::ytdirect::REQUEST_SIZE);
     }
 
     /// mpv 初始化後呼叫。
