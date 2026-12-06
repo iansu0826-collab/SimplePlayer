@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod whisper;
 mod assoc;
 mod display;
 mod features;
@@ -719,6 +720,9 @@ struct App {
     yt_rx: std::sync::mpsc::Receiver<ytlist::Fetched>,
     yt_cancel: Option<Arc<AtomicBool>>,
     yt_loading: bool,
+    whisper: whisper::AppState,
+    /// 進行中的 YouTube 清單同步:(讀取代號, 清單 ID)
+    yt_sync_job: Option<(u64, String)>,
     /// 清單中連續無法播放的次數(避免整份清單都失敗時無限跳過)
     yt_fail_streak: u32,
     /// 預先解析的下一部
@@ -1191,6 +1195,8 @@ impl App {
             yt_rx,
             yt_cancel: None,
             yt_loading: false,
+            whisper: Default::default(),
+            yt_sync_job: None,
             yt_fail_streak: 0,
             yt_prefetch: Vec::new(),
             prefetch_dir_cleaned: false,

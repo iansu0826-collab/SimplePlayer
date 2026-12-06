@@ -553,6 +553,7 @@ impl eframe::App for App {
             self.settings_dirty = None;
         }
         self.tabs_tick();
+        self.whisper_tick();
         self.promote_tick(&ctx);
         self.agc_tick();
         self.sleep_tick(&ctx);
@@ -814,6 +815,7 @@ impl eframe::App for App {
         crate::ytlist::clear_prefetch_dir(&[]);
         self.video_gen.fetch_add(1, Ordering::Relaxed);
         crate::localtr::stop_server();
+        crate::whisper::stop_server();
         if crate::dbg_on() {
             let g = |k: &str| self.mpv.get_i64(k).unwrap_or(-1);
             eprintln!("frame drops at exit: vo={} decoder={} delayed={}", g("frame-drop-count"), g("decoder-frame-drop-count"), g("vo-delayed-frame-count"));

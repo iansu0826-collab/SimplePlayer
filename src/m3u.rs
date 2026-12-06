@@ -160,6 +160,7 @@ impl App {
         let n = p.items.len();
         if !append {
             self.prepare_target_tab();
+            self.reset_tab_meta();
             self.cancel_yt_import();
             let name = p.name.clone().or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()));
             if let Some(name) = name {

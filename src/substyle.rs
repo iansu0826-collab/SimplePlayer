@@ -823,6 +823,9 @@ impl App {
             }
             }
             ui.add_space(4.0);
+            self.whisper_settings_ui(ui, &mut changed);
+            ui.separator();
+            ui.add_space(4.0);
             changed |= ui.checkbox(&mut self.settings.translate_auto, t!("沒有中文字幕時,自動翻譯外語字幕檔", "Translate foreign subtitle files automatically when there are no Chinese subtitles")).changed();
             ui.horizontal(|ui| {
                 ui.label(t!("要翻譯的語言:", "Languages to translate:"));

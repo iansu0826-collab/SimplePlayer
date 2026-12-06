@@ -334,6 +334,10 @@ pub struct SubJobDone {
     pub msg: Option<String>,
     /// 改選 src 這條字幕軌(YouTube 機器翻譯檢查後的結果)
     pub select_src: bool,
+    /// 字幕軌語言(空白 = 預設 zh-Hant)
+    pub lang: String,
+    /// 原樣加入的字幕軌(Whisper 即時字幕):不當成翻譯結果、不再自動翻譯
+    pub raw: bool,
     /// Bilibili 彈幕(排好位置的;由播放器畫在影片上,不佔用字幕軌)
     pub danmaku: Option<Arc<Vec<crate::danmaku::Comment>>>,
 }
@@ -1104,11 +1108,20 @@ impl App {
             }
             self.sub_seen.insert(added);
             self.sub_titles.insert(out.clone(), d.title.clone());
+            let lang = if d.lang.is_empty() { "zh-Hant".to_string() } else { d.lang.clone() };
+            if d.raw {
+                // 即時字幕:不是翻譯結果;記下檔案避免被當成外部字幕檔再翻譯一次
+                self.sub_seen.insert(out.clone());
+                let flag = sub_add_flag(self.sub_user_off, false, none_selected || self.tracks.iter().all(|t| t.kind != "sub" || self.sub_titles.get(&PathBuf::from(&t.external_filename)).is_none() && t.external_filename.is_empty()));
+                self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, &lang]);
+                self.osd(tf!("已加入字幕:{}", "Subtitle added: {}", d.title));
+                continue;
+            }
             self.sub_generated.insert(out.clone());
             // 雙語的下排原文:有整理過的版本就用它(和譯文的時間完全一致,兩行同時更新)
             self.sub_sources.insert(out.clone(), d.src_file.clone().unwrap_or_else(|| d.src.clone()));
             let flag = sub_add_flag(self.sub_user_off, src_selected, none_selected);
-            self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, "zh-Hant"]);
+            self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, &lang]);
             self.osd(tf!("已加入字幕:{}", "Subtitle added: {}", d.title));
         }
     }

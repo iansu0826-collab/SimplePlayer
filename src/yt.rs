@@ -47,6 +47,16 @@ impl App {
         };
         // 匯入到播放中的分頁;它是保存的分頁時改開新分頁
         self.prepare_target_tab();
+        self.reset_tab_meta();
+        // 記住來源:之後可以(自動)同步最新內容。合輯(RD…)是動態產生的,不同步
+        if !list.is_mix() {
+            let sync = self.settings.yt_sync_default;
+            if let Some(t) = self.tabs.get_mut(self.play_tab) {
+                t.yt_list = Some((list.list.clone(), list.music));
+                t.yt_sync = sync;
+                t.last_sync = Some(Instant::now());
+            }
+        }
         self.auto_name_play_tab(t!("YouTube 播放清單", "YouTube playlist"));
         // 取消上一次還沒完成的匯入,以及資料夾掃描
         if let Some(c) = self.yt_cancel.take() {
@@ -85,6 +95,11 @@ impl App {
 
     pub(crate) fn poll_yt(&mut self) {
         while let Ok(r) = self.yt_rx.try_recv() {
+            // 清單同步(背景讀取最新內容併進已匯入的清單)
+            if self.yt_sync_job.as_ref().is_some_and(|(g, _)| *g == r.gen) {
+                self.apply_yt_sync(r);
+                continue;
+            }
             if r.gen != self.yt_gen {
                 continue; // 已經開了別的東西
             }

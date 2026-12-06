@@ -58,6 +58,13 @@ pub(crate) enum TabAction {
     /// 匯入 / 匯出 M3U
     Import,
     Export,
+    /// 恢復原始排序
+    RestoreOrder(usize),
+    /// 清除播放紀錄
+    ClearPlayed(usize),
+    /// YouTube 清單:設定自動同步 / 立即同步
+    YtSync(usize, bool),
+    YtSyncNow(usize),
 }
 
 /// IPC 連續收到檔案的間隔在這時間內,視為同一批(檔案總管多選開啟)
@@ -149,6 +156,7 @@ impl App {
         if !append {
             // 取代播放中的分頁;它是保存的分頁時改開新分頁(不覆蓋保存的清單)
             self.prepare_target_tab();
+            self.reset_tab_meta();
             self.cancel_yt_import();
             // 分頁還沒被使用者命名:用資料夾名稱命名(單一資料夾用它自己的名字,其他用所在資料夾)
             let p = &paths[0];
@@ -501,6 +509,20 @@ impl App {
             }
             TabAction::Save(i, s) => self.set_tab_saved(i, s),
             TabAction::Sort(k) => self.sort_view_tab(k),
+            TabAction::RestoreOrder(i) => self.restore_original_order(i),
+            TabAction::ClearPlayed(i) => self.clear_played(i),
+            TabAction::YtSync(i, on) => {
+                if let Some(t) = self.tabs.get_mut(i) {
+                    t.yt_sync = on;
+                    if on {
+                        t.last_sync = None; // 馬上同步一次
+                    }
+                    if t.saved {
+                        self.tabs_dirty = Some(Instant::now());
+                    }
+                }
+            }
+            TabAction::YtSyncNow(i) => self.start_yt_sync(i, true),
             TabAction::Import => self.import_m3u_dialog(),
             TabAction::Export => self.export_m3u_dialog(),
             TabAction::StartRename(i) => {
@@ -816,6 +838,17 @@ impl App {
                     tab_act = Some(TabAction::Sort(SortKey::Reverse));
                     ui.close();
                 }
+                let has_orig = self.tabs.get(self.view_tab).is_some_and(|t| t.orig.is_some());
+                if ui.add_enabled(has_orig, egui::Button::new(t!("恢復原始排序", "Restore original order"))).on_disabled_hover_text(t!("排序或調整順序之後才能恢復", "Available after sorting or reordering")).clicked() {
+                    tab_act = Some(TabAction::RestoreOrder(self.view_tab));
+                    ui.close();
+                }
+                ui.separator();
+                let has_played = self.tabs.get(self.view_tab).is_some_and(|t| !t.played.is_empty());
+                if ui.add_enabled(has_played, egui::Button::new(t!("清除播放紀錄", "Clear play history"))).clicked() {
+                    tab_act = Some(TabAction::ClearPlayed(self.view_tab));
+                    ui.close();
+                }
             });
             ui.menu_button(t!("M3U", "M3U"), |ui| {
                 if ui.button(t!("匯入 M3U…", "Import M3U…")).clicked() {
@@ -840,6 +873,23 @@ impl App {
             };
             if ui.add_enabled(primary, egui::Checkbox::new(&mut saved, t!("保存", "Save"))).on_hover_text(hint).on_disabled_hover_text(hint).changed() {
                 tab_act = Some(TabAction::Save(vt, saved));
+            }
+            // YouTube / YouTube Music 清單:自動同步最新內容
+            if let Some(t) = self.tabs.get(vt).filter(|t| t.yt_list.is_some()) {
+                let mut sync = t.yt_sync;
+                let busy = self.yt_sync_job.is_some();
+                if ui
+                    .checkbox(&mut sync, t!("同步", "Sync"))
+                    .on_hover_text(t!("開啟清單時自動從 YouTube 同步最新內容(新增的影片加在最後、已移除的從清單拿掉)", "Sync with YouTube when the list is opened (new videos are added at the end, removed ones are dropped)"))
+                    .changed()
+                {
+                    tab_act = Some(TabAction::YtSync(vt, sync));
+                }
+                if busy {
+                    ui.spinner();
+                } else if ui.small_button(t!("立即同步", "Sync now")).clicked() {
+                    tab_act = Some(TabAction::YtSyncNow(vt));
+                }
             }
         });
 
@@ -928,6 +978,7 @@ impl App {
                                 .unwrap_or_else(|| p.to_string_lossy().into_owned()),
                         };
                         let is_cur = Some(i) == cur;
+                        let played = self.settings.pl_history && !is_cur && self.tabs.get(self.view_tab).is_some_and(|t| t.played.contains(p));
                         let is_sel = self.pl_selected.contains(&i);
                         let missing = wt_tab && crate::together::is_placeholder(p);
                         let is_url = is_url_path(p);
@@ -1015,11 +1066,20 @@ impl App {
                         }
 
                         // 標題繪製(截斷 + 搜尋命中高亮)
-                        let max_title_w = (src_rect.left() - 6.0 - x).max(24.0);
+                        let mut max_title_w = (src_rect.left() - 6.0 - x).max(24.0);
+                        if played {
+                            let cr = Pos2::new(src_rect.left() - 10.0, row_rect.center().y);
+                            let st = Stroke::new(1.6, pal.success);
+                            ui.painter().line_segment([cr + Vec2::new(-4.0, 0.5), cr + Vec2::new(-1.5, 3.5)], st);
+                            ui.painter().line_segment([cr + Vec2::new(-1.5, 3.5), cr + Vec2::new(4.0, -3.5)], st);
+                            max_title_w = (max_title_w - 16.0).max(24.0);
+                        }
                         let title_col = if missing {
                             pal.text_weak
                         } else if is_cur {
                             pal.accent
+                        } else if played {
+                            pal.text_weak
                         } else {
                             pal.text
                         };

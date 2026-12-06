@@ -217,6 +217,21 @@ pub struct Settings {
     /// 播放音樂檔時顯示封面 / 歌曲資訊 / 歌詞的畫面
     #[serde(default = "default_true")]
     pub audio_view: bool,
+    /// 音樂畫面左右邊距:true = 自動(歌詞右邊距 = 封面左邊距,隨視窗縮放);false = 用 audio_margin_pct
+    #[serde(default = "default_true")]
+    pub audio_margin_auto: bool,
+    /// 手動邊距(佔畫面寬度的百分比,左右對稱)
+    #[serde(default = "default_audio_margin_pct")]
+    pub audio_margin_pct: f32,
+    /// 記憶播放清單的播放紀錄(已播放的標記、上次播到的位置)
+    #[serde(default = "default_true")]
+    pub pl_history: bool,
+    /// Whisper 即時語音字幕
+    #[serde(default)]
+    pub whisper: crate::whisper::Cfg,
+    /// 新匯入的 YouTube / YouTube Music 播放清單預設自動同步最新內容
+    #[serde(default)]
+    pub yt_sync_default: bool,
     /// 沒有同名 .lrc 時從 LRCLIB 線上找歌詞(會把歌名等資訊送到 lrclib.net,預設關閉)
     #[serde(default)]
     pub lrclib_auto: bool,
@@ -356,6 +371,11 @@ impl Default for Settings {
             sleep_action: default_pause(),
             sleep_fade: true,
             audio_view: true,
+            audio_margin_auto: true,
+            audio_margin_pct: default_audio_margin_pct(),
+            pl_history: true,
+            whisper: Default::default(),
+            yt_sync_default: false,
             lrclib_auto: false,
             ytmusic_view: true,
             lyr_sources: default_lyr_sources(),
@@ -801,6 +821,10 @@ fn default_ui_scale() -> f32 {
 
 fn default_off() -> String {
     "off".into()
+}
+
+fn default_audio_margin_pct() -> f32 {
+    8.0
 }
 
 fn default_true() -> bool {

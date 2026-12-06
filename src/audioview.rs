@@ -865,7 +865,7 @@ impl App {
         }
         // 歌詞畫在這裡:mpv 不要再把同一個 .lrc 當字幕疊在封面上
         self.set_subs_hidden(matches!(self.audio.lyrics, Some((LyricSrc::File(_), _))));
-        let (cover, text) = audio_layout(rect);
+        let (cover, text) = audio_layout(rect, (!self.settings.audio_margin_auto).then_some(self.settings.audio_margin_pct));
         if has_cover {
             let (w, h) = (rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
             self.set_margins([
@@ -1132,22 +1132,47 @@ pub fn is_ytmusic(p: &Path) -> bool {
 }
 
 /// 封面方框與文字區(寬的視窗左右並排,窄的上下排)
-pub fn audio_layout(r: Rect) -> (Rect, Rect) {
+pub fn audio_layout(r: Rect, margin_pct: Option<f32>) -> (Rect, Rect) {
     let (w, h) = (r.width(), r.height());
     if w >= h * 1.25 {
         let side = (h * 0.62).min(w * 0.40).max(40.0);
-        let text_w = (w * 0.45).clamp(120.0, 560.0);
-        // 文字的位置不變(封面 + 36 px + 文字置中時的位置);封面往左移,和歌詞之間留寬一點的間距
-        // (視窗寬的 8%,36~160 px;左邊至少留 16 px)
-        let text_x = r.center().x + (side + 36.0 - text_w) / 2.0;
-        let gap = (w * 0.08).clamp(36.0, 160.0).min(text_x - side - (r.min.x + 16.0)).max(36.0);
-        let cover = Rect::from_min_size(Pos2::new(text_x - gap - side, r.center().y - side / 2.0), Vec2::splat(side));
+        let (cover, text_x, text_w);
+        match margin_pct {
+            None => {
+                // 自動:封面與歌詞的位置和以前一樣,歌詞右邊距 = 封面左邊距(左右對稱,隨視窗縮放)
+                let tw0 = (w * 0.45).clamp(120.0, 560.0);
+                // 文字的位置不變(封面 + 36 px + 文字置中時的位置);封面往左移,和歌詞之間留寬一點的間距
+                // (視窗寬的 8%,36~160 px;左邊至少留 16 px)
+                let tx = r.center().x + (side + 36.0 - tw0) / 2.0;
+                let gap = (w * 0.08).clamp(36.0, 160.0).min(tx - side - (r.min.x + 16.0)).max(36.0);
+                cover = Rect::from_min_size(Pos2::new(tx - gap - side, r.center().y - side / 2.0), Vec2::splat(side));
+                let margin = (cover.min.x - r.min.x).max(8.0);
+                text_x = tx;
+                text_w = (r.max.x - margin - tx).max(120.0);
+            }
+            Some(pct) => {
+                // 手動:左右各留 pct% 的寬度,中間依序放封面、間距、歌詞
+                let margin = (w * pct / 100.0).clamp(8.0, w * 0.3);
+                let gap = (w * 0.08).clamp(36.0, 160.0);
+                let avail = (w - 2.0 * margin).max(160.0);
+                let mut side = side.min(avail * 0.5).max(40.0);
+                let mut tw = avail - side - gap;
+                if tw < 120.0 {
+                    side = (avail - gap - 120.0).max(40.0);
+                    tw = (avail - side - gap).max(60.0);
+                }
+                cover = Rect::from_min_size(Pos2::new(r.min.x + margin, r.center().y - side / 2.0), Vec2::splat(side));
+                text_x = cover.max.x + gap;
+                text_w = tw;
+            }
+        }
         let text = Rect::from_min_max(Pos2::new(text_x, cover.min.y), Pos2::new(text_x + text_w, r.max.y - 12.0));
         (cover, text)
     } else {
         let side = (w * 0.6).min(h * 0.42).max(40.0);
         let cover = Rect::from_min_size(Pos2::new(r.center().x - side / 2.0, r.min.y + h * 0.06), Vec2::splat(side));
-        let tw = (w * 0.86).max(120.0);
+        let frac = margin_pct.map(|p| (1.0 - 2.0 * p / 100.0).clamp(0.4, 1.0)).unwrap_or(0.86);
+        let tw = (w * frac).max(120.0);
         let text = Rect::from_min_max(Pos2::new(r.center().x - tw / 2.0, cover.max.y + 18.0), Pos2::new(r.center().x + tw / 2.0, r.max.y - 8.0));
         (cover, text)
     }
@@ -1253,13 +1278,13 @@ mod tests {
     #[test]
     fn layout_cover_gap() {
         // 1920×1080:文字仍從 1033 開始,封面往左移到約 209(間距約 154 px)
-        let (c, t) = audio_layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
+        let (c, t) = audio_layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)), None);
         assert!((t.min.x - 1033.0).abs() < 1.0, "{t:?}");
         assert!((c.min.x - 209.4).abs() < 1.0 && (t.min.x - c.max.x - 153.6).abs() < 0.5, "{c:?}");
         // 小視窗:間距不小於 36,封面不超出左邊
         for w in [500.0, 760.0, 1100.0, 2560.0, 3840.0] {
             let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, w * 0.55));
-            let (c, t) = audio_layout(r);
+            let (c, t) = audio_layout(r, None);
             assert!(t.min.x - c.max.x >= 36.0 - 1e-3 && c.min.x >= 0.0, "{w}: {c:?} {t:?}");
         }
     }
@@ -1268,8 +1293,24 @@ mod tests {
     fn layout_fits() {
         for (w, h) in [(1100.0, 600.0), (480.0, 800.0), (300.0, 200.0)] {
             let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
-            let (c, _) = audio_layout(r);
+            let (c, _) = audio_layout(r, None);
+            let (c2, _) = audio_layout(r, Some(10.0));
+            assert!(c2.min.x >= -0.5 && c2.max.x <= w + 0.5, "{w}x{h}: {c2:?}");
             assert!(c.min.x >= -0.5 && c.max.x <= w + 0.5 && c.min.y >= -0.5 && c.max.y <= h + 0.5, "{w}x{h}: {c:?}");
         }
+    }
+
+    #[test]
+    fn layout_margins_are_symmetric() {
+        // 自動:歌詞右邊距 = 封面左邊距
+        for (w, h) in [(1920.0, 1080.0), (1100.0, 600.0), (2560.0, 1000.0)] {
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let (c, t) = audio_layout(r, None);
+            assert!(((w - t.max.x) - c.min.x).abs() < 1.0 || t.width() <= 120.5, "{w}: {c:?} {t:?}");
+        }
+        // 手動:左右各 10%
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 800.0));
+        let (c, t) = audio_layout(r, Some(10.0));
+        assert!((c.min.x - 160.0).abs() < 0.5 && (1600.0 - t.max.x - 160.0).abs() < 0.5, "{c:?} {t:?}");
     }
 }

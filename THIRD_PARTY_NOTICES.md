@@ -41,6 +41,9 @@ Other Rust dependencies are listed in `Cargo.toml` / `Cargo.lock` under their ow
 |---|---|---|---|
 | llama.cpp b12503(Vulkan 版) | 本機字幕翻譯 / local subtitle translation | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT |
 | Gemma 4 E4B(GGUF) | 本機翻譯模型 / local translation model | [Hugging Face: google](https://huggingface.co/google) | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) |
+| whisper.cpp v1.8.2(CPU 版) | 即時語音字幕 / live speech subtitles | [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT |
+| OpenAI Whisper 模型(ggml) | 即時語音字幕 / speech recognition models | [Hugging Face: ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) | MIT |
+| Silero VAD(ggml) | 語音偵測 / voice activity detection | [Hugging Face: ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) | MIT |
 
 ## 線上服務 / Online services
 

@@ -136,7 +136,7 @@ fn install(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>) -> Result<(), S
     Ok(())
 }
 
-fn set_phase(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, done: u64, total: u64) {
+pub(crate) fn set_phase(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, done: u64, total: u64) {
     if let Ok(mut s) = job.state.lock() {
         s.phase = phase.into();
         s.done = done;
@@ -146,7 +146,7 @@ fn set_phase(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, 
 }
 
 /// 下載到 dest(先寫 dest.part,可續傳),邊下載邊算 SHA-256;大小或雜湊不符就刪除
-fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, url: &str, dest: &Path, sha: &str, size: u64) -> Result<(), String> {
+pub(crate) fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, url: &str, dest: &Path, sha: &str, size: u64) -> Result<(), String> {
     if std::fs::metadata(dest).map(|m| m.len() == size).unwrap_or(false) && file_sha256(dest, job)? == sha {
         return Ok(()); // 已經有正確的檔案(例如重新安裝)
     }
@@ -259,11 +259,11 @@ fn file_sha256(p: &Path, job: &InstallJob) -> Result<String, String> {
     Ok(hex(&h.finalize()))
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn no_window(cmd: &mut Command) {
+pub(crate) fn no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -297,7 +297,7 @@ fn now_ms() -> u64 {
 }
 
 /// 隨機金鑰(作業系統的密碼學亂數)
-fn random_key() -> String {
+pub(crate) fn random_key() -> String {
     let mut b = [0u8; 24];
     #[cfg(windows)]
     unsafe {
@@ -406,7 +406,7 @@ pub fn stop_server() {
     }
 }
 
-fn local_agent(timeout: Duration) -> ureq::Agent {
+pub(crate) fn local_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into()
 }
 
@@ -530,6 +530,13 @@ pub fn test(cpu_only: bool) -> Result<String, String> {
     let (port, key) = ensure_server(cpu_only)?;
     let r = translate_batch(port, &key, "en", false, &["Hello! This is a subtitle translation test.".to_string()], &[])?;
     Ok(r.into_iter().next().unwrap_or_default())
+}
+
+/// 翻譯幾句(Whisper 即時字幕用):`context` 是前文(僅供參考)。回傳和 `lines` 一樣多的譯文(沒翻出來的保留原文)
+pub fn translate_lines(cpu_only: bool, lang: &str, asr: bool, lines: &[String], context: &[String]) -> Result<Vec<String>, String> {
+    let _guard = JOB_LOCK.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
+    let (port, key) = ensure_server(cpu_only)?;
+    translate_batch(port, &key, lang, asr, lines, context)
 }
 
 // ---------------------------------------------------------------------------

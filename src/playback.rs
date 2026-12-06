@@ -34,6 +34,13 @@ impl App {
             }
         }
         if resumed.is_none() {
+            // 清單還原後的那一項:接著上次的位置
+            if let Some(sec) = self.take_tab_pos(&path) {
+                self.load_start = format!("{sec:.3}");
+                resumed = Some(sec);
+            }
+        }
+        if resumed.is_none() {
             // 前一部的續播位置或串流重連的位置(開啟失敗時不會被清掉)不能帶到這一部
             self.load_start = "none".into();
         }

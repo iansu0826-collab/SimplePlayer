@@ -584,6 +584,10 @@ impl App {
             if ui.checkbox(&mut ao, self.with_key(t!("只播放聲音", "Audio only"), Act::AudioOnly)).changed() {
                 self.toggle_audio_only();
             }
+            let mut ws = self.whisper_active();
+            if self.audio_mode().is_none() && ui.checkbox(&mut ws, self.with_key(t!("即時語音字幕(Whisper)", "Live speech subtitles (Whisper)"), Act::WhisperSubs)).changed() {
+                self.whisper_toggle();
+            }
             if self.audio_mode().is_some() && ui.button(self.with_key(t!("線上找歌詞…", "Find lyrics online…"), Act::FindLyrics)).clicked() {
                 ui.close();
                 self.audio_online_lyrics(true);

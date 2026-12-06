@@ -1058,6 +1058,26 @@ impl App {
             self.row_open_mode(ui, &def);
             ui.separator();
             self.row_chapter_osd(ui, &def);
+            ui.separator();
+            let mut ph = self.settings.pl_history;
+            if ui
+                .checkbox(&mut ph, t!("記憶播放清單的播放紀錄(已播放標記、上次播到的位置)", "Remember playlist play history (played marks, last position)"))
+                .on_hover_text(t!("保存的播放清單重新開啟後,會標示播過的項目,並從上次的位置接著播", "Saved playlists keep their played marks and resume from the last position"))
+                .changed()
+            {
+                self.settings.pl_history = ph;
+                self.settings.save();
+                self.tabs_dirty = Some(Instant::now());
+            }
+            let mut ys = self.settings.yt_sync_default;
+            if ui
+                .checkbox(&mut ys, t!("新匯入的 YouTube / YouTube Music 清單預設自動同步最新內容", "Sync newly imported YouTube / YouTube Music playlists automatically"))
+                .on_hover_text(t!("每個清單也可以在播放清單視窗上方單獨開關", "Each playlist can also be switched in the playlist window"))
+                .changed()
+            {
+                self.settings.yt_sync_default = ys;
+                self.settings.save();
+            }
         });
         ui.add_space(12.0);
         card(ui, Some(t!("音樂畫面與同步歌詞", "Music view & synced lyrics")), |ui| {
@@ -1072,6 +1092,25 @@ impl App {
                 self.settings.save();
                 self.redraw.store(true, Ordering::Release);
             }
+            ui.separator();
+            let mut ma = self.settings.audio_margin_auto;
+            if ui
+                .checkbox(&mut ma, t!("左右邊距自動調整(歌詞右邊距 = 封面左邊距,隨視窗大小縮放)", "Automatic side margins (lyrics' right margin = cover's left margin, scales with the window)"))
+                .changed()
+            {
+                self.settings.audio_margin_auto = ma;
+                self.settings.save();
+                self.redraw.store(true, Ordering::Release);
+            }
+            ui.add_enabled_ui(!self.settings.audio_margin_auto, |ui| {
+                let mut pct = self.settings.audio_margin_pct;
+                let r = ui.add(egui::Slider::new(&mut pct, 2.0..=25.0).suffix("%").text(t!("左右邊距(佔畫面寬度)", "Side margin (of window width)")));
+                if r.changed() {
+                    self.settings.audio_margin_pct = pct;
+                    self.settings.save();
+                    self.redraw.store(true, Ordering::Release);
+                }
+            });
             let mut la = self.settings.lrclib_auto;
             if ui.checkbox(&mut la, t!("沒有 .lrc 時,自動線上找歌詞", "Find lyrics online automatically when there's no .lrc file")).changed() {
                 self.settings.lrclib_auto = la;
