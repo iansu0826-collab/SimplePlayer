@@ -67,9 +67,9 @@ pub const LANGS: &[(&str, &str, &str)] = &[
 // 固定版本的引擎與模型
 // ---------------------------------------------------------------------------
 
-const ENGINE_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip";
-const ENGINE_SHA256: &str = "b1514ebc099765e39fa37eb780b92a140a94c86bb0b3b3d98226b38825979732";
-const ENGINE_SIZE: u64 = 3_832_432;
+const ENGINE_URL: &str = "https://github.com/iansu0826-collab/SimplePlayer/releases/download/whisper-vulkan-v1.8.2/whisper-vulkan-v1.8.2-x64.zip";
+const ENGINE_SHA256: &str = "5d8c7b89d07d7c4c695839899a15932dec426950d03190d9178b3a61c79e3609";
+const ENGINE_SIZE: u64 = 15_120_823;
 const VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
 const VAD_URL: &str = "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin";
 const VAD_SHA256: &str = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf";
@@ -228,7 +228,7 @@ fn install(job: &localtr::InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, key: &
     // 1. 引擎(whisper.cpp,約 3.8 MB)
     if !engine_ok() {
         let zip = base.join("engine.zip");
-        localtr::download(job, wake, t!("下載語音辨識引擎(whisper.cpp)", "Downloading the speech engine (whisper.cpp)"), ENGINE_URL, &zip, ENGINE_SHA256, ENGINE_SIZE)?;
+        localtr::download(job, wake, t!("下載語音辨識引擎(whisper.cpp,支援 GPU)", "Downloading the speech engine (whisper.cpp, GPU-capable)"), ENGINE_URL, &zip, ENGINE_SHA256, ENGINE_SIZE)?;
         localtr::set_phase(job, wake, t!("解壓縮語音辨識引擎…", "Extracting the speech engine…"), 0, 0);
         let tmp = base.join("engine.tmp");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -250,7 +250,7 @@ fn install(job: &localtr::InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, key: &
         std::fs::rename(&root, &dest).map_err(|e| tf!("無法安裝語音辨識引擎:{e}", "Can't install the speech engine: {e}"))?;
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_file(&zip);
-        std::fs::write(engine_marker(&base), format!("whisper.cpp v1.8.2 x64 {ENGINE_SHA256}\n")).map_err(|e| e.to_string())?;
+        std::fs::write(engine_marker(&base), format!("whisper.cpp v1.8.2 x64 vulkan {ENGINE_SHA256}\n")).map_err(|e| e.to_string())?;
     }
     // 2. VAD 模型(約 0.9 MB)
     localtr::download(job, wake, t!("下載人聲偵測模型(Silero VAD)", "Downloading the voice-activity model (Silero VAD)"), VAD_URL, &base.join(VAD_FILE), VAD_SHA256, VAD_SIZE)?;
@@ -308,41 +308,66 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
     }
     let m = model(model_key);
     let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
-    let log = std::fs::File::create(base.join("server.log")).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(server_exe(&base));
-    cmd.arg("-m")
-        .arg(model_path(&base, m))
-        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads().to_string(), "-l", "auto", "-sns", "-nc", "--vad", "-vm"])
-        .arg(base.join(VAD_FILE))
-        .current_dir(engine_dir(&base))
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log);
-    localtr::no_window(&mut cmd);
-    #[cfg(windows)]
-    {
-        // 低於一般優先順序:播放器(解碼、畫面)優先
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
-    }
     let t0 = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| tf!("無法啟動語音辨識引擎:{e}", "Can't start the speech engine: {e}"))?;
-    #[cfg(windows)]
-    let job = crate::ytlist::Job::for_child(&child);
-    // 載入模型完成後才會開始監聽
-    loop {
-        if let Ok(Some(st)) = child.try_wait() {
-            return Err(tf!("語音辨識引擎啟動失敗(結束代碼 {:?},詳見 {})", "The speech engine failed to start (exit code {:?}; see {})", st.code(), base.join("server.log").display()));
+    // 先用 GPU(Vulkan);GPU 初始化失敗導致引擎結束時,改用 CPU(-ng)重試一次
+    let mut attempt = 0;
+    let (child, job) = loop {
+        let cpu = attempt > 0;
+        let log = std::fs::File::create(base.join("server.log")).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(server_exe(&base));
+        cmd.arg("-m")
+            .arg(model_path(&base, m))
+            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads().to_string(), "-l", "auto", "-sns", "-nc", "--vad", "-vm"])
+            .arg(base.join(VAD_FILE))
+            .current_dir(engine_dir(&base))
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log);
+        if cpu {
+            cmd.arg("-ng");
         }
-        if std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok() {
-            break;
+        localtr::no_window(&mut cmd);
+        #[cfg(windows)]
+        {
+            // 低於一般優先順序:播放器(解碼、畫面)優先
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000 | 0x0000_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
         }
-        if t0.elapsed() > Duration::from_secs(180) {
-            let _ = child.kill();
-            return Err(t!("語音辨識引擎啟動逾時", "The speech engine timed out while starting").into());
+        let mut child = cmd.spawn().map_err(|e| tf!("無法啟動語音辨識引擎:{e}", "Can't start the speech engine: {e}"))?;
+        #[cfg(windows)]
+        let job = crate::ytlist::Job::for_child(&child);
+        #[cfg(not(windows))]
+        let job: Option<()> = None;
+        // 載入模型完成後才會開始監聽
+        let mut died = None;
+        loop {
+            if let Ok(Some(st)) = child.try_wait() {
+                died = Some(st.code());
+                break;
+            }
+            if std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok() {
+                break;
+            }
+            if t0.elapsed() > Duration::from_secs(180) {
+                let _ = child.kill();
+                return Err(t!("語音辨識引擎啟動逾時", "The speech engine timed out while starting").into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+        match died {
+            None => {
+                dbg_t(if cpu { "whisper server using CPU" } else { "whisper server using GPU (Vulkan)" });
+                break (child, job);
+            }
+            Some(code) if !cpu => {
+                dbg_t(&format!("whisper server exited ({code:?}) with GPU, retrying on CPU"));
+                attempt += 1;
+            }
+            Some(code) => {
+                return Err(tf!("語音辨識引擎啟動失敗(結束代碼 {:?},詳見 {})", "The speech engine failed to start (exit code {:?}; see {})", code, base.join("server.log").display()));
+            }
+        }
+    };
     dbg_t(&format!("whisper server ready in {:.1}s (model {model_key}, {} threads)", t0.elapsed().as_secs_f64(), threads()));
     LAST_USED.store(now_ms(), Ordering::Relaxed);
     *g = Some(Server {
