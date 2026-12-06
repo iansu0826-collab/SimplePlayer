@@ -109,7 +109,12 @@ impl App {
                                 std::ffi::CStr::from_ptr(m.text).to_string_lossy().trim().to_string(),
                             )
                         };
-                        if !txt.is_empty() {
+                        // 除錯記錄開啟時額外收 warn 以上的訊息(串流被拒絕 / 中斷的原因),只印出,不進錯誤清單
+                        let is_err = m.log_level <= 20;
+                        if crate::dbg_on() && !is_err && !txt.is_empty() {
+                            crate::dbg_t(&format!("mpv[{pre}] {}", txt.chars().take(200).collect::<String>()));
+                        }
+                        if !txt.is_empty() && is_err {
                             self.last_errors.push_back(format!("[{pre}] {}", txt.chars().take(300).collect::<String>()));
                             while self.last_errors.len() > 4 {
                                 self.last_errors.pop_front();

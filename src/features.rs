@@ -417,7 +417,8 @@ impl App {
 
     /// mpv 初始化後呼叫。
     pub(crate) fn init_after(&mut self) {
-        self.mpv.request_log("error");
+        let lvl = std::env::var("SP_MPV_LOG_LEVEL").unwrap_or_else(|_| if crate::dbg_on() { "warn".into() } else { "error".into() });
+        self.mpv.request_log(&lvl);
         self.quality_defaults = QUALITY_KEYS
             .iter()
             .map(|k| (k.to_string(), self.mpv.get_string(k).unwrap_or_default()))
