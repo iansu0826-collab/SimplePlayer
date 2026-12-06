@@ -185,6 +185,7 @@ pub fn uninstall_model(key: &str) -> Result<(), String> {
 }
 
 /// 刪除全部(引擎、模型、字幕快取)
+#[allow(dead_code)]
 pub fn uninstall_all() -> Result<(), String> {
     stop_server();
     let b = base_dir().ok_or(t!("找不到資料夾", "Folder not found"))?;
@@ -392,7 +393,7 @@ const TR_BATCH: usize = 10;
 
 /// 加入一段已轉寫範圍並合併相連的
 pub fn add_cov(cov: &mut Vec<(f64, f64)>, a: f64, b: f64) {
-    if !(b > a) {
+    if a.is_nan() || b.is_nan() || b <= a {
         return;
     }
     cov.push((a, b));
@@ -791,6 +792,7 @@ pub struct Params {
     pub media: String,
     pub is_url: bool,
     pub video: PathBuf,
+    #[allow(dead_code)]
     pub start_pos: f64,
     pub dur: f64,
     pub cfg: Cfg,
@@ -946,7 +948,9 @@ impl Feeder {
                 }
             }
         }
-        buf[..got & !1].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect()
+        #[allow(clippy::chunks_exact_to_as_chunks)]
+        let v: Vec<i16> = buf[..got & !1].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        v
     }
 }
 
@@ -1092,7 +1096,7 @@ fn transcriber(sh: &Arc<Shared>, p: &Params, tmp_dir: &Path, key: &str) -> Resul
         // 聲音來源:位置接得上就沿用,否則(跳到別處)重新開一個
         let reuse = feeder.as_ref().is_some_and(|f| t0 >= f.start && t0 <= f.produced() + 0.3 && f.err.is_none());
         if !reuse {
-            feeder = None;
+            drop(feeder.take()); // 先結束舊的解碼
             n_feed += 1;
             let file = tmp_dir.join(format!("{key}-{n_feed}.pcm"));
             dbg_t(&format!("whisper feeder start at {t0:.1}s"));

@@ -1112,7 +1112,7 @@ impl App {
             if d.raw {
                 // 即時字幕:不是翻譯結果;記下檔案避免被當成外部字幕檔再翻譯一次
                 self.sub_seen.insert(out.clone());
-                let flag = sub_add_flag(self.sub_user_off, false, none_selected || self.tracks.iter().all(|t| t.kind != "sub" || self.sub_titles.get(&PathBuf::from(&t.external_filename)).is_none() && t.external_filename.is_empty()));
+                let flag = sub_add_flag(self.sub_user_off, false, none_selected);
                 self.mpv.command_async(&["sub-add", &out.to_string_lossy(), flag, &d.title, &lang]);
                 self.osd(tf!("已加入字幕:{}", "Subtitle added: {}", d.title));
                 continue;
