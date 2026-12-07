@@ -95,6 +95,31 @@ impl App {
                 return;
             }
         }
+        // 依所在螢幕的工作區調整最小大小;第一次啟動(沒有記錄過大小與位置)時一併決定預設大小並置中
+        if let (Some(m), Some(native)) = (vp.monitor_size, vp.native_pixels_per_point) {
+            let (ww, wh) = match display::work_area(display::hwnd_of(frame)) {
+                Some((l, t, r, b)) if native > 0.0 => ((r - l) as f32 / native, (b - t) as f32 / native),
+                _ => (m.x, m.y * 0.96),
+            };
+            let (mw, mh) = crate::hires::min_window_size(ww, wh);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(mw, mh)));
+            let first_run = self.settings.win_x.is_none()
+                && self.settings.win_y.is_none()
+                && !self.settings.win_maximized
+                && self.settings.win_w == 1100.0
+                && self.settings.win_h == 680.0;
+            if first_run {
+                let (w, h) = crate::hires::default_window_size(ww, wh);
+                self.settings.win_w = w;
+                self.settings.win_h = h;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h)));
+                if let Some((l, t, _, _)) = display::work_area(display::hwnd_of(frame)) {
+                    let (x, y) = (l as f32 / native + (ww - w) / 2.0, t as f32 / native + (wh - h) / 2.0);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x, y)));
+                }
+                dbg_t("window: first-run default size from work area");
+            }
+        }
         // 建立視窗時帶的「最大化」不一定每個平台都會套用,視窗出現後再送一次
         if self.settings.win_maximized && vp.maximized != Some(true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));

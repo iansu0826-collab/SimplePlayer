@@ -1207,7 +1207,7 @@ impl App {
                         });
                         ui.end_row();
                         ui.label(t!("房間代碼", "Room code"));
-                        ui.label(RichText::new(&code).monospace().size(22.0).color(pal.accent));
+                        ui.label(RichText::new(&code).monospace().size(crate::theme::theme(ui.ctx()).type_scale[4]).color(pal.accent));
                         ui.end_row();
                     });
                     ui.add_space(4.0);

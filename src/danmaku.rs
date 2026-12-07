@@ -203,24 +203,40 @@ pub fn layout(comments: &[Comment], p: Params) -> Vec<Placed> {
     out
 }
 
-/// 彈幕 → ASS(測試與匯出用;播放時改由播放器直接畫在影片上,才能和字幕同時顯示)
+/// 彈幕 → ASS(測試與匯出用;播放時改由播放器直接畫在影片上,才能和字幕同時顯示)。
+/// 預設以 1920×1080 的畫面輸出;要配合實際影片大小用 `to_ass_sized`
 #[cfg(test)]
 pub fn to_ass(comments: &[Comment], convert: &dyn Fn(&str) -> String) -> String {
+    to_ass_sized(comments, convert, 1920, 1080)
+}
+
+/// 同 `to_ass`,但 PlayRes 與座標、字級、描邊都依實際影片大小(`vw`×`vh`)縮放:
+/// 版面一律以高度 1080 為基準排好,再乘上 `vh / 1080`;水平方向用實際寬度(非 16:9 影片也貼齊畫面)
+#[cfg(test)]
+pub fn to_ass_sized(comments: &[Comment], convert: &dyn Fn(&str) -> String, vw: u32, vh: u32) -> String {
+    let (vw, vh) = if vw < 16 || vh < 16 { (1920, 1080) } else { (vw, vh) };
+    let k = vh as f32 / H;
+    // 版面用的虛擬寬度(與 paint_danmaku 的 `wu` 同義):實際寬度換算回 1080 基準
+    let wu = vw as f32 / k;
     let mut s = String::new();
-    s.push_str("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n");
+    s.push_str(&format!("[Script Info]\nScriptType: v4.00+\nPlayResX: {vw}\nPlayResY: {vh}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"));
     s.push_str("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
-    s.push_str("Style: Danmaku,Microsoft JhengHei,50,&H30FFFFFF,&H30FFFFFF,&H60000000,&H00000000,1,0,0,0,100,100,0,0,1,1.6,0,8,0,0,0,1\n\n");
+    s.push_str(&format!(
+        "Style: Danmaku,Microsoft JhengHei,{},&H30FFFFFF,&H30FFFFFF,&H60000000,&H00000000,1,0,0,0,100,100,0,0,1,{:.1},0,8,0,0,0,1\n\n",
+        (BASE * k).round(),
+        1.6 * k
+    ));
     s.push_str("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
     let converted: Vec<Comment> = comments.iter().map(|c| Comment { text: convert(&c.text), ..c.clone() }).collect();
     for p in layout(&converted, Params::default()) {
         let text = ass_escape(&p.text);
-        let size_tag = if (p.fs - BASE).abs() > 0.5 { format!("\\fs{}", p.fs.round()) } else { String::new() };
+        let size_tag = if (p.fs - BASE).abs() > 0.5 { format!("\\fs{}", (p.fs * k).round()) } else { String::new() };
         let [r, g, b] = p.color;
         let color_tag = if p.color != [255, 255, 255] { format!("\\c&H{b:02X}{g:02X}{r:02X}&") } else { String::new() };
         let pos = if p.scroll {
-            format!("\\move({:.0},{:.0},{:.0},{:.0})", W + p.w / 2.0, p.y, -p.w / 2.0, p.y)
+            format!("\\move({:.0},{:.0},{:.0},{:.0})", (wu + p.w / 2.0) * k, p.y * k, -p.w / 2.0 * k, p.y * k)
         } else {
-            format!("\\pos({:.0},{:.0})", W / 2.0, p.y)
+            format!("\\pos({:.0},{:.0})", vw as f32 / 2.0, p.y * k)
         };
         s.push_str(&format!(
             "Dialogue: {},{},{},Danmaku,,0,0,0,,{{\\an8{pos}{size_tag}{color_tag}}}{text}\n",
@@ -474,5 +490,25 @@ mod tests {
         let ass = to_ass(&c, &|s| s.to_string());
         let n = ass.matches("Dialogue:").count();
         assert!(n > 5 && n < 20, "{n}");
+    }
+
+    #[test]
+    fn ass_playres_follows_video_size() {
+        let c = vec![Comment { time: 3.0, mode: 5, size: 25.0, color: 0xFFFFFF, text: "top".into() }, Comment { time: 4.0, mode: 1, size: 25.0, color: 0xFFFFFF, text: "scroll".into() }];
+        let id = |s: &str| s.to_string();
+        // 預設與舊行為相同
+        assert_eq!(to_ass(&c, &id), to_ass_sized(&c, &id, 1920, 1080));
+        assert!(to_ass(&c, &id).contains("PlayResX: 1920\nPlayResY: 1080"));
+        // 4K:PlayRes 為實際大小,座標與字級 ×2
+        let a = to_ass_sized(&c, &id, 3840, 2160);
+        assert!(a.contains("PlayResX: 3840\nPlayResY: 2160"), "{a}");
+        assert!(a.contains("Danmaku,Microsoft JhengHei,100,"), "{a}");
+        assert!(a.contains("\\pos(1920,0)"), "{a}");
+        // 直式 / 非 16:9:水平置中用實際寬度
+        let v = to_ass_sized(&c, &id, 1080, 1920);
+        assert!(v.contains("PlayResX: 1080\nPlayResY: 1920"));
+        assert!(v.contains("\\pos(540,0)"), "{v}");
+        // 不合理的大小退回 1080p
+        assert!(to_ass_sized(&c, &id, 0, 0).contains("PlayResX: 1920"));
     }
 }

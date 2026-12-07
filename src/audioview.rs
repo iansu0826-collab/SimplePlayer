@@ -903,6 +903,8 @@ impl App {
         } else {
             self.st.title.clone()
         };
+        // 次要文字走主題字級階梯(高解析度 / 使用者字級設定會一併套用)
+        let ts = crate::theme::theme(ui.ctx()).type_scale;
         let mut y = text.min.y;
         let wrap = |s: &str, size: f32, col: Color32| p.layout(s.to_string(), FontId::proportional(size), col, text.width());
         let g = wrap(&title, 26.0, Color32::WHITE);
@@ -927,7 +929,7 @@ impl App {
                 k if k.is_empty() => t!("畫面已關閉(「設定 → 只播放聲音」可恢復)", "Video is off ('Settings → Audio only' turns it back on)").to_string(),
                 k => tf!("畫面已關閉({k} 可恢復)", "Video is off ({k} turns it back on)"),
             };
-            p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(13.0), Color32::from_gray(140));
+            p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(ts[1]), Color32::from_gray(140));
             y += 22.0;
         }
         y += 14.0;
@@ -942,7 +944,7 @@ impl App {
         };
         let bottom = text.max.y.min(rect.max.y - 8.0);
         let lyr_bottom = if let Some(label) = src_label {
-            let g = p.layout_no_wrap(label, FontId::proportional(12.0), Color32::from_gray(150));
+            let g = p.layout_no_wrap(label, FontId::proportional(ts[0]), Color32::from_gray(150));
             let r = Rect::from_min_size(Pos2::new(text.min.x, bottom - g.size().y), g.size());
             let resp = ui.interact(r, egui::Id::unique("lyrics_src_link"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let col = if resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
@@ -964,7 +966,7 @@ impl App {
                 _ => None,
             };
             if let Some(s) = status {
-                p.text(Pos2::new(text.min.x, y), Align2::LEFT_TOP, s, FontId::proportional(14.0), Color32::from_gray(150));
+                p.text(Pos2::new(text.min.x, y), Align2::LEFT_TOP, s, FontId::proportional(ts[2]), Color32::from_gray(150));
             }
             return;
         }

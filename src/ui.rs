@@ -603,7 +603,12 @@ impl eframe::App for App {
             self.sys_theme_last_check = Instant::now();
             self.sys_theme_dark = crate::theme::system_prefers_dark(Some(&ctx));
         }
-        let active_theme = crate::theme::build_theme(&self.settings.appearance, self.sys_theme_dark);
+        // 高解析度檔位:依「邏輯高度」(螢幕高度 ÷ UI 縮放)判斷,自動縮放已放大過就不再加大;迷你模式不加大
+        let hires_tier = match ctx.input(|i| i.viewport().monitor_size) {
+            Some(m) if !self.is_mini() => crate::hires::tier_for_logical_height(m.y / ctx.zoom_factor().max(0.1)),
+            _ => 0,
+        };
+        let active_theme = crate::theme::build_theme_hires(&self.settings.appearance, self.sys_theme_dark, hires_tier);
         crate::theme::apply(&ctx, &active_theme);
         let pal = active_theme.palette;
 
@@ -1163,7 +1168,7 @@ impl App {
                         self.settings.save();
                         ctx.request_repaint();
                     } else if let Some(sc) = act.strip_prefix("scale:").and_then(|v| v.parse::<f32>().ok()) {
-                        self.settings.ui_scale = sc.clamp(0.75, 2.0);
+                        self.settings.set_manual_ui_scale(sc);
                         self.settings.save();
                         ctx.request_repaint();
                     } else if let Some(ts) = act.strip_prefix("textsize:") {

@@ -24,19 +24,25 @@ pub struct BarWidths {
 
 impl BarWidths {
     pub fn for_hit(btn_hit: f32, play_hit: f32, long_video: bool, has_chapters: bool) -> Self {
+        Self::for_hit_scaled(btn_hit, play_hit, long_video, has_chapters, 1.0)
+    }
+
+    /// `scale` = 高解析度尺寸係數(`theme.scale`);按鈕熱區本身已含係數,這裡把膠囊 / 文字 / 滑桿的固定寬度同步放大
+    pub fn for_hit_scaled(btn_hit: f32, play_hit: f32, long_video: bool, has_chapters: bool, scale: f32) -> Self {
         let gap = 4.0;
         let b = btn_hit + gap;
+        let sc = |v: f32| (v * scale).round();
         Self {
             btn: b,
             play: play_hit + gap,
             seek_pair: b * 2.0,
             vol_btn: b,
-            vol_slider: 88.0,
-            time_short: if long_video { 66.0 } else { 52.0 },
-            time_full_extra: if long_video { 74.0 } else { 56.0 },
-            speed_chip: 56.0,
-            quality_chip: 58.0,
-            ab_chip: 44.0,
+            vol_slider: sc(88.0),
+            time_short: sc(if long_video { 66.0 } else { 52.0 }),
+            time_full_extra: sc(if long_video { 74.0 } else { 56.0 }),
+            speed_chip: sc(56.0),
+            quality_chip: sc(58.0),
+            ab_chip: sc(44.0),
             has_chapters,
         }
     }
@@ -174,7 +180,7 @@ impl App {
         ui.add_space(2.0);
 
         let avail_w = ui.available_width();
-        let widths = BarWidths::for_hit(th.button_hit, th.play_hit, self.st.dur >= 3600.0, !self.chapters.is_empty());
+        let widths = BarWidths::for_hit_scaled(th.button_hit, th.play_hit, self.st.dur >= 3600.0, !self.chapters.is_empty(), th.scale);
         let entries = self.settings.appearance.bar_items.clone();
         let plan = layout_bar(&entries, avail_w, &widths);
 
@@ -955,6 +961,30 @@ mod tests {
                 + if res.show_full_time { w.time_full_extra } else { 0.0 }
                 + w.btn; // More button
             assert!(sum <= test_w + 1.0, "width={test_w} exceeded: sum={sum}");
+        }
+    }
+
+    #[test]
+    fn bar_widths_scale_with_hires_and_never_overflow() {
+        let entries = bar_preset_entries("full");
+        let base = BarWidths::for_hit(36.0, 40.0, false, true);
+        let sc = crate::hires::size_factor(2);
+        let hi = BarWidths::for_hit_scaled(crate::hires::scaled(36.0, sc), crate::hires::scaled(40.0, sc), false, true, sc);
+        assert!(hi.btn > base.btn && hi.play > base.play && hi.vol_slider > base.vol_slider && hi.time_short > base.time_short);
+        // 係數 1.0 與舊函式完全相同
+        let same = BarWidths::for_hit_scaled(36.0, 40.0, false, true, 1.0);
+        assert_eq!(format!("{same:?}"), format!("{base:?}"));
+        // 高解析度的按鈕較大 → 同樣的窄視窗要更早收合,但總寬度仍不超過可用寬度
+        let narrow_base = layout_bar(&entries, 640.0, &base);
+        let narrow_hi = layout_bar(&entries, 640.0, &hi);
+        assert!(narrow_hi.overflow.len() >= narrow_base.overflow.len());
+        for test_w in [560.0, 640.0, 800.0, 1024.0, 1280.0, 1920.0] {
+            let res = layout_bar(&entries, test_w, &hi);
+            let sum: f32 = res.left.iter().chain(&res.center).chain(&res.right).map(|&it| hi.base_cost(it)).sum::<f32>()
+                + if res.show_vol_slider { hi.vol_slider } else { 0.0 }
+                + if res.show_full_time { hi.time_full_extra } else { 0.0 }
+                + hi.btn;
+            assert!(sum <= test_w + 1.0, "hires width={test_w} exceeded: sum={sum}");
         }
     }
 }

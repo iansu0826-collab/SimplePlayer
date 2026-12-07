@@ -365,6 +365,8 @@ pub fn icon_button_ex(
 ) -> Response {
     let th = theme::theme(ui.ctx());
     let p = th.palette;
+    // 高解析度:圖示隨係數放大,但不超過熱區(留 4px 邊)
+    let icon_px = (icon_px * th.scale).min(hit_size.min_elem() - 4.0).max(icon_px.min(hit_size.min_elem()));
     let (rect, resp) = ui.allocate_exact_size(hit_size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tip));
 
@@ -414,7 +416,7 @@ pub fn play_button(ui: &mut Ui, paused: bool, tip: &str) -> Response {
         let draw_r = if down { rect.shrink(1.0) } else { rect };
         let fill = if hov { p.accent_hover } else { p.accent };
         ui.painter().circle_filled(draw_r.center(), draw_r.width() * 0.5, fill);
-        let icon_rect = Rect::from_center_size(draw_r.center(), Vec2::splat(22.0));
+        let icon_rect = Rect::from_center_size(draw_r.center(), Vec2::splat((22.0 * th.scale).min(sz.x - 12.0).max(22.0)));
         paint_icon(ui.painter(), icon_rect, if paused { Icon::Play } else { Icon::Pause }, p.text_on_accent);
         draw_focus_ring(ui, rect, 20, &resp);
         if hov {
@@ -634,7 +636,7 @@ pub fn search_field(ui: &mut Ui, id_salt: &str, query: &mut String, hint: &str, 
                     .desired_width((width - 34.0 - clear_space).max(60.0));
                 let r = ui.add(te);
                 if !query.is_empty() {
-                    let (cr, c_resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    let (cr, c_resp) = ui.allocate_exact_size(Vec2::splat(crate::hires::scaled(18.0, th.scale)), Sense::click());
                     paint_icon(ui.painter(), cr.shrink(2.0), Icon::Close, if c_resp.hovered() { p.text } else { p.text_weak });
                     if c_resp.on_hover_text(t!("清除搜尋", "Clear search")).clicked() {
                         query.clear();
@@ -719,7 +721,7 @@ pub fn show_toast(ctx: &egui::Context, slot: &mut Option<Toast>, bottom_offset: 
                 .fill(p.overlay_scrim)
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(45)))
                 .corner_radius(CornerRadius::same(20))
-                .inner_margin(Margin::symmetric(16, 8))
+                .inner_margin(Margin::symmetric(crate::hires::scaled(16.0, th.scale) as i8, crate::hires::scaled(8.0, th.scale) as i8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;

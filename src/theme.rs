@@ -411,6 +411,8 @@ pub struct Theme {
     pub type_scale: [f32; 5],
     pub button_hit: f32,
     pub play_hit: f32,
+    /// 高解析度尺寸係數(1.0 / 1.1 / 1.2;見 `hires::size_factor`),供拖曳條、圖示、OSD、Toast 使用
+    pub scale: f32,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -505,6 +507,11 @@ fn adjust_custom_hover(c: [u8; 3], dark_bg: bool) -> Color32 {
 }
 
 pub fn build_theme(app: &Appearance, sys_dark: bool) -> Theme {
+    build_theme_hires(app, sys_dark, 0)
+}
+
+/// 同 `build_theme`,另依高解析度檔位(`hires::tier_for_logical_height`)放大按鈕熱區並把字級提高一檔
+pub fn build_theme_hires(app: &Appearance, sys_dark: bool, tier: u8) -> Theme {
     let eff_mode = match app.theme.as_str() {
         "system" => if sys_dark { "dark" } else { "light" },
         m => m,
@@ -605,15 +612,17 @@ pub fn build_theme(app: &Appearance, sys_dark: bool) -> Theme {
     };
 
     let (button_hit, play_hit) = app.button_hit_sizes();
+    let scale = crate::hires::size_factor(tier);
     Theme {
         dark,
         high_contrast,
         palette,
         radius: radii_of(&app.radius),
         space: SPACE,
-        type_scale: discrete_type_scale(&app.text_size),
-        button_hit,
-        play_hit,
+        type_scale: discrete_type_scale(crate::hires::bump_text_size(&app.text_size, tier)),
+        button_hit: crate::hires::scaled(button_hit, scale),
+        play_hit: crate::hires::scaled(play_hit, scale),
+        scale,
     }
 }
 
@@ -832,5 +841,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn type_scale_tiers_are_discrete_and_ascending() {
+        for code in ["sm", "md", "lg", "xl"] {
+            let base = discrete_type_scale(code);
+            assert!(base.windows(2).all(|w| w[0] < w[1]), "{code} not ascending");
+        }
+        let app = Appearance::default();
+        let lo = build_theme_hires(&app, true, 0);
+        let hi = build_theme_hires(&app, true, 2);
+        assert_eq!(lo, build_theme(&app, true));
+        assert_eq!(lo.type_scale, discrete_type_scale("md"));
+        // 高解析度採用更大一檔,且仍是離散表中的值
+        assert_eq!(hi.type_scale, discrete_type_scale("lg"));
+        assert!(hi.type_scale[2] > lo.type_scale[2]);
+        assert!(hi.button_hit > lo.button_hit && hi.play_hit > lo.play_hit);
+        assert_eq!(lo.button_hit, 36.0);
+        assert_eq!(lo.scale, 1.0);
     }
 }
