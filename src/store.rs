@@ -305,7 +305,7 @@ impl Default for Settings {
             audio_norm: "off".into(),
             render_quality: "standard".into(),
             deband: false,
-            stream_quality: "1080".into(),
+            stream_quality: crate::screen::recommended_stream_quality(crate::screen::primary_height()).into(),
             stream_auto_lower: true,
             avoid_av1: false,
             av1_mode: "auto".into(),

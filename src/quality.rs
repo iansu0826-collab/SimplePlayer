@@ -4,6 +4,38 @@ use super::*;
 use eframe::egui::Slider;
 use crate::features::*;
 
+/// 內顯 / 軟體繪圖等弱 GPU(「標準」畫質不做高階濾鏡)
+pub(crate) fn gpu_is_weak(renderer: &str) -> bool {
+    let r = renderer.to_ascii_lowercase();
+    ["swiftshader", "llvmpipe", "basic render", "softpipe", "hd graphics", "uhd graphics"]
+        .iter()
+        .any(|k| r.contains(k))
+}
+
+/// 「標準」畫質依視窗高度 / 影片高度(皆為實體像素)挑選的濾鏡;`None` = 維持 mpv 預設。
+/// - 弱 GPU:一律 fast 等級(bilinear)
+/// - 放大 5%~50%:spline36;放大 1.5 倍以上:ewa_lanczossharp
+/// - 縮小 5% 以上:mitchell + correct-downscaling
+pub(crate) fn pick_scalers(win_h: i64, vid_h: i64, gpu_weak: bool) -> Option<&'static [(&'static str, &'static str)]> {
+    if win_h <= 0 || vid_h <= 0 {
+        return None;
+    }
+    if gpu_weak {
+        return quality_values("fast");
+    }
+    // 以千分比比較,避免浮點
+    let ratio = win_h * 1000 / vid_h;
+    if ratio >= 1500 {
+        Some(&[("scale", "ewa_lanczossharp"), ("cscale", "spline36")])
+    } else if ratio > 1050 {
+        Some(&[("scale", "spline36"), ("cscale", "spline36")])
+    } else if ratio < 950 {
+        Some(&[("dscale", "mitchell"), ("correct-downscaling", "yes")])
+    } else {
+        None
+    }
+}
+
 impl App {
     pub(crate) fn apply_quality(&mut self) {
         let mut failed: Vec<String> = Vec::new();
@@ -19,6 +51,22 @@ impl App {
                 for (k, v) in self.quality_defaults.clone() {
                     if !self.mpv.set_str(&k, &v) {
                         failed.push(k);
+                    }
+                }
+                // 「標準」依視窗 / 影片大小自動挑濾鏡(未知大小或同尺寸時維持 mpv 預設)
+                if self.settings.render_quality == "standard" {
+                    let win_h = self
+                        .mpv
+                        .get_string("osd-height")
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .filter(|h| *h > 0)
+                        .unwrap_or(crate::screen::primary_height() as i64);
+                    if let Some(vals) = pick_scalers(win_h, self.st.dh, gpu_is_weak(&self.gl_renderer)) {
+                        for (k, v) in vals {
+                            if !self.mpv.set_str(k, v) {
+                                failed.push(k.to_string());
+                            }
+                        }
                     }
                 }
             }
@@ -286,5 +334,55 @@ impl App {
                 self.apply_adjust();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn val(v: Option<&'static [(&'static str, &'static str)]>, k: &str) -> Option<&'static str> {
+        v?.iter().find(|(kk, _)| *kk == k).map(|(_, v)| *v)
+    }
+
+    #[test]
+    fn pick_scalers_unknown_or_same_size_keeps_defaults() {
+        assert!(pick_scalers(0, 1080, false).is_none());
+        assert!(pick_scalers(1080, 0, false).is_none());
+        assert!(pick_scalers(1080, 1080, false).is_none());
+        assert!(pick_scalers(1080, 1040, false).is_none());
+    }
+
+    #[test]
+    fn pick_scalers_upscale_tiers() {
+        assert_eq!(val(pick_scalers(1440, 1080, false), "scale"), Some("spline36"));
+        assert_eq!(val(pick_scalers(2160, 1080, false), "scale"), Some("ewa_lanczossharp"));
+        assert_eq!(val(pick_scalers(2160, 720, false), "scale"), Some("ewa_lanczossharp"));
+    }
+
+    #[test]
+    fn pick_scalers_downscale_uses_correct_downscaling() {
+        let v = pick_scalers(1080, 2160, false);
+        assert_eq!(val(v, "dscale"), Some("mitchell"));
+        assert_eq!(val(v, "correct-downscaling"), Some("yes"));
+        assert_eq!(val(v, "scale"), None);
+    }
+
+    #[test]
+    fn pick_scalers_weak_gpu_falls_back_to_fast() {
+        for (w, v) in [(2160, 1080), (1080, 2160), (1080, 1080)] {
+            let r = pick_scalers(w, v, true);
+            assert_eq!(val(r, "scale"), Some("bilinear"));
+            assert_eq!(val(r, "dscale"), Some("bilinear"));
+        }
+        assert!(pick_scalers(0, 1080, true).is_none());
+    }
+
+    #[test]
+    fn weak_gpu_detection() {
+        assert!(gpu_is_weak("ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0)"));
+        assert!(gpu_is_weak("Google SwiftShader"));
+        assert!(!gpu_is_weak("ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)"));
+        assert!(!gpu_is_weak("ANGLE (Intel, Intel(R) Arc(TM) A770 Direct3D11)"));
     }
 }

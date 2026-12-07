@@ -208,7 +208,16 @@ impl App {
                             ("mute", mpv::FMT_FLAG) => self.st.mute = *(ev.data as *const i32) != 0,
                             ("speed", mpv::FMT_DOUBLE) => self.st.speed = *(ev.data as *const f64),
                             ("dwidth", mpv::FMT_INT64) => self.st.dw = *(ev.data as *const i64),
-                            ("dheight", mpv::FMT_INT64) => self.st.dh = *(ev.data as *const i64),
+                            ("dheight", mpv::FMT_INT64) => {
+                                let h = *(ev.data as *const i64);
+                                if h != self.st.dh {
+                                    self.st.dh = h;
+                                    // 「標準」畫質的濾鏡依影片高度自動挑選
+                                    if self.settings.render_quality == "standard" {
+                                        self.apply_quality();
+                                    }
+                                }
+                            }
                             ("video-params/rotate", mpv::FMT_INT64) => self.st.rot = *(ev.data as *const i64),
                             ("paused-for-cache", mpv::FMT_FLAG) => {
                                 let b = *(ev.data as *const i32) != 0;

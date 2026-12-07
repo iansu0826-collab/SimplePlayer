@@ -40,6 +40,7 @@ mod seekbar;
 mod tracks;
 mod yt;
 mod quality;
+mod screen;
 mod png;
 mod winhook;
 mod smtc;
@@ -920,12 +921,14 @@ impl App {
             ("load-scripts", "no"),
             ("idle", "yes"),
             ("audio-client-name", "SimplePlayer"),
-            ("demuxer-max-bytes", "64MiB"),
-            ("demuxer-max-back-bytes", "24MiB"),
             ("cursor-autohide", "no"),
         ] {
             mpv.option(k, v);
         }
+        // 快取大小依螢幕高度(1080p 以下維持 64/24MiB)
+        let scr_h = screen::primary_height();
+        mpv.option("demuxer-max-bytes", &format!("{}MiB", screen::demuxer_max_mib(scr_h)));
+        mpv.option("demuxer-max-back-bytes", &format!("{}MiB", screen::demuxer_back_mib(scr_h)));
         if settings.compat_render {
             mpv.option("gpu-dumb-mode", "yes");
         }
