@@ -614,6 +614,8 @@ unsafe fn parse_screenshot_node(node: &Node) -> Result<(usize, usize, Vec<u8>), 
 pub struct RenderContext {
     api: Arc<Api>,
     ctx: RenderCtx,
+    /// 渲染目標 FBO 的 GL internalformat(0 = 未知),讓 mpv 的 dither-depth=auto 知道位元深度
+    fbo_format: std::sync::atomic::AtomicI32,
 }
 
 // 只在擁有 GL context 的那條執行緒上使用(本程式只有主執行緒)。
@@ -646,11 +648,15 @@ impl RenderContext {
         if r < 0 || ctx.is_null() {
             return Err(tf!("mpv_render_context_create 失敗: {}", "mpv_render_context_create failed: {}", mpv.err_str(r)));
         }
-        Ok(Self { api, ctx })
+        Ok(Self { api, ctx, fbo_format: std::sync::atomic::AtomicI32::new(0) })
     }
 
     pub unsafe fn set_update_callback(&self, cb: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
         (self.api.mpv_render_context_set_update_callback)(self.ctx, Some(cb), data);
+    }
+
+    pub fn set_fbo_format(&self, internal_format: u32) {
+        self.fbo_format.store(internal_format as i32, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn update_flags(&self) -> u64 {
@@ -669,7 +675,7 @@ impl RenderContext {
     }
 
     fn render_impl(&self, fbo: i32, w: i32, h: i32, skip: bool) -> Result<(), String> {
-        let mut fbo_p = OpenGlFbo { fbo, w, h, internal_format: 0 };
+        let mut fbo_p = OpenGlFbo { fbo, w, h, internal_format: self.fbo_format.load(std::sync::atomic::Ordering::Relaxed) };
         let mut flip: c_int = 0;
         let mut block: c_int = 0;
         let mut skip: c_int = skip as c_int;
