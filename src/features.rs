@@ -572,4 +572,22 @@ mod tests {
         let tricky = lavf_opts(&[("headers", "X-A: 1,2")]);
         assert!(tricky.ends_with(",headers=%8%X-A: 1,2"), "{tricky}");
     }
+
+    #[test]
+    fn ytdl_format_output_is_stable() {
+        assert_eq!(ytdl_format("audio", false), "ba[protocol=https]/ba/b");
+        assert_eq!(ytdl_format("best", false), "bv*[protocol=https]+ba[protocol=https]/bv*+ba/bv*+ba/b");
+        assert_eq!(
+            ytdl_format("best", true),
+            "bv*[vcodec!^=av01][protocol=https]+ba[protocol=https]/bv*[vcodec!^=av01]+ba/bv*+ba/b"
+        );
+        assert_eq!(
+            ytdl_format("1080", false),
+            "bv*[height<=1080][protocol=https]+ba[protocol=https]/bv*[height<=1080]+ba/b[height<=1080]/bv*[height<=1080]+ba/bv*+ba/b"
+        );
+        assert_eq!(
+            ytdl_format("2160", true),
+            "bv*[height<=2160][vcodec!^=av01][protocol=https]+ba[protocol=https]/bv*[height<=2160][vcodec!^=av01]+ba/b[height<=2160]/bv*[height<=2160]+ba/bv*+ba/b"
+        );
+    }
 }
