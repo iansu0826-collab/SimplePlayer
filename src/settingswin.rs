@@ -173,7 +173,16 @@ pub fn match_settings_query(query: &str) -> Vec<&'static SearchableSetting> {
 
 impl App {
     pub(crate) fn apply_ui_scale(&mut self, ctx: &egui::Context) {
-        let want = self.settings.ui_scale;
+        let want = if self.settings.ui_scale_is_auto() {
+            // 自動:依目前螢幕的實體高度與作業系統 DPI 推導;迷你模式維持 1.0(視窗本身很小)
+            let vp = ctx.input(|i| i.viewport().clone());
+            match (vp.monitor_size, vp.native_pixels_per_point) {
+                (Some(m), Some(n)) if !self.is_mini() => crate::hires::auto_ui_scale(m.y * n, n),
+                _ => 1.0,
+            }
+        } else {
+            self.settings.ui_scale
+        };
         if (ctx.zoom_factor() - want).abs() > 1e-4 {
             ctx.options_mut(|o| o.zoom_with_keyboard = false);
             ctx.set_zoom_factor(want);
@@ -371,6 +380,7 @@ impl App {
                     self.confirm_reset_appearance = false;
                     self.settings.appearance = theme::Appearance::default();
                     self.settings.ui_scale = 1.0;
+                    self.settings.ui_scale_auto = None;
                     self.settings.save();
                     self.osd(t!("已恢復預設外觀設定", "Appearance reset to defaults"));
                 }
@@ -904,7 +914,8 @@ impl App {
         let mut s_idx = sizes.iter().position(|&c| c == self.settings.appearance.text_size).unwrap_or(1);
         let modified = !self.settings.appearance.ui_font.is_empty()
             || self.settings.appearance.text_size != def.text_size
-            || (self.settings.ui_scale - def_s.ui_scale).abs() > 1e-3;
+            || (self.settings.ui_scale - def_s.ui_scale).abs() > 1e-3
+            || !self.settings.ui_scale_is_auto();
 
         if setting_row(
             ui,
@@ -942,10 +953,19 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(t!("整體縮放", "UI scale"));
-                    let mut sc = self.settings.ui_scale;
+                    if ui
+                        .selectable_label(self.settings.ui_scale_is_auto(), t!("自動", "Auto"))
+                        .on_hover_text(t!("依螢幕大小與系統 DPI 自動決定", "Chosen from the screen size and system DPI"))
+                        .clicked()
+                    {
+                        self.settings.ui_scale_auto = Some(true);
+                        self.settings.save();
+                    }
+                    let auto = self.settings.ui_scale_is_auto();
                     for v in [0.75f32, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
-                        if ui.selectable_value(&mut sc, v, format!("{:.0}%", v * 100.0)).changed() {
-                            self.settings.ui_scale = sc;
+                        let on = !auto && (self.settings.ui_scale - v).abs() < 1e-3;
+                        if ui.selectable_label(on, format!("{:.0}%", v * 100.0)).clicked() {
+                            self.settings.set_manual_ui_scale(v);
                             self.settings.save();
                         }
                     }
@@ -955,6 +975,7 @@ impl App {
             self.settings.appearance.ui_font.clear();
             self.settings.appearance.text_size = def.text_size;
             self.settings.ui_scale = def_s.ui_scale;
+            self.settings.ui_scale_auto = None;
             self.settings.save();
         }
     }
@@ -1489,7 +1510,7 @@ impl App {
         let (app, sc) = crate::store::import_appearance_json(&text)?;
         self.settings.appearance = app;
         if let Some(s) = sc {
-            self.settings.ui_scale = s;
+            self.settings.set_manual_ui_scale(s);
         }
         self.settings.save();
         Ok(())

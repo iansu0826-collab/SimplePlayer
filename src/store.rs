@@ -56,6 +56,10 @@ pub struct Settings {
     /// 介面文字 / 按鈕大小(1.0 = 100%)
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    /// UI 縮放模式:`None` / `Some(true)` = 自動(依螢幕大小與 DPI);`Some(false)` = 手動(用 `ui_scale`)。
+    /// 舊設定檔沒有這個欄位:`ui_scale` 不是 1.0 代表使用者手動調過,維持手動(見 `ui_scale_is_auto`)
+    #[serde(default)]
+    pub ui_scale_auto: Option<bool>,
     /// Bilibili 彈幕:顯示與否、不透明度(和字幕分開控制)
     #[serde(default = "default_true")]
     pub danmaku_show: bool,
@@ -328,6 +332,7 @@ impl Default for Settings {
             yt_cookies: "off".into(),
             yt_cookies_file: String::new(),
             ui_scale: 1.0,
+            ui_scale_auto: None,
             danmaku_show: true,
             danmaku_opacity: 0.85,
             danmaku_size: 1.0,
@@ -411,6 +416,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 目前是否使用「自動 UI 縮放」。沒有明確設定時:`ui_scale` 還是預設 1.0 → 自動;
+    /// 舊版使用者手動調過(≠ 1.0)→ 維持手動,不改變他們習慣的大小
+    pub fn ui_scale_is_auto(&self) -> bool {
+        self.ui_scale_auto.unwrap_or((self.ui_scale - 1.0).abs() < 1e-3)
+    }
+
+    /// 使用者手動指定縮放值(同時切到手動模式)
+    pub fn set_manual_ui_scale(&mut self, v: f32) {
+        self.ui_scale = v.clamp(0.75, 2.0);
+        self.ui_scale_auto = Some(false);
+    }
+
     fn path() -> PathBuf {
         data_dir().join("settings.json")
     }
@@ -1040,6 +1057,24 @@ mod tests {
         // 磁碟上沒有時照樣寫入;第一個視窗則一律寫入
         assert_eq!(merge_settings(&cur, None, Some("{}"), false)["win_w"], 400.0);
         assert_eq!(merge_settings(&cur, None, Some(disk), true)["win_w"], 400.0);
+    }
+
+    #[test]
+    fn ui_scale_auto_mode_resolution() {
+        // 全新設定:自動
+        assert!(Settings::default().ui_scale_is_auto());
+        // 舊設定檔手動調過 → 維持手動;沒調過 → 自動
+        assert!(!Settings::from_text(Some(r#"{"ui_scale": 1.25}"#)).ui_scale_is_auto());
+        assert!(Settings::from_text(Some(r#"{"ui_scale": 1.0}"#)).ui_scale_is_auto());
+        // 明確指定優先
+        assert!(Settings::from_text(Some(r#"{"ui_scale": 1.25, "ui_scale_auto": true}"#)).ui_scale_is_auto());
+        assert!(!Settings::from_text(Some(r#"{"ui_scale": 1.0, "ui_scale_auto": false}"#)).ui_scale_is_auto());
+        // 手動設定器
+        let mut s = Settings::default();
+        s.set_manual_ui_scale(1.0);
+        assert!(!s.ui_scale_is_auto());
+        s.set_manual_ui_scale(9.0);
+        assert_eq!(s.ui_scale, 2.0);
     }
 
     #[test]

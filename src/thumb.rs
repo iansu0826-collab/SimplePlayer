@@ -6,7 +6,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// 縮圖預覽在畫面上的基準顯示寬度(點);實際點陣圖寬度依像素密度決定,見 `hires::thumb_px`
 pub const THUMB_W: i32 = 200;
+/// 來源影片高度達到這個值才嘗試硬解(複製回系統記憶體的安全模式,失敗自動回軟解)
+const HW_MIN_HEIGHT: i64 = 1440;
 const IDLE_RELEASE: Duration = Duration::from_secs(20);
 
 /// 要產生縮圖的來源:本機檔案,或網路串流已經解析好的串流網址(edl://… 等)加上 loadfile 的 per-file 選項
@@ -30,6 +33,8 @@ impl Source {
 pub enum Cmd {
     SetSource(Option<Source>),
     Request(f64),
+    /// 縮圖點陣圖寬度(像素)改變:丟掉目前的解碼器,下次請求以新寬度重建
+    SetWidth(i32),
     Quit,
 }
 
@@ -45,6 +50,7 @@ pub struct ThumbWorker {
     tx: Sender<Cmd>,
     pub rx: Receiver<Thumb>,
     join: Option<std::thread::JoinHandle<()>>,
+    width: i32,
 }
 
 impl ThumbWorker {
@@ -55,11 +61,22 @@ impl ThumbWorker {
             .name("thumb".into())
             .spawn(move || worker(api, cmd_rx, res_tx, wake))
             .ok();
-        Self { tx, rx, join }
+        Self { tx, rx, join, width: THUMB_W }
     }
 
     pub fn set_source(&self, p: Option<Source>) {
         let _ = self.tx.send(Cmd::SetSource(p));
+    }
+
+    /// 設定縮圖點陣圖寬度;有變動回傳 true(呼叫端應清掉舊縮圖快取)
+    pub fn ensure_width(&mut self, w: i32) -> bool {
+        let w = w.clamp(160, 640);
+        if w == self.width {
+            return false;
+        }
+        self.width = w;
+        let _ = self.tx.send(Cmd::SetWidth(w));
+        true
     }
 
     pub fn request(&self, secs: f64) {
@@ -76,9 +93,9 @@ impl Drop for ThumbWorker {
     }
 }
 
-fn make_mpv(api: &Arc<Api>) -> Option<Mpv> {
+fn make_mpv(api: &Arc<Api>, width: i32) -> Option<Mpv> {
     let m = Mpv::new(api.clone()).ok()?;
-    let vf = format!("scale={}:-2", THUMB_W);
+    let vf = format!("scale={}:-2", width);
     for (k, v) in [
         ("config", "no"),
         ("terminal", "no"),
@@ -143,6 +160,8 @@ fn wait_for(m: &Mpv, want: i32, total: Duration) -> bool {
 }
 
 fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let mut width = THUMB_W;
+    let mut hw_on = false; // 目前這個檔案已啟用硬解
     let mut mpv: Option<Mpv> = None;
     let mut path: Option<Source> = None;
     let mut loaded = false;
@@ -175,8 +194,16 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
                     dead = false;
                     pending = None;
                     mpv = None;
+                    hw_on = false;
                 }
                 Cmd::Request(t) => pending = Some(t),
+                Cmd::SetWidth(w) => {
+                    width = w;
+                    loaded = false;
+                    dead = false;
+                    mpv = None;
+                    hw_on = false;
+                }
             }
         }
         let (Some(t), Some(p)) = (pending.take(), path.clone()) else { continue };
@@ -184,8 +211,9 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
             continue;
         }
         if mpv.is_none() {
-            mpv = make_mpv(&api);
+            mpv = make_mpv(&api, width);
             loaded = false;
+            hw_on = false;
         }
         let Some(m) = mpv.as_ref() else {
             dead = true;
@@ -199,6 +227,12 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
                 continue;
             }
             loaded = true;
+            // 4K 等高解析來源軟解很慢:改用 auto-copy-safe(只選安全的硬解、解完複製回系統記憶體,
+            // 才能給 screenshot-raw 用);硬解初始化失敗時 mpv 自己會退回軟解
+            let src_h = m.get_i64("video-params/h").or_else(|| m.get_i64("height")).unwrap_or(0);
+            if src_h >= HW_MIN_HEIGHT && m.set_str("hwdec", "auto-copy-safe") {
+                hw_on = true;
+            }
         }
         let ts = format!("{:.3}", t.max(0.0));
         if m.command(&["seek", &ts, "absolute+keyframes"]).is_err() {
@@ -213,7 +247,12 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
                 wake();
             }
             Err(_) => {
-                // 單次失敗不要放棄,但連續失敗由下次 SetSource 重置
+                // 單次失敗不要放棄,但連續失敗由下次 SetSource 重置。
+                // 若啟用了硬解,先關掉硬解改回軟解,下一次請求再試
+                if hw_on {
+                    m.set_str("hwdec", "no");
+                    hw_on = false;
+                }
             }
         }
     }

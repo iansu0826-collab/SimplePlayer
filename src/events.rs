@@ -359,6 +359,12 @@ impl App {
     }
 
     pub(crate) fn poll_thumbs(&mut self, ctx: &egui::Context) {
+        // 縮圖解析度跟著畫面像素密度(320–480px);變動時丟掉舊的小圖快取
+        if self.thumbs.ensure_width(crate::hires::thumb_px(ctx.pixels_per_point())) {
+            self.thumb_cache.clear();
+            self.thumb_order.clear();
+            self.last_thumb = None;
+        }
         while let Ok(t) = self.thumbs.rx.try_recv() {
             dbg_t(&format!("thumbnail ready: {:.1}s {}x{}", t.secs, t.w, t.h));
             self.media_on_thumb(&t);
@@ -377,7 +383,9 @@ impl App {
             if self.thumb_cache.insert(key, tex.clone()).is_none() {
                 self.thumb_order.push_back(key);
             }
-            while self.thumb_order.len() > 120 {
+            // 圖越大,保留的張數越少(記憶體約維持在 ≤ 30MB)
+            let cap = if t.w > 400 { 60 } else if t.w > 320 { 80 } else { 120 };
+            while self.thumb_order.len() > cap {
                 if let Some(old) = self.thumb_order.pop_front() {
                     self.thumb_cache.remove(&old);
                 }

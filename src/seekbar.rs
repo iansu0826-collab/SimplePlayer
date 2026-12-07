@@ -8,7 +8,7 @@ impl App {
         let th_cfg = crate::theme::theme(ui.ctx());
         let pal = th_cfg.palette;
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, crate::hires::scaled(22.0, th_cfg.scale)), Sense::click_and_drag());
         resp.widget_info(|| {
             egui::WidgetInfo::slider(
                 true,
@@ -26,12 +26,13 @@ impl App {
         let t_of = |x: f32| -> f64 { (((x - x0) / (x1 - x0)).clamp(0.0, 1.0) as f64) * dur };
 
         let bold = self.settings.appearance.seekbar_style == "bold";
-        let th = match (bold, hovered) {
-            (false, false) => 4.0,
-            (false, true) => 6.0,
-            (true, false) => 6.0,
-            (true, true) => 8.0,
-        };
+        let th = th_cfg.scale
+            * match (bold, hovered) {
+                (false, false) => 4.0,
+                (false, true) => 6.0,
+                (true, false) => 6.0,
+                (true, true) => 8.0,
+            };
         let track = Rect::from_min_max(Pos2::new(x0, cy - th / 2.0), Pos2::new(x1, cy + th / 2.0));
         let shown = self.drag_t.unwrap_or(self.st.pos);
         let px = x_of(shown);
@@ -221,7 +222,8 @@ impl App {
         let th = crate::theme::theme(ctx);
         let p = th.palette;
         let screen = ctx.content_rect();
-        let half = 108.0;
+        let wpt = thumb::THUMB_W as f32 * th.scale;
+        let half = wpt / 2.0 + 8.0;
         let cx = x.clamp(screen.left() + half, (screen.right() - half).max(screen.left() + half));
         egui::Area::new(Id::unique("seek_preview"))
             .order(Order::Tooltip)
@@ -236,11 +238,10 @@ impl App {
                     .corner_radius(CornerRadius::same(th.radius.md))
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_max_width(thumb::THUMB_W as f32);
+                        ui.set_max_width(wpt);
                         ui.spacing_mut().item_spacing.y = 3.0;
                         if let Some(tex) = &tex {
                             let sz = tex.size_vec2();
-                            let wpt = thumb::THUMB_W as f32;
                             let h = (wpt * sz.y / sz.x.max(1.0)).min(wpt);
                             ui.image(egui::load::SizedTexture::new(tex.id(), Vec2::new(wpt, h)));
                         }
@@ -255,16 +256,17 @@ impl App {
     pub(crate) fn paint_osd(&mut self, ctx: &egui::Context, area: Rect) {
         let th = crate::theme::theme(ctx);
         let pal = th.palette;
-        let top_pad = if self.settings.appearance.top_bar && !self.is_mini() && self.st.loaded { 48.0 } else { 14.0 };
+        let top_pad = if self.settings.appearance.top_bar && !self.is_mini() && self.st.loaded { 48.0 } else { 14.0 } * th.scale;
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("osd")));
+        let pad = Vec2::new(12.0, 6.0) * th.scale;
         let draw = |text: &str, pos: Pos2, align_right: bool, size: f32| {
             let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), pal.overlay_text);
-            let sz = galley.size() + Vec2::new(24.0, 12.0);
+            let sz = galley.size() + pad * 2.0;
             let min = if align_right { Pos2::new(pos.x - sz.x, pos.y) } else { pos };
             let r = Rect::from_min_size(min, sz);
             painter.rect_filled(r, CornerRadius::same(th.radius.md), pal.overlay_scrim);
             painter.rect_stroke(r, CornerRadius::same(th.radius.md), Stroke::new(1.0, Color32::from_white_alpha(36)), egui::StrokeKind::Inside);
-            painter.galley(min + Vec2::new(12.0, 6.0), galley, pal.overlay_text);
+            painter.galley(min + pad, galley, pal.overlay_text);
         };
         if let Some((txt, t0)) = &self.osd {
             if t0.elapsed() < Duration::from_millis(1500) {

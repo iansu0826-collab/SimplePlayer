@@ -6,6 +6,7 @@ mod i18n;
 mod whisper;
 mod assoc;
 mod display;
+mod hires;
 mod features;
 mod fontmap;
 mod fsanim;
