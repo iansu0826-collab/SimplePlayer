@@ -277,7 +277,7 @@ impl App {
             let gl = painter.gl();
             let mut st = gl_state.lock().unwrap();
             if st.size != (pw, ph) {
-                alloc_texture(gl, st.tex, pw, ph);
+                alloc_texture(gl, st.tex, pw, ph, st.fmt);
                 st.size = (pw, ph);
                 redraw.store(true, Ordering::Release);
             }

@@ -333,14 +333,15 @@ impl App {
     }
 
     pub(crate) fn apply_interpolation(&mut self) {
-        if self.settings.interpolation {
+        let plan = display::sync_plan(self.effective_hz(), None, self.settings.interpolation);
+        if plan.interpolation {
             self.mpv.set_f64("display-fps-override", self.effective_hz());
-            self.mpv.set_str("video-sync", "display-resample");
-            self.mpv.set_str("tscale", "oversample");
+            self.mpv.set_str("video-sync", plan.video_sync);
+            self.mpv.set_str("tscale", plan.tscale);
             self.mpv.set_flag("interpolation", true);
         } else {
             self.mpv.set_flag("interpolation", false);
-            self.mpv.set_str("video-sync", "audio");
+            self.mpv.set_str("video-sync", plan.video_sync);
         }
     }
 
@@ -366,6 +367,17 @@ impl App {
             self.detected_hz = hz;
             if self.settings.interpolation && self.settings.display_hz == 0.0 {
                 self.apply_interpolation();
+            }
+            // 高更新率螢幕:插幀沒開時提示一次(每次執行只提示一次)
+            static HINT_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let fps = self.mpv.get_f64("container-fps");
+            let plan = display::sync_plan(self.effective_hz(), fps, self.settings.interpolation);
+            if plan.recommend_interpolation && !HINT_SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.osd(tf!(
+                    "偵測到 {} Hz 高更新率螢幕:可在設定開啟「插幀」讓動態更滑順",
+                    "{} Hz high-refresh display detected: enable frame interpolation in Settings for smoother motion",
+                    self.effective_hz().round() as i64
+                ));
             }
         }
     }

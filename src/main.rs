@@ -6,6 +6,7 @@ mod i18n;
 mod whisper;
 mod assoc;
 mod display;
+mod gfxplan;
 mod features;
 mod fontmap;
 mod fsanim;
@@ -432,6 +433,7 @@ struct GlState {
     fbo: glow::Framebuffer,
     size: (i32, i32),
     dump: Option<PathBuf>,
+    fmt: gfxplan::FboFmt,
 }
 unsafe impl Send for GlState {}
 
@@ -451,18 +453,18 @@ unsafe extern "C" fn on_mpv_wakeup(data: *mut c_void) {
     n.ctx.request_repaint();
 }
 
-fn alloc_texture(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32) {
+fn alloc_texture(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32, fmt: gfxplan::FboFmt) {
     unsafe {
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
-            glow::RGBA8 as i32,
+            fmt.internal() as i32,
             w,
             h,
             0,
             glow::RGBA,
-            glow::UNSIGNED_BYTE,
+            fmt.pixel_type(),
             glow::PixelUnpackData::Slice(None),
         );
         gl.bind_texture(glow::TEXTURE_2D, None);
@@ -891,6 +893,12 @@ impl App {
         };
         let is_angle = gl_version.contains("ANGLE") || gl_renderer.contains("ANGLE");
         dbg_t(&format!("GL: {gl_version} | {gl_renderer}"));
+        dbg_t(&format!(
+            "hwdec interop: {} (zero-copy possible: {}, ANGLE dlls present: {})",
+            hwdec_interop(is_angle, &gl_renderer),
+            gfxplan::zero_copy_possible(is_angle, &gl_renderer),
+            angle_available()
+        ));
         let get_proc = cc
             .get_proc_address
             .as_ref()
@@ -954,6 +962,7 @@ impl App {
 
         let tex_raw;
         let fbo_raw;
+        let fbo_fmt;
         unsafe {
             let tex = gl.create_texture().map_err(|e| tf!("建立紋理失敗: {e}", "Creating a texture failed: {e}"))?;
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -966,15 +975,27 @@ impl App {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
-            alloc_texture(&gl, tex, 16, 16);
+            let envfmt = std::env::var("SP_FBO_FORMAT").ok();
+            // 依序嘗試格式,FBO 不完整就退回下一個(最後一個一定是 RGBA8)
             let fbo = gl.create_framebuffer().map_err(|e| tf!("建立 FBO 失敗: {e}", "Creating the FBO failed: {e}"))?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(tf!("FBO 不完整 (0x{status:x})", "FBO incomplete (0x{status:x})"));
+            let mut chosen = None;
+            for f in gfxplan::fbo_candidates(8, settings.compat_render, envfmt.as_deref()) {
+                alloc_texture(&gl, tex, 16, 16, f);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                if status == glow::FRAMEBUFFER_COMPLETE && gl.get_error() == glow::NO_ERROR {
+                    chosen = Some(f);
+                    break;
+                }
+                dbg_t(&format!("FBO format {f:?} unusable (0x{status:x}), falling back"));
             }
+            let Some(f) = chosen else {
+                return Err(t!("FBO 不完整", "FBO incomplete").into());
+            };
+            fbo_fmt = f;
+            dbg_t(&format!("FBO format {fbo_fmt:?}"));
             tex_raw = Some(tex);
             fbo_raw = Some(fbo);
         }
@@ -984,6 +1005,7 @@ impl App {
         let get_proc: &'static std::sync::Arc<dyn Fn(&std::ffi::CStr) -> *const c_void + Send + Sync> =
             Box::leak(Box::new(get_proc));
         let render = RenderContext::new(&mpv, &**get_proc)?;
+        render.set_fbo_format(fbo_fmt.internal());
         dbg_t("mpv render context created");
         let redraw = Arc::new(AtomicBool::new(true));
         // 回呼資料刻意洩漏(程式結束才釋放),避免回呼執行緒讀到已釋放的記憶體
@@ -999,6 +1021,7 @@ impl App {
             fbo: fbo_raw,
             size: (16, 16),
             dump: None,
+            fmt: fbo_fmt,
         }));
 
         for (id, name, fmt) in [
@@ -1339,13 +1362,7 @@ fn hwdec_value(s: &str) -> &'static str {
 /// - OpenGL 且由 NVIDIA 繪圖:cuda(NVDEC 直通)
 /// - 其他 OpenGL:沒有可用的直通方式,只用複製模式
 fn hwdec_interop(is_angle: bool, gl_renderer: &str) -> &'static str {
-    if is_angle {
-        "d3d11-egl"
-    } else if gl_renderer.to_ascii_uppercase().contains("NVIDIA") {
-        "cuda"
-    } else {
-        "no"
-    }
+    gfxplan::hwdec_interop(is_angle, gl_renderer)
 }
 
 /// mpv shader 快取資料夾(%LOCALAPPDATA%\SimplePlayer\shader-cache)。建立失敗就不使用快取。
@@ -1496,7 +1513,7 @@ fn main() {
 
     // 繪圖後端:Direct3D 11(ANGLE)需要 libEGL.dll / libGLESv2.dll 和執行檔放在一起;
     // 找不到時 eframe 會自動用 OpenGL。要在建立任何執行緒之前設定環境變數。
-    if settings.render_backend == "d3d11" && angle_available() {
+    if gfxplan::prefer_egl(&settings.render_backend, angle_available()) {
         std::env::set_var("EFRAME_GL_PREFER_EGL", "1");
     }
 
