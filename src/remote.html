@@ -3,135 +3,504 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#16181d">
+<meta name="theme-color" content="#0d0f14">
 <meta name="referrer" content="no-referrer">
 <title>SimplePlayer</title>
 <style>
-:root{--bg:#16181d;--panel:#22252e;--btn:#2c303b;--fg:#e8e8ea;--dim:#9a9ca5;--acc:#ff4545}
+:root{
+  --bg:#0d0f14;--bg2:#151821;--card:rgba(255,255,255,.055);--card2:rgba(255,255,255,.09);
+  --line:rgba(255,255,255,.09);--fg:#f2f4f8;--dim:#98a0b2;--muted:#687082;
+  --acc:#ff4545;--acc-glow:rgba(255,69,69,.32);--ok:#34d399;--danger:#f87171;
+  --r:16px;--nav-h:64px;
+}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI","Microsoft JhengHei",sans-serif;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-width:560px;margin:auto}
-header{margin:4px 0 14px}
-#title{font-size:19px;font-weight:600;overflow-wrap:anywhere}
-#sub{color:var(--dim);font-size:14px;margin-top:2px;min-height:1.2em}
-input[type=range]{width:100%;accent-color:var(--acc);height:28px}
-.times{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
-.main{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0;align-items:center}
-button,select{background:var(--btn);color:var(--fg);border:0;border-radius:12px;font:inherit;padding:10px 6px;min-height:46px;touch-action:manipulation}
-button:active{filter:brightness(1.4)}
-button.big{background:var(--acc);color:#fff;font-size:26px;min-height:64px;border-radius:50%;aspect-ratio:1}
-button.on{outline:2px solid var(--acc)}
-.vol{display:flex;gap:10px;align-items:center;margin:6px 0 10px}
-.vol button{flex:0 0 56px}
+html,body{height:100%;margin:0}
+body{
+  background:var(--bg);color:var(--fg);
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:
+    radial-gradient(ellipse 85% 55% at 50% -10%, var(--acc-glow), transparent 70%),
+    radial-gradient(ellipse 70% 50% at 90% 90%, rgba(72,112,255,.14), transparent 70%);
+  transition:background .5s ease;
+}
+.shell{
+  position:relative;z-index:1;max-width:560px;margin:0 auto;min-height:100%;
+  padding:calc(12px + env(safe-area-inset-top)) 14px calc(var(--nav-h) + 22px + env(safe-area-inset-bottom));
+}
+.view{display:none;animation:fadeIn .2s ease}
+.view.active{display:block}
+@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* 卡片與通用元件 */
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:var(--r);
+  padding:14px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+.hero{padding:18px 16px 16px;margin-bottom:12px}
+.status-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;
+  font-size:12px;font-weight:600;background:var(--card2);color:var(--dim);border:1px solid var(--line);
+}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.pill.live{color:#fff;border-color:rgba(255,255,255,.16)}
+.pill.live .dot{background:var(--acc);box-shadow:0 0 8px var(--acc)}
+#title{font-size:20px;font-weight:700;line-height:1.3;letter-spacing:-.01em;overflow-wrap:anywhere}
+#sub{color:var(--dim);font-size:13.5px;margin-top:4px;min-height:1.25em;overflow-wrap:anywhere}
+
+/* 進度條與滑桿 */
+.prog-wrap{margin-top:14px}
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:30px;background:transparent;cursor:pointer;margin:0;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:5px;border-radius:999px;background:rgba(255,255,255,.16);
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;
+  margin-top:-5.5px;box-shadow:0 2px 8px rgba(0,0,0,.45),0 0 0 3px var(--acc-glow);
+  transition:transform .12s;
+}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.18)}
+input[type=range]::-moz-range-track{height:5px;border-radius:999px;background:rgba(255,255,255,.16)}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:#fff}
+.times{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums;margin-top:-2px}
+
+/* 主播放控制 */
+.main{display:grid;grid-template-columns:1fr 1fr auto 1fr 1fr;gap:10px;margin:14px 0 12px;align-items:center}
+button,select{
+  background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:13px;
+  font:inherit;padding:10px 8px;min-height:44px;touch-action:manipulation;cursor:pointer;
+  transition:transform .1s,background .15s,border-color .15s;
+}
+button:active{transform:scale(.95);background:rgba(255,255,255,.16)}
+button.big{
+  width:66px;height:66px;border-radius:50%;border:0;padding:0;font-size:25px;
+  background:linear-gradient(145deg,var(--acc),color-mix(in srgb,var(--acc) 72%,#000));
+  color:#fff;box-shadow:0 8px 24px var(--acc-glow);display:grid;place-items:center;
+}
+button.on{background:color-mix(in srgb,var(--acc) 22%,transparent);border-color:var(--acc);color:#fff}
+button.primary{background:var(--acc);border-color:transparent;color:#fff;font-weight:600}
+button.sm{min-height:34px;padding:5px 11px;font-size:13px;border-radius:10px}
+button.icon-btn{min-height:40px;width:40px;padding:0;display:grid;place-items:center;border-radius:11px;font-size:16px}
+
+.vol{display:flex;gap:10px;align-items:center;padding:10px 14px;margin-bottom:12px}
+.vol button{flex:0 0 46px;min-height:40px;padding:0;font-size:18px}
+.vol-val{min-width:34px;text-align:right;font-size:12.5px;color:var(--dim);font-variant-numeric:tabular-nums}
+
 .g2,.g3,.g4{display:grid;gap:8px;margin-bottom:8px}
 .g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
-label{color:var(--dim);font-size:13px;display:block;margin:0 0 4px 4px}
-select{width:100%;padding:10px;min-width:0}
-details{margin-top:10px;background:var(--panel);border-radius:12px;padding:10px 12px}
-details[open]{padding-bottom:4px}
-summary{cursor:pointer;color:var(--fg);font-weight:600;list-style:none;display:flex;justify-content:space-between}
-summary::after{content:"▾";color:var(--dim)}
-details[open] summary::after{content:"▴"}
-summary+*{margin-top:10px}
+label.fl{color:var(--dim);font-size:12.5px;display:block;margin:0 0 4px 2px}
+select{width:100%;padding:9px 10px;min-width:0;background-color:#1c202b}
+
+details{margin-bottom:10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+details[open]{padding-bottom:8px}
+summary{cursor:pointer;color:var(--fg);font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;font-size:14.5px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"▾";color:var(--dim);transition:transform .2s}
+details[open] summary::after{transform:rotate(180deg)}
+summary+*{margin-top:12px}
 .delay{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.delay span{flex:1;text-align:center;font-variant-numeric:tabular-nums}
+.delay span{flex:1;text-align:center;font-variant-numeric:tabular-nums;font-weight:600}
 .delay button{flex:0 0 64px}
-ol{margin:0;padding:0;list-style:none;max-height:55vh;overflow:auto}
-li{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #2e313b}
-li .n{flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 2px;cursor:pointer}
-li.cur .n{color:var(--acc);font-weight:600}
-li button{min-height:38px;padding:4px 10px;flex:0 0 auto;font-size:14px}
-#err{position:fixed;left:16px;right:16px;bottom:16px;background:#5a1d1d;color:#fff;padding:12px;border-radius:12px;display:none;text-align:center}
+
+/* 播放清單 */
+.list-card{padding:12px}
+ol#list{margin:0;padding:0;list-style:none}
+ol#list li{
+  display:flex;align-items:center;gap:6px;padding:6px 4px;border-bottom:1px solid var(--line);
+}
+ol#list li:last-child{border-bottom:0}
+ol#list li .n{flex:1;min-width:0;overflow-wrap:anywhere;padding:6px 4px;cursor:pointer;font-size:14.5px;border-radius:8px}
+ol#list li.cur{background:color-mix(in srgb,var(--acc) 12%,transparent);border-radius:10px;padding:6px 8px;border-bottom-color:transparent;margin:2px 0}
+ol#list li.cur .n{color:var(--acc);font-weight:700}
+ol#list li button{min-height:34px;padding:4px 9px;flex:0 0 auto;font-size:13px;border-radius:9px}
+
+/* ====== 歌詞專屬畫面 ====== */
+#v_lyrics.active{display:flex;flex-direction:column;height:calc(100dvh - var(--nav-h) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:420px}
+.ly-top{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:8px;flex:0 0 auto;
+}
+.ly-meta{flex:1;min-width:0}
+.ly-meta .t{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ly-meta .a{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.ly-mini-ctrl{display:flex;gap:6px;flex:0 0 auto}
+.ly-bar{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex:0 0 auto;flex-wrap:wrap}
+.ly-bar .src-pill{
+  font-size:12px;color:var(--dim);background:var(--card);border:1px solid var(--line);
+  padding:5px 10px;border-radius:999px;margin-right:auto;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ly-stage{
+  position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;
+  padding:34vh 14px 42vh;scroll-behavior:smooth;
+  mask-image:linear-gradient(to bottom,transparent 0%,#000 7%,#000 88%,transparent 100%);
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 7%,#000 88%,transparent 100%);
+}
+.ly-stage.center{text-align:center}
+.ly-stage.nowrap .ly-main{white-space:nowrap;overflow-x:auto}
+.ly-line{
+  padding:9px 10px;margin:4px 0;border-radius:12px;cursor:pointer;max-width:100%;
+  transition:opacity .25s ease,color .25s ease,padding .22s ease;
+  color:rgba(235,238,248,.52);
+}
+.ly-line:active{background:rgba(255,255,255,.06)}
+.ly-line.past{color:rgba(235,238,248,.38)}
+.ly-line.cur{color:var(--acc);font-weight:700;padding:11px 10px}
+.ly-stage.anim-fade .ly-line:not(.cur){opacity:.28}
+.ly-stage.anim-fade .ly-line.near{opacity:.58}
+.ly-stage.anim-fade .ly-line.cur{opacity:1}
+.ly-stage.anim-none .ly-line,.ly-stage.anim-none .ly-main{transition:none}
+.ly-main{line-height:1.38;word-break:break-word;overflow-wrap:anywhere;transition:font-size .22s ease}
+.ly-line.cur .ly-main{font-size:calc(1em * var(--ly-scale, 1.18))}
+.ly-word{display:inline;transition:color .06s linear,text-shadow .1s linear}
+.ly-rm{font-size:.76em;color:rgba(220,226,240,.66);margin-top:4px;font-weight:400;line-height:1.35;overflow-wrap:anywhere}
+.ly-tr{font-size:.82em;color:rgba(225,230,242,.78);margin-top:4px;font-weight:500;line-height:1.38;overflow-wrap:anywhere}
+.ly-line.cur .ly-tr{color:color-mix(in srgb,var(--acc) 78%,#fff)}
+.ly-line.cur .ly-rm{color:rgba(240,244,255,.85)}
+.ly-empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:24px 16px;color:var(--dim);gap:10px;
+}
+.ly-empty .ico{font-size:40px;opacity:.7}
+.ly-empty .msg{font-size:16px;font-weight:600;color:var(--fg)}
+.ly-empty .sub{font-size:13px;max-width:290px}
+.ly-tip{text-align:center;font-size:11.5px;color:var(--muted);padding:4px 0 0;flex:0 0 auto}
+
+/* 底部導覽列 */
+.nav{
+  position:fixed;left:0;right:0;bottom:0;z-index:20;
+  background:rgba(15,17,24,.84);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+  border-top:1px solid var(--line);padding:6px 12px calc(6px + env(safe-area-inset-bottom));
+}
+.nav-inner{max-width:560px;margin:0 auto;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.nav button{
+  background:transparent;border:0;min-height:48px;padding:4px;border-radius:12px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  color:var(--dim);font-size:11.5px;font-weight:600;
+}
+.nav button .ni{font-size:19px;line-height:1.1}
+.nav button.active{color:var(--acc);background:color-mix(in srgb,var(--acc) 14%,transparent)}
+
+/* 底部彈出抽屜(樣式 / 來源) */
+.backdrop{
+  position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.58);backdrop-filter:blur(4px);
+  display:none;align-items:flex-end;justify-content:center;
+}
+.backdrop.open{display:flex}
+.sheet{
+  width:100%;max-width:560px;max-height:82dvh;overflow-y:auto;
+  background:#161922;border:1px solid var(--line);border-bottom:0;
+  border-radius:22px 22px 0 0;padding:16px 16px calc(18px + env(safe-area-inset-bottom));
+  animation:slideUp .2s ease;
+}
+@keyframes slideUp{from{transform:translateY(28px);opacity:.6}to{transform:none;opacity:1}}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.sheet-head h3{margin:0;font-size:17px;font-weight:700}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .k{font-size:14px;color:var(--fg)}
+.row .v{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+.swatches{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 10px}
+.swatch{
+  width:30px;height:30px;min-height:30px;padding:0;border-radius:50%;border:2px solid transparent;
+}
+.swatch.on{border-color:#fff;transform:scale(1.12)}
+input[type=color]{width:34px;height:30px;border:1px solid var(--line);border-radius:8px;background:transparent;padding:2px;cursor:pointer}
+.chk{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px;cursor:pointer}
+.chk input{width:20px;height:20px;accent-color:var(--acc)}
+.cand{
+  display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:12px;
+  background:var(--card);border:1px solid var(--line);margin-bottom:7px;
+}
+.cand.inuse{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.cand .ci{flex:1;min-width:0}
+.cand .ct{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.cand .cs{font-size:12px;color:var(--dim);margin-top:2px;overflow-wrap:anywhere}
+.badge{
+  display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;
+  background:rgba(52,211,153,.16);color:var(--ok);margin-right:5px;
+}
+.src-item{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.src-item label{flex:1;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px}
+.src-item input{width:18px;height:18px;accent-color:var(--acc)}
+.ly-err{font-size:12.5px;color:var(--danger);padding:4px 0}
+
+#err{
+  position:fixed;left:14px;right:14px;bottom:calc(var(--nav-h) + 14px + env(safe-area-inset-bottom));
+  z-index:50;background:#7f1d1d;color:#fff;padding:11px 14px;border-radius:13px;
+  display:none;text-align:center;font-size:13.5px;box-shadow:0 8px 24px rgba(0,0,0,.45);
+}
 .hide{display:none!important}
 </style>
 </head>
 <body>
-<header><div id="title">…</div><div id="sub"></div></header>
-<input type="range" id="pos" min="0" max="1000" value="0" aria-label="position">
-<div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
-<div class="main">
-  <button data-a="prev_file" aria-label="prev">⏮</button>
-  <button data-a="seek_back_10">−10</button>
-  <button id="pp" class="big" data-a="play_pause" aria-label="play">▶</button>
-  <button data-a="seek_fwd_10">+10</button>
-  <button data-a="next_file" aria-label="next">⏭</button>
+<div class="shell">
+  <!-- ====== 分頁 1：遙控 ====== -->
+  <section id="v_ctrl" class="view active">
+    <div class="card hero">
+      <div class="status-row">
+        <span id="state_pill" class="pill"><span class="dot"></span><span id="state_txt">…</span></span>
+        <span id="sleep_pill" class="pill hide"></span>
+      </div>
+      <div id="title">…</div>
+      <div id="sub"></div>
+      <div class="prog-wrap">
+        <input type="range" id="pos" min="0" max="1000" value="0" aria-label="position">
+        <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+      </div>
+      <div class="main">
+        <button data-a="prev_file" aria-label="prev">⏮</button>
+        <button data-a="seek_back_10">−10</button>
+        <button id="pp" class="big" data-a="play_pause" aria-label="play">▶</button>
+        <button data-a="seek_fwd_10">+10</button>
+        <button data-a="next_file" aria-label="next">⏭</button>
+      </div>
+    </div>
+
+    <div class="card vol">
+      <button id="mute" data-a="mute" aria-label="mute">🔊</button>
+      <input type="range" id="vol" min="0" max="100" aria-label="volume">
+      <span id="vol_val" class="vol-val">80%</span>
+    </div>
+
+    <details id="d_play" data-k="play"><summary data-l="playback"></summary><div>
+      <div class="g4">
+        <button data-a="seek_back_30">−30</button><button data-a="seek_back_5">−5</button>
+        <button data-a="seek_fwd_5">+5</button><button data-a="seek_fwd_30">+30</button>
+      </div>
+      <div class="g4">
+        <button data-a="seek_start" data-l="start"></button>
+        <button data-a="frame_back" data-l="fback"></button>
+        <button data-a="frame_fwd" data-l="ffwd"></button>
+        <button id="ab" data-a="ab_loop" data-l="ab"></button>
+      </div>
+      <div class="g2">
+        <div><label class="fl" data-l="speed"></label><select id="speed"></select></div>
+        <div><label class="fl" data-l="sleep"></label><select id="sleep"></select></div>
+      </div>
+      <div class="g2">
+        <div><label class="fl" data-l="end"></label><select id="end"></select></div>
+        <div id="chapbox"><label class="fl" data-l="chapter"></label><select id="chapter"></select></div>
+      </div>
+      <div class="g3" id="chapbtn">
+        <button data-a="prev_chapter" data-l="pchap"></button>
+        <button data-a="next_chapter" data-l="nchap"></button>
+        <button data-a="sponsor_skip" data-l="skip"></button>
+      </div>
+      <div class="g3">
+        <button data-a="bookmark_prev" data-l="bprev"></button>
+        <button data-a="bookmark_add" data-l="badd"></button>
+        <button data-a="bookmark_next" data-l="bnext"></button>
+      </div>
+    </div></details>
+
+    <details id="d_as" data-k="as"><summary data-l="as"></summary><div>
+      <div><label class="fl" data-l="aud"></label><select id="audio"></select></div>
+      <div style="margin-top:8px"><label class="fl" data-l="sub"></label><select id="subs"></select></div>
+      <label class="fl" style="margin-top:8px" data-l="sdelay"></label>
+      <div class="delay"><button data-d="-0.1">−0.1</button><span id="sd">0.0 s</span><button data-d="0.1">+0.1</button></div>
+      <div class="g2"><button id="sv" data-a="sub_visible" data-l="svis"></button><button data-a="danmaku" data-l="danmaku"></button></div>
+    </div></details>
+
+    <details id="d_video" data-k="video"><summary data-l="video"></summary><div>
+      <div class="g2"><button id="fs" data-a="fullscreen" data-l="fs"></button><button id="ao" data-a="audio_only" data-l="ao"></button></div>
+      <div class="g3"><button data-a="zoom_reset" data-l="zreset"></button><button data-a="rotate_cw" data-l="rot"></button><button data-a="screenshot" data-l="shot"></button></div>
+    </div></details>
+  </section>
+
+  <!-- ====== 分頁 2：歌詞同步 ====== -->
+  <section id="v_lyrics" class="view">
+    <div class="card ly-top">
+      <div class="ly-meta">
+        <div id="ly_title" class="t">…</div>
+        <div id="ly_artist" class="a"></div>
+      </div>
+      <div class="ly-mini-ctrl">
+        <button class="icon-btn" data-a="prev_file" aria-label="prev">⏮</button>
+        <button id="ly_pp" class="icon-btn primary" data-a="play_pause" aria-label="play">▶</button>
+        <button class="icon-btn" data-a="next_file" aria-label="next">⏭</button>
+      </div>
+    </div>
+    <div class="ly-bar">
+      <span id="ly_src_pill" class="src-pill">…</span>
+      <button id="btn_ly_src" class="sm" data-l="ly_src"></button>
+      <button id="btn_ly_tr" class="sm" data-l="ly_tr_btn"></button>
+      <button id="btn_ly_style" class="sm" data-l="ly_style"></button>
+    </div>
+    <div id="ly_empty" class="card ly-empty">
+      <div class="ico">🎵</div>
+      <div id="ly_empty_msg" class="msg" data-l="ly_none"></div>
+      <div class="sub" data-l="ly_hint"></div>
+      <button id="btn_ly_find" class="primary sm" style="margin-top:6px;padding:8px 18px" data-l="ly_find"></button>
+    </div>
+    <div id="ly_stage" class="ly-stage hide"></div>
+    <div id="ly_tip" class="ly-tip hide" data-l="ly_seek_tip"></div>
+  </section>
+
+  <!-- ====== 分頁 3：播放清單 ====== -->
+  <section id="v_list" class="view">
+    <div class="card list-card">
+      <div id="tabbox" style="margin-bottom:10px"><label class="fl" data-l="tab"></label><select id="tab"></select></div>
+      <ol id="list"></ol>
+    </div>
+  </section>
 </div>
-<div class="vol"><button id="mute" data-a="mute" aria-label="mute">🔊</button><input type="range" id="vol" min="0" max="100" aria-label="volume"></div>
 
-<details id="d_play" data-k="play"><summary data-l="playback"></summary><div>
-  <div class="g4">
-    <button data-a="seek_back_30">−30</button><button data-a="seek_back_5">−5</button>
-    <button data-a="seek_fwd_5">+5</button><button data-a="seek_fwd_30">+30</button>
+<!-- 底部導覽列 -->
+<nav class="nav">
+  <div class="nav-inner">
+    <button data-tab="ctrl" class="active"><span class="ni">🎛</span><span data-l="nav_ctrl"></span></button>
+    <button data-tab="lyrics"><span class="ni">♪</span><span data-l="nav_lyrics"></span></button>
+    <button data-tab="list"><span class="ni">☰</span><span data-l="nav_list"></span></button>
   </div>
-  <div class="g4">
-    <button data-a="seek_start" data-l="start"></button>
-    <button data-a="frame_back" data-l="fback"></button>
-    <button data-a="frame_fwd" data-l="ffwd"></button>
-    <button id="ab" data-a="ab_loop" data-l="ab"></button>
-  </div>
-  <div class="g2">
-    <div><label data-l="speed"></label><select id="speed"></select></div>
-    <div><label data-l="sleep"></label><select id="sleep"></select></div>
-  </div>
-  <div class="g2">
-    <div><label data-l="end"></label><select id="end"></select></div>
-    <div id="chapbox"><label data-l="chapter"></label><select id="chapter"></select></div>
-  </div>
-  <div class="g3" id="chapbtn">
-    <button data-a="prev_chapter" data-l="pchap"></button>
-    <button data-a="next_chapter" data-l="nchap"></button>
-    <button data-a="sponsor_skip" data-l="skip"></button>
-  </div>
-  <div class="g3">
-    <button data-a="bookmark_prev" data-l="bprev"></button>
-    <button data-a="bookmark_add" data-l="badd"></button>
-    <button data-a="bookmark_next" data-l="bnext"></button>
-  </div>
-</div></details>
+</nav>
 
-<details id="d_as" data-k="as"><summary data-l="as"></summary><div>
-  <div><label data-l="aud"></label><select id="audio"></select></div>
-  <div style="margin-top:8px"><label data-l="sub"></label><select id="subs"></select></div>
-  <label style="margin-top:8px" data-l="sdelay"></label>
-  <div class="delay"><button data-d="-0.1">−0.1</button><span id="sd">0.0 s</span><button data-d="0.1">+0.1</button></div>
-  <div class="g2"><button id="sv" data-a="sub_visible" data-l="svis"></button><button data-a="danmaku" data-l="danmaku"></button></div>
-</div></details>
+<!-- 抽屜：歌詞來源與時間微調 -->
+<div id="sh_src" class="backdrop">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h3 data-l="ly_src"></h3>
+      <button class="sm" data-close="sh_src">✕</button>
+    </div>
+    <label class="fl" data-l="ly_timing"></label>
+    <div class="delay" style="margin-bottom:12px">
+      <button class="sm" data-lo="-0.5">−0.5</button>
+      <button class="sm" data-lo="-0.1">−0.1</button>
+      <span id="ly_off_val">+0.0 s</span>
+      <button class="sm" data-lo="0.1">+0.1</button>
+      <button class="sm" data-lo="0.5">+0.5</button>
+      <button class="sm" data-lo="0" data-l="ly_reset"></button>
+    </div>
+    <div class="g2" style="margin-bottom:12px">
+      <button id="sh_research" class="primary sm" data-l="ly_research"></button>
+      <button id="sh_translate" class="sm" data-l="ly_tr_btn"></button>
+    </div>
+    <div id="ly_errs"></div>
+    <label class="fl" data-l="ly_cands"></label>
+    <div id="ly_cands" style="margin-bottom:14px"></div>
+    <label class="fl" data-l="ly_order"></label>
+    <div id="ly_src_order"></div>
+  </div>
+</div>
 
-<details id="d_video" data-k="video"><summary data-l="video"></summary><div>
-  <div class="g2"><button id="fs" data-a="fullscreen" data-l="fs"></button><button id="ao" data-a="audio_only" data-l="ao"></button></div>
-  <div class="g3"><button data-a="zoom_reset" data-l="zreset"></button><button data-a="rotate_cw" data-l="rot"></button><button data-a="screenshot" data-l="shot"></button></div>
-</div></details>
+<!-- 抽屜：歌詞樣式設定 -->
+<div id="sh_style" class="backdrop">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h3 data-l="ly_style"></h3>
+      <button class="sm" data-close="sh_style">✕</button>
+    </div>
+    <div class="row">
+      <span class="k" data-l="ly_size"></span>
+      <input type="range" id="st_size" min="10" max="48" step="1" style="flex:1;max-width:210px">
+      <span id="st_size_v" class="v">16 px</span>
+    </div>
+    <div class="row">
+      <span class="k" data-l="ly_scale"></span>
+      <input type="range" id="st_scale" min="1" max="2" step="0.05" style="flex:1;max-width:210px">
+      <span id="st_scale_v" class="v">1.20×</span>
+    </div>
+    <div class="row">
+      <span class="k" data-l="ly_anim"></span>
+      <select id="st_anim" style="width:170px"></select>
+    </div>
+    <div class="row">
+      <span class="k" data-l="ly_align"></span>
+      <div style="display:flex;gap:6px">
+        <button id="al_left" class="sm" data-al="left" data-l="ly_left"></button>
+        <button id="al_center" class="sm" data-al="center" data-l="ly_center"></button>
+      </div>
+    </div>
+    <div style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span class="k" style="font-size:14px" data-l="ly_color"></span>
+      <div id="st_swatches" class="swatches"></div>
+    </div>
+    <label class="chk"><span data-l="ly_show_tr"></span><input type="checkbox" id="st_tr"></label>
+    <label class="chk"><span data-l="ly_show_rm"></span><input type="checkbox" id="st_rm"></label>
+    <label class="chk"><span data-l="ly_auto_tr"></span><input type="checkbox" id="st_autotr"></label>
+    <label class="chk"><span data-l="ly_to_trad"></span><input type="checkbox" id="st_totrad"></label>
+    <label class="chk" style="border-bottom:0"><span data-l="ly_wrap"></span><input type="checkbox" id="st_wrap"></label>
+  </div>
+</div>
 
-<details id="d_list" data-k="list"><summary data-l="list"></summary><div>
-  <div id="tabbox" style="margin-bottom:8px"><label data-l="tab"></label><select id="tab"></select></div>
-  <ol id="list"></ol>
-</div></details>
 <div id="err"></div>
 <script>
 "use strict";
 const T = "{{TOKEN}}", L = {{STRINGS}};
 const $ = id => document.getElementById(id);
 const api = p => "/api/" + T + "/" + p;
-let st = null, dragging = false, volDrag = false, listVer = -1, names = [];
+let st = null, stAt = 0, dragging = false, volDrag = false, listVer = -1, lyVer = -1, names = [];
+let lyData = null, curTab = "ctrl", activeLine = -1, userScrollUntil = 0;
+let styleDrag = false, lastStyleKey = "";
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
-  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const COLORS = ["#ff4545","#f97316","#f59e0b","#10b981","#06b6d4","#3b82f6","#8b5cf6","#ec4899","#ffffff"];
+
+const fmt = s => {
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+};
+const hexToGlow = hex => {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || "");
+  return m ? "rgba(" + parseInt(m[1],16) + "," + parseInt(m[2],16) + "," + parseInt(m[3],16) + ",.32)" : "rgba(255,69,69,.32)";
+};
+const smooth01 = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
 async function cmd(o) {
   try { await fetch(api("cmd"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(o) }); }
   catch (e) {}
-  setTimeout(poll, 150);
+  setTimeout(poll, 140);
 }
+
+// 靜態字串
 document.querySelectorAll("[data-l]").forEach(e => e.textContent = L[e.dataset.l] || e.dataset.l);
 document.querySelectorAll("[data-a]").forEach(b => b.addEventListener("click", () => cmd({ a: b.dataset.a })));
 document.querySelectorAll("[data-d]").forEach(b => b.addEventListener("click", () => cmd({ subdelay: parseFloat(b.dataset.d) })));
-// 區塊開合記在這支手機上
+document.querySelectorAll("[data-lo]").forEach(b => b.addEventListener("click", () => cmd({ ly_offset: parseFloat(b.dataset.lo) })));
+
+// 分頁切換
+function switchTab(t) {
+  curTab = t;
+  try { localStorage.setItem("sp_tab", t); } catch (e) {}
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "v_" + t));
+  document.querySelectorAll(".nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
+  if (t === "list" && names.length === 0) loadList();
+  if (t === "lyrics") {
+    if (!lyData) loadLyrics();
+    setTimeout(() => scrollToLine(activeLine, true), 60);
+  }
+}
+document.querySelectorAll(".nav button").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+try { const savedTab = localStorage.getItem("sp_tab"); if (["ctrl","lyrics","list"].includes(savedTab)) switchTab(savedTab); } catch (e) {}
+
+// 抽屜開關
+const openSheet = id => $(id).classList.add("open");
+const closeSheet = id => $(id).classList.remove("open");
+document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => closeSheet(b.dataset.close)));
+document.querySelectorAll(".backdrop").forEach(bd => bd.addEventListener("click", e => { if (e.target === bd) bd.classList.remove("open"); }));
+$("btn_ly_src").addEventListener("click", () => openSheet("sh_src"));
+$("btn_ly_style").addEventListener("click", () => openSheet("sh_style"));
+$("btn_ly_tr").addEventListener("click", () => cmd({ ly_translate: true }));
+$("btn_ly_find").addEventListener("click", () => cmd({ ly_search: true }));
+$("sh_research").addEventListener("click", () => cmd({ ly_search: true }));
+$("sh_translate").addEventListener("click", () => cmd({ ly_translate: true }));
+
+// 折疊區塊開合記憶
 document.querySelectorAll("details").forEach(d => {
   try { if (localStorage.getItem("sp_" + d.dataset.k) === "1") d.open = true; } catch (e) {}
   d.addEventListener("toggle", () => { try { localStorage.setItem("sp_" + d.dataset.k, d.open ? "1" : "0"); } catch (e) {} });
 });
+
 const opt = (sel, v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); };
 for (const s of SPEEDS) opt($("speed"), s, s.toFixed(2) + "x");
 for (const [v, t] of [[0, L.off], [15, "15 " + L.min], [30, "30 " + L.min], [60, "60 " + L.min], [90, "90 " + L.min], [120, "120 " + L.min], [-1, L.eof]]) opt($("sleep"), v, t);
 for (const [v, t] of [["stop", L.e_stop], ["next", L.e_next], ["loop", L.e_loop]]) opt($("end"), v, t);
+for (const [v, t] of [["none", L.anim_none], ["smooth", L.anim_smooth], ["fade", L.anim_fade], ["zoom", L.anim_zoom], ["glow", L.anim_glow]]) opt($("st_anim"), v, t);
+
 $("speed").addEventListener("change", e => cmd({ speed: parseFloat(e.target.value) }));
 $("sleep").addEventListener("change", e => cmd({ sleep: parseInt(e.target.value, 10) }));
 $("end").addEventListener("change", e => cmd({ end: e.target.value }));
@@ -139,19 +508,48 @@ $("chapter").addEventListener("change", e => cmd({ chapter: parseInt(e.target.va
 $("tab").addEventListener("change", e => cmd({ tab: parseInt(e.target.value, 10) }));
 $("audio").addEventListener("change", e => cmd({ track: "audio", id: parseInt(e.target.value, 10) }));
 $("subs").addEventListener("change", e => cmd({ track: "sub", id: e.target.value === "" ? null : parseInt(e.target.value, 10) }));
+
 const pos = $("pos");
 pos.addEventListener("input", () => { dragging = true; if (st) $("cur").textContent = fmt(pos.value / 1000 * st.dur); });
 pos.addEventListener("change", () => { dragging = false; if (st && st.dur > 0) cmd({ seek: pos.value / 1000 * st.dur }); });
 const vol = $("vol");
-vol.addEventListener("input", () => { volDrag = true; });
+vol.addEventListener("input", () => { volDrag = true; $("vol_val").textContent = Math.round(vol.value) + "%"; });
 vol.addEventListener("change", () => { volDrag = false; cmd({ vol: parseFloat(vol.value) }); });
-// 下拉選單:內容(key)變了才重建,使用者正在選的時候不動
+
+// 歌詞樣式控制
+const patchStyle = o => cmd({ ly_style: o });
+$("st_size").addEventListener("input", e => { styleDrag = true; $("st_size_v").textContent = e.target.value + " px"; applyLocalStyle(); });
+$("st_size").addEventListener("change", e => { styleDrag = false; patchStyle({ size: parseFloat(e.target.value) }); });
+$("st_scale").addEventListener("input", e => { styleDrag = true; $("st_scale_v").textContent = parseFloat(e.target.value).toFixed(2) + "×"; applyLocalStyle(); });
+$("st_scale").addEventListener("change", e => { styleDrag = false; patchStyle({ scale: parseFloat(e.target.value) }); });
+$("st_anim").addEventListener("change", e => patchStyle({ anim: e.target.value }));
+document.querySelectorAll("[data-al]").forEach(b => b.addEventListener("click", () => patchStyle({ align: b.dataset.al })));
+$("st_tr").addEventListener("change", e => patchStyle({ tr: e.target.checked }));
+$("st_rm").addEventListener("change", e => patchStyle({ rm: e.target.checked }));
+$("st_autotr").addEventListener("change", e => patchStyle({ autoTr: e.target.checked }));
+$("st_totrad").addEventListener("change", e => patchStyle({ toTrad: e.target.checked }));
+$("st_wrap").addEventListener("change", e => patchStyle({ wrap: e.target.checked }));
+
+// 色票與自訂選色器
+const swBox = $("st_swatches");
+COLORS.forEach(c => {
+  const b = document.createElement("button");
+  b.className = "swatch"; b.style.background = c; b.dataset.col = c;
+  b.addEventListener("click", () => patchStyle({ color: c }));
+  swBox.append(b);
+});
+const colorPicker = document.createElement("input");
+colorPicker.type = "color"; colorPicker.id = "st_color_pick";
+colorPicker.addEventListener("change", e => patchStyle({ color: e.target.value }));
+swBox.append(colorPicker);
+
 function fill(sel, items, key, cur) {
   if (document.activeElement === sel) return;
   if (sel.dataset.key !== key) { sel.textContent = ""; items.forEach(([v, t]) => opt(sel, v, t)); sel.dataset.key = key; }
   sel.value = cur;
 }
 function btn(t, f) { const b = document.createElement("button"); b.textContent = t; b.addEventListener("click", e => { e.stopPropagation(); f(); }); return b; }
+
 function renderList() {
   const ol = $("list"); ol.textContent = "";
   names.forEach((n, i) => {
@@ -164,25 +562,310 @@ function renderList() {
   markCur();
 }
 async function loadList() {
-  try { const r = await fetch(api("list")); names = await r.json(); renderList(); } catch (e) {}
+  try { const r = await fetch(api("list"), { cache: "no-store" }); names = await r.json(); renderList(); } catch (e) {}
 }
 function markCur() { const items = $("list").children; for (let i = 0; i < items.length; i++) items[i].className = (st && i === st.idx) ? "cur" : ""; }
+
+// ====== 歌詞渲染與即時同步 ======
+const stage = $("ly_stage");
+stage.addEventListener("touchstart", () => { userScrollUntil = performance.now() + 4500; }, { passive: true });
+stage.addEventListener("wheel", () => { userScrollUntil = performance.now() + 4500; }, { passive: true });
+
+function curStyle() {
+  const ls = (st && st.lyStyle) || {};
+  return {
+    size: styleDrag ? parseFloat($("st_size").value) : (ls.size || 16),
+    scale: styleDrag ? parseFloat($("st_scale").value) : (ls.scale || 1.2),
+    anim: ls.anim || "smooth",
+    align: ls.align || "left",
+    color: ls.color || "#ff4545",
+    tr: ls.tr !== false,
+    rm: ls.rm !== false,
+    autoTr: !!ls.autoTr,
+    toTrad: ls.toTrad !== false,
+    wrap: ls.wrap !== false,
+    sources: ls.sources || [],
+    allSources: ls.allSources || [],
+  };
+}
+
+function applyLocalStyle() {
+  const s = curStyle();
+  document.documentElement.style.setProperty("--acc", s.color);
+  document.documentElement.style.setProperty("--acc-glow", hexToGlow(s.color));
+  stage.classList.toggle("center", s.align === "center");
+  stage.classList.toggle("nowrap", !s.wrap);
+  stage.classList.remove("anim-none","anim-smooth","anim-fade","anim-zoom","anim-glow");
+  stage.classList.add("anim-" + s.anim);
+  // 手機畫面字級做適度上限,並用 font-size 放大目前句(自然換行、不會超出右邊界被裁切)
+  const mobSize = Math.max(12, Math.min(28, s.size));
+  const scaleVal = s.anim === "none" ? 1 : (s.anim === "zoom" ? Math.min(1.42, s.scale * 1.08) : Math.min(1.32, s.scale));
+  stage.style.fontSize = mobSize + "px";
+  stage.style.setProperty("--ly-scale", scaleVal.toFixed(3));
+  stage.querySelectorAll(".ly-tr").forEach(e => e.classList.toggle("hide", !s.tr));
+  stage.querySelectorAll(".ly-rm").forEach(e => e.classList.toggle("hide", !s.rm));
+  if (activeLine >= 0) {
+    updateActiveVisuals(livePos());
+    if (curTab === "lyrics" && performance.now() > userScrollUntil) scrollToLine(activeLine, true);
+  }
+}
+
+function syncStyleSheet() {
+  const s = curStyle();
+  const key = JSON.stringify([s.size, s.scale, s.anim, s.align, s.color, s.tr, s.rm, s.autoTr, s.toTrad, s.wrap, s.sources]);
+  if (key === lastStyleKey && !styleDrag) return;
+  lastStyleKey = key;
+  if (!styleDrag) {
+    $("st_size").value = s.size; $("st_size_v").textContent = Math.round(s.size) + " px";
+    $("st_scale").value = s.scale; $("st_scale_v").textContent = s.scale.toFixed(2) + "×";
+  }
+  if (document.activeElement !== $("st_anim")) $("st_anim").value = s.anim;
+  $("al_left").classList.toggle("on", s.align !== "center");
+  $("al_center").classList.toggle("on", s.align === "center");
+  swBox.querySelectorAll(".swatch").forEach(b => b.classList.toggle("on", b.dataset.col.toLowerCase() === s.color.toLowerCase()));
+  colorPicker.value = s.color;
+  $("st_tr").checked = s.tr;
+  $("st_rm").checked = s.rm;
+  $("st_autotr").checked = s.autoTr;
+  $("st_totrad").checked = s.toTrad;
+  $("st_wrap").checked = s.wrap;
+  renderSourceOrder(s.sources, s.allSources);
+  applyLocalStyle();
+}
+
+function renderSourceOrder(enabled, all) {
+  const box = $("ly_src_order"); box.textContent = "";
+  const map = new Map(all);
+  const order = enabled.filter(id => map.has(id)).concat(all.map(x => x[0]).filter(id => !enabled.includes(id)));
+  order.forEach(id => {
+    const on = enabled.includes(id);
+    const row = document.createElement("div"); row.className = "src-item";
+    const lb = document.createElement("label");
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = on;
+    cb.addEventListener("change", () => {
+      let next = enabled.slice();
+      if (cb.checked) { if (!next.includes(id)) next.push(id); }
+      else { next = next.filter(x => x !== id); }
+      patchStyle({ sources: next });
+    });
+    lb.append(cb, document.createTextNode(map.get(id) || id));
+    row.append(lb);
+    const idx = enabled.indexOf(id);
+    if (on && idx > 0) {
+      const up = document.createElement("button"); up.className = "sm"; up.textContent = "↑";
+      up.addEventListener("click", () => {
+        const next = enabled.slice();
+        const tmp = next[idx - 1]; next[idx - 1] = next[idx]; next[idx] = tmp;
+        patchStyle({ sources: next });
+      });
+      row.append(up);
+    }
+    box.append(row);
+  });
+}
+
+function renderLyricsDOM() {
+  stage.textContent = "";
+  activeLine = -1;
+  const d = lyData || {};
+  const has = !!(d.has && d.lines && d.lines.length);
+  $("ly_empty").classList.toggle("hide", has);
+  stage.classList.toggle("hide", !has);
+  $("ly_tip").classList.toggle("hide", !has || !d.synced);
+  $("ly_empty_msg").textContent = d.status || L.ly_none;
+  const srcTxt = d.searching || d.translating ? (d.status || "…") : (d.src ? d.src + (d.wordSync ? " · TTML" : "") : L.ly_none);
+  $("ly_src_pill").textContent = srcTxt;
+  const off = d.offset || 0;
+  $("ly_off_val").textContent = (off >= 0 ? "+" : "") + off.toFixed(1) + " s";
+
+  // 錯誤訊息
+  const errBox = $("ly_errs"); errBox.textContent = "";
+  (d.errors || []).forEach(([src, msg]) => {
+    const div = document.createElement("div"); div.className = "ly-err";
+    div.textContent = src + ": " + msg;
+    errBox.append(div);
+  });
+
+  // 候選清單
+  const cBox = $("ly_cands"); cBox.textContent = "";
+  const cands = d.cands || [];
+  if (cands.length === 0) {
+    const p = document.createElement("div"); p.style.cssText = "color:var(--dim);font-size:13px;padding:6px 2px";
+    p.textContent = L.ly_empty_cands;
+    cBox.append(p);
+  } else {
+    cands.forEach(c => {
+      const item = document.createElement("div"); item.className = "cand" + (c.inUse ? " inuse" : "");
+      const ci = document.createElement("div"); ci.className = "ci";
+      const ct = document.createElement("div"); ct.className = "ct";
+      if (c.badge) { const bg = document.createElement("span"); bg.className = "badge"; bg.textContent = c.badge; ct.append(bg); }
+      ct.append(document.createTextNode(c.title || "—"));
+      const cs = document.createElement("div"); cs.className = "cs";
+      const meta = [c.src, c.artist, c.album, c.diff != null ? (c.diff >= 0 ? "+" : "") + c.diff.toFixed(1) + "s" : ""].filter(Boolean);
+      cs.textContent = meta.join(" · ");
+      ci.append(ct, cs);
+      const b = document.createElement("button"); b.className = "sm" + (c.inUse ? " on" : "");
+      b.textContent = c.inUse ? L.ly_using : L.ly_use; b.disabled = !!c.inUse;
+      b.addEventListener("click", () => { cmd({ ly_use: c.i }); closeSheet("sh_src"); });
+      item.append(ci, b);
+      cBox.append(item);
+    });
+  }
+
+  if (!has) return;
+  const s = curStyle();
+  const frag = document.createDocumentFragment();
+  d.lines.forEach((ln, i) => {
+    const div = document.createElement("div"); div.className = "ly-line"; div.dataset.i = i;
+    const main = document.createElement("div"); main.className = "ly-main";
+    if (ln.w && ln.w.length) {
+      ln.w.forEach(w => {
+        const sp = document.createElement("span"); sp.className = "ly-word"; sp.textContent = w[2];
+        main.append(sp);
+      });
+    } else {
+      main.textContent = ln.s || "…";
+    }
+    div.append(main);
+    if (ln.rm) {
+      const rm = document.createElement("div"); rm.className = "ly-rm" + (s.rm ? "" : " hide"); rm.textContent = ln.rm;
+      div.append(rm);
+    }
+    if (ln.tr) {
+      const tr = document.createElement("div"); tr.className = "ly-tr" + (s.tr ? "" : " hide"); tr.textContent = ln.tr;
+      div.append(tr);
+    }
+    if (d.synced) {
+      div.addEventListener("click", () => {
+        const target = Math.max(0, ln.t + (d.offset || 0));
+        cmd({ seek: target });
+      });
+    }
+    frag.append(div);
+  });
+  stage.append(frag);
+  applyLocalStyle();
+}
+
+async function loadLyrics() {
+  try {
+    const r = await fetch(api("lyrics"), { cache: "no-store" });
+    if (!r.ok) return;
+    lyData = await r.json();
+    renderLyricsDOM();
+  } catch (e) {}
+}
+
+function livePos() {
+  if (!st) return 0;
+  const dt = st.paused ? 0 : Math.min(1.2, (performance.now() - stAt) / 1000) * (st.speed || 1);
+  return Math.max(0, (st.pos || 0) + dt);
+}
+
+function scrollToLine(idx, instant) {
+  if (idx < 0 || !stage.children[idx]) return;
+  const el = stage.children[idx];
+  // 以 stage 內相對座標計算(stage 為 position:relative):
+  // 一般句子置於視區 44% 處;遇到超長多行句時,強制保證句子頂端至少留出 12% 上方安全空間不被遮擋
+  const safeTop = Math.max(28, stage.clientHeight * 0.12);
+  const ideal = el.offsetTop - (stage.clientHeight * 0.44 - el.clientHeight * 0.5);
+  const maxForTop = el.offsetTop - safeTop;
+  const top = Math.max(0, Math.min(ideal, maxForTop));
+  stage.scrollTo({ top, behavior: instant ? "auto" : "smooth" });
+}
+
+function updateActiveVisuals(tRaw) {
+  if (!lyData || !lyData.has || !lyData.lines || !lyData.lines.length) return;
+  const lines = lyData.lines;
+  const off = lyData.offset || 0;
+  const t = tRaw - off;
+  const s = curStyle();
+  let cur = -1;
+  if (lyData.synced) {
+    let lo = 0, hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].t <= t + 0.001) lo = mid + 1; else hi = mid;
+    }
+    cur = lo - 1;
+  }
+  if (cur !== activeLine) {
+    activeLine = cur;
+    for (let i = 0; i < stage.children.length; i++) {
+      const el = stage.children[i];
+      const isCur = i === cur;
+      el.classList.toggle("cur", isCur);
+      el.classList.toggle("past", cur >= 0 && i < cur);
+      el.classList.toggle("near", cur >= 0 && Math.abs(i - cur) === 1);
+      el.style.textShadow = isCur && s.anim === "glow" && !(lines[i].w && lines[i].w.length) ? "0 0 18px " + hexToGlow(s.color) : "";
+      // 清除非目前句的逐字樣式
+      if (!isCur && lines[i].w && lines[i].w.length) {
+        const ws = el.firstChild.children;
+        for (let k = 0; k < ws.length; k++) { ws[k].style.color = ""; ws[k].style.textShadow = ""; }
+      }
+    }
+    if (curTab === "lyrics" && cur >= 0 && performance.now() > userScrollUntil) {
+      // 等一幀讓放大後的 font-size 完成排版,再精準捲到視覺中央
+      requestAnimationFrame(() => scrollToLine(cur, s.anim === "none"));
+    }
+  }
+  // 逐字同步高亮(TTML / Enhanced LRC)
+  if (cur >= 0 && lines[cur] && lines[cur].w && lines[cur].w.length && s.anim !== "none") {
+    const el = stage.children[cur];
+    if (el) {
+      const ws = el.firstChild.children;
+      const warr = lines[cur].w;
+      const glow = s.anim === "glow";
+      for (let k = 0; k < warr.length && k < ws.length; k++) {
+        const [ws0, ws1] = warr[k];
+        const p = t <= ws0 ? 0 : t >= ws1 ? 1 : smooth01((t - ws0) / Math.max(0.05, ws1 - ws0));
+        ws[k].style.color = p <= 0.01 ? "rgba(235,238,248,.48)" : p >= 0.99 ? s.color : "color-mix(in srgb," + s.color + " " + Math.round(p * 100) + "%,rgba(235,238,248,.48))";
+        ws[k].style.textShadow = glow && p > 0.05 ? "0 0 " + Math.round(14 * p) + "px " + hexToGlow(s.color) : "";
+      }
+    }
+  }
+}
+
+function tickFrame() {
+  if (!document.hidden && st && !st.paused && curTab === "lyrics") {
+    updateActiveVisuals(livePos());
+  }
+  requestAnimationFrame(tickFrame);
+}
+requestAnimationFrame(tickFrame);
+
 async function poll() {
   try {
     const r = await fetch(api("state"), { cache: "no-store" });
     if (!r.ok) throw 0;
     st = await r.json();
+    stAt = performance.now();
     $("err").style.display = "none";
   } catch (e) { $("err").textContent = L.lost; $("err").style.display = "block"; return; }
-  $("title").textContent = st.title || L.nothing;
+
+  const titleTxt = st.title || L.nothing;
+  $("title").textContent = titleTxt;
+  $("ly_title").textContent = titleTxt;
   const ab = st.ab || [];
   const abTxt = ab[0] != null ? "A-B " + fmt(ab[0]) + (ab[1] != null ? "–" + fmt(ab[1]) : "–…") : "";
-  $("sub").textContent = [st.artist, st.sleep, abTxt].filter(Boolean).join("  ·  ");
+  const subParts = [st.artist, st.album, abTxt].filter(Boolean);
+  $("sub").textContent = subParts.join("  ·  ");
+  $("ly_artist").textContent = [st.artist, st.album].filter(Boolean).join("  ·  ");
+
+  const spPill = $("state_pill");
+  spPill.classList.toggle("live", !!(st.loaded && !st.paused));
+  $("state_txt").textContent = !st.loaded ? L.nothing : st.paused ? L.paused : L.playing;
+  const slPill = $("sleep_pill");
+  if (st.sleep) { slPill.textContent = "⏱ " + st.sleep; slPill.classList.remove("hide"); } else slPill.classList.add("hide");
+
   if (!dragging) { pos.value = st.dur > 0 ? Math.round(st.pos / st.dur * 1000) : 0; $("cur").textContent = fmt(st.pos); }
   $("dur").textContent = fmt(st.dur);
-  $("pp").textContent = st.paused ? "▶" : "⏸";
+  const ppIcon = st.paused ? "▶" : "⏸";
+  $("pp").textContent = ppIcon;
+  $("ly_pp").textContent = ppIcon;
   $("mute").textContent = st.mute ? "🔇" : "🔊";
-  if (!volDrag) vol.value = st.vol;
+  if (!volDrag) { vol.value = st.vol; $("vol_val").textContent = Math.round(st.vol) + "%"; }
+
   const sp = $("speed"); if (document.activeElement !== sp) sp.value = SPEEDS.includes(st.speed) ? st.speed : 1;
   const en = $("end"); if (document.activeElement !== en) en.value = st.end;
   $("fs").className = st.fs ? "on" : ""; $("ao").className = st.ao ? "on" : ""; $("ab").className = ab[0] != null ? "on" : "";
@@ -197,11 +880,16 @@ async function poll() {
   const tabs = st.tabs || [];
   $("tabbox").classList.toggle("hide", tabs.length < 2);
   fill($("tab"), tabs.map((t, i) => [i, t]), JSON.stringify(tabs), st.tab);
-  if (st.lv !== listVer) { listVer = st.lv; if ($("d_list").open) loadList(); }
+
+  syncStyleSheet();
+  if (st.lv !== listVer) { listVer = st.lv; if (curTab === "list") loadList(); }
+  if (st.lyv !== lyVer) { lyVer = st.lyv; loadLyrics(); }
+  if (curTab === "lyrics") updateActiveVisuals(livePos());
   markCur();
 }
-$("d_list").addEventListener("toggle", () => { if ($("d_list").open) loadList(); });
-poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
+
+poll();
+setInterval(() => { if (!document.hidden) poll(); }, 500);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 </script>
 </body>

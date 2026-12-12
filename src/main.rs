@@ -751,6 +751,10 @@ struct App {
     /// 影像 / 聲音單軌停擺偵測(另一軌還在播,但這一軌的串流被拒絕或中途斷線)
     video_stall: netstat::TrackStall,
     audio_stall: netstat::TrackStall,
+    /// 最近一次 FILE_LOADED 的時間、當下位置與換曲啟動自動喚醒次數(防呆:避免自動接下一首時卡在 core-idle / 殘留 pause)
+    loaded_at: Option<Instant>,
+    start_kick_pos: f64,
+    start_kick_count: u8,
     /// 下一次 loadfile 的開始位置(秒數或 "none"),以 per-file 選項帶給 mpv
     load_start: String,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
@@ -1242,6 +1246,9 @@ impl App {
             audio_dead: None,
             video_stall: Default::default(),
             audio_stall: Default::default(),
+            loaded_at: None,
+            start_kick_pos: 0.0,
+            start_kick_count: 0,
             load_start: "none".into(),
             yt_prefetch_used: None,
             vcodec: String::new(),

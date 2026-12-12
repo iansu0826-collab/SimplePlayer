@@ -606,8 +606,13 @@ impl App {
 
     /// 線上找歌詞。manual = 使用者手動(不看設定、查過也重查、打開「歌詞來源」視窗)
     pub(crate) fn audio_online_lyrics(&mut self, manual: bool) {
+        self.audio_online_lyrics_ex(manual, manual);
+    }
+
+    /// 線上找歌詞(供手機遙控呼叫時可不彈出電腦端視窗)
+    pub(crate) fn audio_online_lyrics_ex(&mut self, manual: bool, open_picker: bool) {
         self.sync_better_lyrics_config();
-        if self.audio_mode().is_none() {
+        if self.audio_mode().is_none() && open_picker {
             if manual {
                 self.osd(t!("只有播放音樂時能找歌詞", "Lyrics search only works while playing music"));
             }
@@ -617,7 +622,7 @@ impl App {
             return;
         }
         let Some(q) = self.lyrics_query() else {
-            if manual {
+            if manual && open_picker {
                 self.osd(t!("不知道歌名,無法找歌詞", "No song title to search for"));
             }
             return;
@@ -625,7 +630,7 @@ impl App {
         let key = q.key();
         match &self.audio.online {
             Online::Searching(k, ..) if *k == key => {
-                if manual {
+                if open_picker {
                     self.audio.picker.open = true;
                 }
                 return;
@@ -638,7 +643,7 @@ impl App {
         }
         let sources = crate::lyrics::sources_from(&self.settings.lyr_sources);
         if sources.is_empty() {
-            if manual {
+            if manual && open_picker {
                 self.osd(t!("沒有啟用任何歌詞來源(設定 → 音樂)", "No lyrics sources are enabled (Settings → Music)"));
             }
             return;
@@ -647,7 +652,7 @@ impl App {
         let fetch_best = !self.has_local_lyrics();
         let choice = self.audio.choices().get(&key).cloned();
         let remembered = choice.as_ref().and_then(|c| c.candidate()).filter(|_| fetch_best && !manual);
-        if manual {
+        if open_picker {
             self.audio.picker.open = true;
         }
         dbg_t(&format!("lyrics query {q:?} sources={sources:?} remembered={}", remembered.is_some()));
@@ -668,7 +673,165 @@ impl App {
             let _ = tx.send(out);
             wake();
         });
-        self.audio.online = Online::Searching(key, manual, rx);
+        self.audio.online = Online::Searching(key, manual && open_picker, rx);
+    }
+
+    /// 供背景邏輯(含視窗最小化與手機遙控)輪詢歌詞載入、線上搜尋、候選下載與翻譯結果
+    pub(crate) fn audio_poll_tick(&mut self) {
+        self.poll_lyrics();
+        self.poll_online();
+        self.poll_lyrics_translate();
+        self.poll_picker();
+    }
+
+    /// 給手機遙控用的歌詞版本簽章(內容、候選、搜尋/翻譯狀態或時間微調任一改變時就會變)
+    pub(crate) fn remote_lyrics_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some((src, lyr)) = &self.audio.lyrics {
+            (Arc::as_ptr(lyr) as usize).hash(&mut h);
+            match src {
+                LyricSrc::File(p) => {
+                    0u8.hash(&mut h);
+                    p.hash(&mut h);
+                }
+                LyricSrc::Online(k, s, id) => {
+                    1u8.hash(&mut h);
+                    k.hash(&mut h);
+                    s.id().hash(&mut h);
+                    id.hash(&mut h);
+                }
+            }
+        }
+        (self.audio.offset.to_bits()).hash(&mut h);
+        matches!(self.audio.online, Online::Searching(..)).hash(&mut h);
+        if let Online::Done(k, r) = &self.audio.online {
+            k.hash(&mut h);
+            (*r as u8).hash(&mut h);
+        }
+        self.audio.translating.is_some().hash(&mut h);
+        self.audio.picker.cands.len().hash(&mut h);
+        self.audio.picker.fetched.len().hash(&mut h);
+        self.audio.picker.errors.len().hash(&mut h);
+        self.audio.picker.fetching.is_some().hash(&mut h);
+        h.finish()
+    }
+
+    /// 給手機遙控 /api/{token}/lyrics 的完整歌詞與候選來源 JSON
+    pub(crate) fn remote_lyrics_json(&self) -> String {
+        let (src_name, src_id, cur_id) = match &self.audio.lyrics {
+            Some((LyricSrc::File(_), _)) => (t!("本機 .lrc", "Local .lrc").to_string(), "file".to_string(), String::new()),
+            Some((LyricSrc::Online(_, s, id), _)) => (s.name().to_string(), s.id().to_string(), id.clone()),
+            None => (String::new(), String::new(), String::new()),
+        };
+        let searching = matches!(self.audio.online, Online::Searching(..)) || self.audio.picker.fetching.is_some();
+        let translating = self.audio.translating.is_some();
+        let status = if searching {
+            t!("正在線上找歌詞…", "Searching online for lyrics…")
+        } else if translating {
+            t!("正在翻譯歌詞…", "Translating lyrics…")
+        } else {
+            match &self.audio.online {
+                Online::Done(_, OnlineResult::Nothing) if self.audio.lyrics.is_none() => t!("找不到歌詞", "No lyrics found"),
+                Online::Done(_, OnlineResult::Instrumental) if self.audio.lyrics.is_none() => t!("純音樂", "Instrumental"),
+                Online::Done(_, OnlineResult::Failed) if self.audio.lyrics.is_none() => t!("無法連線到歌詞網站", "Couldn't reach the lyrics sites"),
+                _ => "",
+            }
+        };
+        let (has, synced, word_sync, lines) = match &self.audio.lyrics {
+            Some((_, lyr)) => {
+                let arr: Vec<serde_json::Value> = lyr
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .take(3000)
+                    .map(|(i, (t, s))| {
+                        let end = lyr.ends.get(i).copied().unwrap_or(0.0);
+                        let tr = lyr.trans.get(i).map(String::as_str).unwrap_or("");
+                        let rm = lyr.roman.get(i).map(String::as_str).unwrap_or("");
+                        let ws = lyr.words.get(i).map(Vec::as_slice).unwrap_or(&[]);
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("t".into(), serde_json::json!(t));
+                        if end > *t {
+                            obj.insert("e".into(), serde_json::json!(end));
+                        }
+                        obj.insert("s".into(), serde_json::json!(s));
+                        if !tr.is_empty() {
+                            obj.insert("tr".into(), serde_json::json!(tr));
+                        }
+                        if !rm.is_empty() {
+                            obj.insert("rm".into(), serde_json::json!(rm));
+                        }
+                        if !ws.is_empty() {
+                            obj.insert(
+                                "w".into(),
+                                serde_json::json!(ws.iter().map(|w| serde_json::json!([w.start, w.end, w.text])).collect::<Vec<_>>()),
+                            );
+                        }
+                        serde_json::Value::Object(obj)
+                    })
+                    .collect();
+                (true, lyr.synced, lyr.has_word_sync(), arr)
+            }
+            None => (false, false, false, Vec::new()),
+        };
+        let pk = &self.audio.picker;
+        let qdur = self.st.dur;
+        let cands: Vec<serde_json::Value> = pk
+            .cands
+            .iter()
+            .enumerate()
+            .take(40)
+            .map(|(i, (c, score))| {
+                let in_use = matches!(&self.audio.lyrics, Some((LyricSrc::Online(_, s, id), _)) if *s == c.src() && *id == c.id);
+                let badge = match (&pk.fetched.get(&i), c.synced) {
+                    (Some(Ok(crate::lyrics::Found::Ttml(_))), _) => t!("逐字同步", "word-synced"),
+                    (Some(Ok(crate::lyrics::Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+trans"),
+                    (Some(Ok(crate::lyrics::Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
+                    (Some(Ok(crate::lyrics::Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
+                    (Some(Ok(crate::lyrics::Found::Instrumental)), _) => t!("純音樂", "instrumental"),
+                    (Some(Ok(crate::lyrics::Found::Nothing)), _) => t!("沒有歌詞", "no lyrics"),
+                    (Some(Err(_)), _) => t!("失敗", "failed"),
+                    _ => "",
+                };
+                let diff = if c.dur > 0.0 && qdur > 0.0 { Some(((c.dur - qdur) * 10.0).round() / 10.0) } else { None };
+                serde_json::json!({
+                    "i": i,
+                    "src": c.src().name(),
+                    "srcId": c.src().id(),
+                    "id": c.id,
+                    "title": c.title,
+                    "artist": c.artist,
+                    "album": c.album,
+                    "diff": diff,
+                    "badge": badge,
+                    "score": score.round(),
+                    "inUse": in_use,
+                })
+            })
+            .collect();
+        let errors: Vec<serde_json::Value> = pk.errors.iter().map(|(s, e)| serde_json::json!([s.name(), e])).collect();
+        serde_json::json!({
+            "has": has,
+            "synced": synced,
+            "wordSync": word_sync,
+            "src": src_name,
+            "srcId": src_id,
+            "curId": cur_id,
+            "offset": self.audio.offset,
+            "searching": searching,
+            "translating": translating,
+            "status": status,
+            "lines": lines,
+            "cands": cands,
+            "errors": errors,
+        })
+        .to_string()
+    }
+
+    /// 供手機遙控套用候選歌詞 i
+    pub(crate) fn remote_lyrics_use(&mut self, i: usize) {
+        self.picker_fetch(i, true);
     }
 
     fn lyrics_to_trad(&self) -> bool {

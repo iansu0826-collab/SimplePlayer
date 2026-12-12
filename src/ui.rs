@@ -558,6 +558,7 @@ impl eframe::App for App {
         self.promote_tick(&ctx);
         self.agc_tick();
         self.sleep_tick(&ctx);
+        self.audio_poll_tick();
         self.remote_tick(&ctx);
         self.wt_tick(&ctx);
         self.retry_tick(&ctx);
@@ -573,6 +574,7 @@ impl eframe::App for App {
                 self.start_prefetch_next();
                 self.sponsor_prefetch_next();
                 self.queue_next_tick();
+                self.start_stall_watchdog();
                 self.audio_watchdog();
                 self.track_watchdog();
                 self.net_tick();

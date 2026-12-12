@@ -25,6 +25,14 @@ impl App {
                     // 音軌、章節由 track-list / chapter-list 的屬性變更事件帶入。
                     self.mpv.set_str_async("start", "none");
                     self.st.loaded = true;
+                    self.loaded_at = Some(Instant::now());
+                    self.start_kick_pos = self.st.pos;
+                    self.start_kick_count = 0;
+                    // 若前一首因 keep-open=yes 留下殘留 pause,在非暫停狀態下強制解除
+                    if !self.st.paused && self.mpv.get_flag("pause") == Some(true) {
+                        dbg_t("FILE_LOADED: clearing stale mpv pause");
+                        self.mpv.set_flag("pause", false);
+                    }
                     self.yt_fail_streak = 0;
                     self.stream_thumb_pending = self.cur_path.as_deref().is_some_and(is_url_path);
                     self.add_cached_subs();

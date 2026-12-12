@@ -81,9 +81,16 @@ impl App {
         self.mpv.set_f64("secondary-sub-delay", 0.0);
         self.mpv.set_f64("audio-delay", 0.0);
         // 音軌 / 字幕回到自動選擇。執行中選過的音軌編號(例如 YouTube 多語音軌的第 5 條)mpv 會沿用到下一部,
-        // 下一部沒有那條音軌就完全沒有聲音(實測)。串流重連、換畫質不經過這裡,使用者的選擇會保留
-        self.mpv.set_str("aid", "auto");
-        self.mpv.set_str("sid", "auto");
+        // 下一部沒有那條音軌就完全沒有聲音(實測)。mpv 自己無縫接續預載曲目時(auto_advanced)已在 per-file 選項帶入
+        // aid=auto,sid=auto,不再於 EV_START_FILE 瞬間同步重設以免打斷音訊管線初始化
+        let auto_advanced = self.advancing.take().as_ref() == Some(&path);
+        self.loaded_at = None;
+        self.start_kick_count = 0;
+        self.start_kick_pos = 0.0;
+        if !auto_advanced {
+            self.mpv.set_str("aid", "auto");
+            self.mpv.set_str("sid", "auto");
+        }
         self.sid = "auto".into();
         self.mpv.set_flag("pause", false);
         self.st.paused = false;
@@ -91,7 +98,7 @@ impl App {
         self.apply_net_profile(net);
         self.subs_added_for = None;
         self.stream_open_url = None;
-        if self.advancing.take().as_ref() == Some(&path) {
+        if auto_advanced {
             // mpv 已經自己接到這部(排好的下一部):不必再開
         } else if self.mpv_next.as_ref() == Some(&path) {
             // 下一部已經排進 mpv 的清單(串流可能已經開好):直接切過去
@@ -448,6 +455,48 @@ impl App {
         }
         self.on_stream_retries_exhausted();
         true
+    }
+
+    /// 換曲啟動卡住看門狗:開檔 / 無縫換到下一首後,UI 顯示播放中且未在緩衝,
+    /// 但超過 1.5 秒時間軸仍停在原地不動(例如 keep-open 殘留 pause 或 prefetch-playlist / WASAPI AO
+    /// 卡在 core-idle=yes),自動解除暫停或執行一次 pause true→false 喚醒音訊管線(每首最多 2 次)。
+    /// 每秒呼叫一次
+    pub(crate) fn start_stall_watchdog(&mut self) {
+        let Some(since) = self.loaded_at else { return };
+        if !self.st.loaded || self.st.paused || self.st.buffering || self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
+            return;
+        }
+        if (self.st.pos - self.start_kick_pos).abs() >= 0.25 {
+            // 已經正常往前播放,不再介入
+            self.loaded_at = None;
+            return;
+        }
+        let elapsed = since.elapsed();
+        if elapsed < Duration::from_millis(1500) {
+            return;
+        }
+        if elapsed > Duration::from_secs(12) || self.start_kick_count >= 2 {
+            self.loaded_at = None;
+            return;
+        }
+        if self.mpv.get_flag("eof-reached") == Some(true) {
+            self.loaded_at = None;
+            return;
+        }
+        let mpv_paused = self.mpv.get_flag("pause");
+        let core_idle = self.mpv.get_flag("core-idle");
+        if mpv_paused == Some(true) {
+            self.start_kick_count += 1;
+            self.loaded_at = Some(Instant::now());
+            dbg_t(&format!("start watchdog #{}: mpv pause=true while UI playing at {:.2}s -> unpausing", self.start_kick_count, self.st.pos));
+            self.mpv.set_flag("pause", false);
+        } else if core_idle == Some(true) {
+            self.start_kick_count += 1;
+            self.loaded_at = Some(Instant::now());
+            dbg_t(&format!("start watchdog #{}: mpv core-idle=true while UI playing at {:.2}s -> toggling pause to wake", self.start_kick_count, self.st.pos));
+            self.mpv.set_flag("pause", true);
+            self.mpv.set_flag("pause", false);
+        }
     }
 
     /// 網址播放時,聲音串流可能開不起來(例如 YouTube 對聲音的網址回 HTTP 403):mpv 會只播畫面、完全沒有聲音,

@@ -449,6 +449,15 @@ impl Mpv {
         (r >= 0).then_some(v)
     }
 
+    pub fn get_flag(&self, name: &str) -> Option<bool> {
+        let n = cstr(name);
+        let mut v: c_int = 0;
+        let r = unsafe {
+            (self.api.mpv_get_property)(self.h, n.as_ptr(), FMT_FLAG, &mut v as *mut c_int as *mut c_void)
+        };
+        (r >= 0).then_some(v != 0)
+    }
+
     pub fn get_string(&self, name: &str) -> Option<String> {
         let n = cstr(name);
         unsafe {

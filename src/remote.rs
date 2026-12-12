@@ -15,6 +15,22 @@ const PAGE: &str = include_str!("remote.html");
 pub const DEFAULT_PORT: u16 = 8780;
 const MAX_CONN: usize = 16;
 
+/// 手機調整的歌詞樣式與來源設定(只帶入有變更的欄位)
+#[derive(Debug, Default, PartialEq)]
+pub struct LyricsStylePatch {
+    pub size: Option<f32>,
+    pub scale: Option<f32>,
+    pub anim: Option<String>,
+    pub align: Option<String>,
+    pub color: Option<[u8; 3]>,
+    pub translation: Option<bool>,
+    pub romanize: Option<bool>,
+    pub auto_translate: Option<bool>,
+    pub to_trad: Option<bool>,
+    pub wrap: Option<bool>,
+    pub sources: Option<Vec<String>>,
+}
+
 /// 手機送來的命令
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
@@ -36,6 +52,16 @@ pub enum Cmd {
     Move(usize, usize),
     /// 字幕延遲增減(秒)
     SubDelay(f64),
+    /// 歌詞:線上重新搜尋
+    LyricsSearch,
+    /// 歌詞:套用第 i 個候選版本
+    LyricsUse(usize),
+    /// 歌詞:時間微調(0.0 = 重設,其他 = 增減秒數)
+    LyricsOffset(f64),
+    /// 歌詞:手動翻譯目前歌詞
+    LyricsTranslate,
+    /// 歌詞:外觀與來源設定
+    LyricsStyle(LyricsStylePatch),
 }
 
 /// 遙控網頁可以觸發的動作(開檔案對話框之類會卡在電腦上的不開放)
@@ -132,7 +158,85 @@ pub fn parse_cmd(body: &str) -> Option<Cmd> {
     if let Some(d) = num("subdelay") {
         return Some(Cmd::SubDelay(d.clamp(-5.0, 5.0)));
     }
+    if v.get("ly_search").and_then(|x| x.as_bool()) == Some(true) {
+        return Some(Cmd::LyricsSearch);
+    }
+    if v.get("ly_use").is_some() {
+        return index("ly_use").map(Cmd::LyricsUse);
+    }
+    if let Some(d) = num("ly_offset") {
+        return Some(Cmd::LyricsOffset(d.clamp(-5.0, 5.0)));
+    }
+    if v.get("ly_translate").and_then(|x| x.as_bool()) == Some(true) {
+        return Some(Cmd::LyricsTranslate);
+    }
+    if let Some(obj) = v.get("ly_style").and_then(|x| x.as_object()) {
+        let mut p = LyricsStylePatch::default();
+        let mut any = false;
+        if let Some(sz) = obj.get("size").and_then(|x| x.as_f64()).filter(|x| x.is_finite()) {
+            p.size = Some((sz as f32).clamp(10.0, 48.0));
+            any = true;
+        }
+        if let Some(sc) = obj.get("scale").and_then(|x| x.as_f64()).filter(|x| x.is_finite()) {
+            p.scale = Some((sc as f32).clamp(1.0, 2.0));
+            any = true;
+        }
+        if let Some(an) = obj.get("anim").and_then(|x| x.as_str()) {
+            if ["none", "smooth", "fade", "zoom", "glow"].contains(&an) {
+                p.anim = Some(an.to_string());
+                any = true;
+            }
+        }
+        if let Some(al) = obj.get("align").and_then(|x| x.as_str()) {
+            if ["left", "center"].contains(&al) {
+                p.align = Some(al.to_string());
+                any = true;
+            }
+        }
+        if let Some(hex) = obj.get("color").and_then(|x| x.as_str()).and_then(parse_hex_rgb) {
+            p.color = Some(hex);
+            any = true;
+        }
+        if let Some(b) = obj.get("tr").and_then(|x| x.as_bool()) {
+            p.translation = Some(b);
+            any = true;
+        }
+        if let Some(b) = obj.get("rm").and_then(|x| x.as_bool()) {
+            p.romanize = Some(b);
+            any = true;
+        }
+        if let Some(b) = obj.get("autoTr").and_then(|x| x.as_bool()) {
+            p.auto_translate = Some(b);
+            any = true;
+        }
+        if let Some(b) = obj.get("toTrad").and_then(|x| x.as_bool()) {
+            p.to_trad = Some(b);
+            any = true;
+        }
+        if let Some(b) = obj.get("wrap").and_then(|x| x.as_bool()) {
+            p.wrap = Some(b);
+            any = true;
+        }
+        if let Some(arr) = obj.get("sources").and_then(|x| x.as_array()) {
+            let ids: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).take(16).collect();
+            let valid: Vec<String> = crate::lyrics::sources_from(&ids).into_iter().map(|s| s.id().to_string()).collect();
+            p.sources = Some(valid);
+            any = true;
+        }
+        return any.then_some(Cmd::LyricsStyle(p));
+    }
     None
+}
+
+fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some([r, g, b])
 }
 
 /// 不依長度以外的內容提早結束的比較(存取碼)
@@ -144,6 +248,7 @@ fn same(a: &str, b: &str) -> bool {
 struct Shared {
     state: String,
     list: String,
+    lyrics: String,
 }
 
 pub struct Server {
@@ -268,21 +373,40 @@ fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
 
 fn page(token: &str) -> String {
     let en = crate::i18n::en();
-    let l = |zh: &str, e: &str| if en { e.to_string() } else { zh.to_string() };
-    let strings = serde_json::json!({
-        "speed": l("速度", "Speed"), "sleep": l("睡眠定時", "Sleep timer"), "off": l("關閉", "Off"), "min": l("分鐘", "min"),
-        "eof": l("播完這部", "After this one"), "fs": l("全螢幕", "Fullscreen"), "ao": l("只播聲音", "Audio only"),
-        "sub": l("字幕", "Subtitles"), "aud": l("音軌", "Audio track"), "list": l("播放清單", "Playlist"),
-        "lost": l("和播放器的連線中斷", "Lost connection to the player"), "nothing": l("沒有播放中的影片", "Nothing playing"),
-        "playback": l("播放", "Playback"), "as": l("音訊與字幕", "Audio & subtitles"), "video": l("畫面", "Video"),
-        "start": l("開頭", "Start"), "fback": l("上一格", "◂ Frame"), "ffwd": l("下一格", "Frame ▸"), "ab": l("A-B 循環", "A-B loop"),
-        "end": l("播放完畢後", "When it ends"), "e_stop": l("停止", "Stop"), "e_next": l("播放下一個", "Play next"), "e_loop": l("單檔循環", "Loop this file"),
-        "chapter": l("章節", "Chapter"), "pchap": l("上一章", "Prev chapter"), "nchap": l("下一章", "Next chapter"), "skip": l("略過片段", "Skip segment"),
-        "bprev": l("上一個書籤", "Prev bookmark"), "badd": l("加書籤", "Add bookmark"), "bnext": l("下一個書籤", "Next bookmark"),
-        "sdelay": l("字幕延遲", "Subtitle delay"), "svis": l("顯示 / 隱藏字幕", "Show / hide subs"), "danmaku": l("彈幕", "Danmaku"),
-        "zreset": l("重置縮放", "Reset zoom"), "rot": l("旋轉 90°", "Rotate 90°"), "shot": l("截圖", "Screenshot"),
-        "tab": l("播放中的分頁", "Playing tab"), "rmq": l("從清單移除?", "Remove from the playlist?"),
-    });
+    let pairs: &[(&str, &str, &str)] = &[
+        ("speed", "速度", "Speed"), ("sleep", "睡眠定時", "Sleep timer"), ("off", "關閉", "Off"), ("min", "分鐘", "min"),
+        ("eof", "播完這部", "After this one"), ("fs", "全螢幕", "Fullscreen"), ("ao", "只播聲音", "Audio only"),
+        ("sub", "字幕", "Subtitles"), ("aud", "音軌", "Audio track"), ("list", "播放清單", "Playlist"),
+        ("lost", "和播放器的連線中斷", "Lost connection to the player"), ("nothing", "沒有播放中的影片", "Nothing playing"),
+        ("playback", "播放", "Playback"), ("as", "音訊與字幕", "Audio & subtitles"), ("video", "畫面", "Video"),
+        ("start", "開頭", "Start"), ("fback", "上一格", "◂ Frame"), ("ffwd", "下一格", "Frame ▸"), ("ab", "A-B 循環", "A-B loop"),
+        ("end", "播放完畢後", "When it ends"), ("e_stop", "停止", "Stop"), ("e_next", "播放下一個", "Play next"), ("e_loop", "單檔循環", "Loop this file"),
+        ("chapter", "章節", "Chapter"), ("pchap", "上一章", "Prev chapter"), ("nchap", "下一章", "Next chapter"), ("skip", "略過片段", "Skip segment"),
+        ("bprev", "上一個書籤", "Prev bookmark"), ("badd", "加書籤", "Add bookmark"), ("bnext", "下一個書籤", "Next bookmark"),
+        ("sdelay", "字幕延遲", "Subtitle delay"), ("svis", "顯示 / 隱藏字幕", "Show / hide subs"), ("danmaku", "彈幕", "Danmaku"),
+        ("zreset", "重置縮放", "Reset zoom"), ("rot", "旋轉 90°", "Rotate 90°"), ("shot", "截圖", "Screenshot"),
+        ("tab", "播放中的分頁", "Playing tab"), ("rmq", "從清單移除?", "Remove from the playlist?"),
+        ("nav_ctrl", "遙控", "Control"), ("nav_lyrics", "歌詞", "Lyrics"), ("nav_list", "清單", "Playlist"),
+        ("ly_none", "目前沒有歌詞", "No lyrics yet"), ("ly_hint", "點下方「線上找歌詞」從 Better Lyrics / LRCLIB 等來源搜尋", "Tap 'Find lyrics' below to search Better Lyrics / LRCLIB"),
+        ("ly_find", "線上找歌詞", "Find lyrics"), ("ly_src", "歌詞來源", "Sources"), ("ly_style", "歌詞樣式", "Style"),
+        ("ly_tr_btn", "翻譯歌詞", "Translate"), ("ly_timing", "時間微調", "Timing"), ("ly_reset", "重設", "Reset"),
+        ("ly_size", "字級", "Size"), ("ly_scale", "目前句放大", "Active scale"), ("ly_anim", "動畫效果", "Animation"),
+        ("ly_align", "對齊方式", "Alignment"), ("ly_left", "靠左", "Left"), ("ly_center", "置中", "Center"),
+        ("ly_color", "強調色", "Highlight color"), ("ly_show_tr", "顯示翻譯", "Show translation"),
+        ("ly_show_rm", "顯示羅馬拼音", "Show romanization"), ("ly_auto_tr", "自動翻譯外語歌詞", "Auto-translate foreign lyrics"),
+        ("ly_to_trad", "簡體轉繁體", "Simplified → Traditional"), ("ly_wrap", "長句換行", "Wrap long lines"),
+        ("ly_use", "套用", "Use"), ("ly_using", "使用中", "In use"), ("ly_cands", "候選版本", "Available versions"),
+        ("ly_order", "來源啟用與優先順序", "Enabled sources & priority"), ("ly_empty_cands", "尚未搜尋或沒有找到候選版本，請點「重新搜尋」", "No candidates yet — tap 'Search again'"),
+        ("ly_research", "重新搜尋", "Search again"), ("ly_seek_tip", "點擊任一句歌詞可跳轉", "Tap any line to seek"),
+        ("anim_none", "無", "None"), ("anim_smooth", "平滑捲動", "Smooth scroll"), ("anim_fade", "淡入淡出", "Fade"),
+        ("anim_zoom", "放大", "Zoom"), ("anim_glow", "發光 (卡拉 OK)", "Glow (karaoke)"),
+        ("more_ctrl", "更多控制", "More controls"), ("playing", "播放中", "Playing"), ("paused", "已暫停", "Paused"),
+    ];
+    let mut map = serde_json::Map::with_capacity(pairs.len());
+    for &(k, zh, e) in pairs {
+        map.insert(k.to_string(), serde_json::Value::String(if en { e } else { zh }.to_string()));
+    }
+    let strings = serde_json::Value::Object(map);
     PAGE.replace("{{LANG}}", if en { "en" } else { "zh-Hant" }).replace("{{TOKEN}}", token).replace("{{STRINGS}}", &strings.to_string())
 }
 
@@ -308,6 +432,10 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
             let body = shared.lock().map(|g| g.list.clone()).unwrap_or_default();
             respond(&mut s, "200 OK", "application/json", if body.is_empty() { b"[]" } else { body.as_bytes() });
         }
+        ("GET", ["api", t, "lyrics"]) if same(t, token) => {
+            let body = shared.lock().map(|g| g.lyrics.clone()).unwrap_or_default();
+            respond(&mut s, "200 OK", "application/json", if body.is_empty() { b"{}" } else { body.as_bytes() });
+        }
         ("POST", ["api", t, "cmd"]) if same(t, token) => match parse_cmd(&req.body) {
             Some(c) => {
                 let _ = tx.send(c);
@@ -332,6 +460,9 @@ pub struct RemoteUi {
     /// 上次送出的清單版本(App::pl_rev)
     list_sig: Option<u64>,
     list_ver: u64,
+    /// 上次送出的歌詞版本(App::remote_lyrics_sig)
+    lyrics_sig: Option<u64>,
+    lyrics_ver: u64,
 }
 
 impl RemoteUi {
@@ -365,6 +496,7 @@ impl App {
                 self.remote_ui.server = Some(s);
                 self.remote_ui.err.clear();
                 self.remote_ui.list_sig = None;
+                self.remote_ui.lyrics_sig = None;
                 self.remote_ui.qr = self.remote_url().and_then(|u| crate::net::qr_matrix(&u).map(|m| (u, m)));
             }
             Err(e) => self.remote_ui.err = e,
@@ -380,6 +512,7 @@ impl App {
     pub(crate) fn remote_tick(&mut self, ctx: &egui::Context) {
         let Some(srv) = &self.remote_ui.server else { return };
         let cmds: Vec<Cmd> = srv.rx.try_iter().take(50).collect();
+        let had_cmds = !cmds.is_empty();
         for c in cmds {
             dbg_t(&format!("remote: {c:?}"));
             self.last_activity = Instant::now();
@@ -422,9 +555,28 @@ impl App {
                 Cmd::Remove(i) => self.row_edit(self.play_tab, crate::playlist::RowEdit::Remove(i)),
                 Cmd::Move(a, b) => self.row_edit(self.play_tab, crate::playlist::RowEdit::Move(a, b)),
                 Cmd::SubDelay(d) => self.adjust_delay("sub-delay", d),
+                Cmd::LyricsSearch => self.audio_online_lyrics_ex(true, false),
+                Cmd::LyricsUse(i) => self.remote_lyrics_use(i),
+                Cmd::LyricsOffset(d) => self.lyrics_nudge(d),
+                Cmd::LyricsTranslate => self.audio_translate_lyrics(true),
+                Cmd::LyricsStyle(p) => {
+                    if let Some(v) = p.size { self.settings.lyr_size = v; }
+                    if let Some(v) = p.scale { self.settings.lyr_scale = v; }
+                    if let Some(v) = p.anim { self.settings.lyr_anim = v; }
+                    if let Some(v) = p.align { self.settings.lyr_align = v; }
+                    if let Some(v) = p.color { self.settings.lyr_color = v; }
+                    if let Some(v) = p.translation { self.settings.lyr_translation = v; }
+                    if let Some(v) = p.romanize { self.settings.lyr_romanize = v; }
+                    if let Some(v) = p.auto_translate { self.settings.lyr_auto_translate = v; }
+                    if let Some(v) = p.to_trad { self.settings.lyr_to_trad = v; }
+                    if let Some(v) = p.wrap { self.settings.lyr_wrap = v; }
+                    if let Some(v) = p.sources { self.settings.lyr_sources = v; }
+                    self.settings_dirty = Some(Instant::now());
+                    self.redraw.store(true, Ordering::Release);
+                }
             }
         }
-        if self.remote_ui.last_push.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+        if !had_cmds && self.remote_ui.last_push.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
             return;
         }
         self.remote_ui.last_push = Some(Instant::now());
@@ -437,12 +589,39 @@ impl App {
         } else {
             None
         };
+        let lsig = self.remote_lyrics_sig();
+        let lyrics_json = if self.remote_ui.lyrics_sig != Some(lsig) {
+            self.remote_ui.lyrics_sig = Some(lsig);
+            self.remote_ui.lyrics_ver += 1;
+            Some(self.remote_lyrics_json())
+        } else {
+            None
+        };
         let m = &self.audio.meta;
         let title = if !m.icy.is_empty() { m.icy.clone() } else if !m.title.is_empty() { m.title.clone() } else if self.cur_path.is_some() { self.st.title.clone() } else { String::new() };
+        let live_pos = self.st.pos + self.pos_at.elapsed().as_secs_f64().min(0.5) * if self.st.paused { 0.0 } else { self.st.speed };
+        let [lr, lg, lb] = self.settings.lyr_color;
+        let all_sources: Vec<serde_json::Value> = crate::lyrics::Source::ALL.iter().map(|s| serde_json::json!([s.id(), s.name()])).collect();
+        let ly_style = serde_json::json!({
+            "size": self.settings.lyr_size,
+            "scale": self.settings.lyr_scale,
+            "anim": self.settings.lyr_anim,
+            "align": self.settings.lyr_align,
+            "color": format!("#{lr:02x}{lg:02x}{lb:02x}"),
+            "tr": self.settings.lyr_translation,
+            "rm": self.settings.lyr_romanize,
+            "autoTr": self.settings.lyr_auto_translate,
+            "toTrad": self.settings.lyr_to_trad,
+            "wrap": self.settings.lyr_wrap,
+            "sources": self.settings.lyr_sources,
+            "allSources": all_sources,
+        });
         let state = serde_json::json!({
-            "title": title, "artist": m.artist, "pos": self.st.pos, "dur": self.st.dur, "paused": self.st.paused,
+            "title": title, "artist": m.artist, "album": m.album, "pos": live_pos, "dur": self.st.dur, "paused": self.st.paused,
             "vol": self.st.volume.round(), "mute": self.st.mute, "speed": self.st.speed, "sleep": self.sleep.badge(),
-            "idx": self.idx, "n": self.playlist.len(), "lv": self.remote_ui.list_ver, "fs": self.fullscreen, "ao": self.audio.forced,
+            "idx": self.idx, "n": self.playlist.len(), "lv": self.remote_ui.list_ver, "lyv": self.remote_ui.lyrics_ver,
+            "lyOff": self.audio.offset, "isAudio": self.audio_mode().is_some(), "lyStyle": ly_style,
+            "fs": self.fullscreen, "ao": self.audio.forced,
             "audio": self.remote_tracks("audio"), "subs": self.remote_tracks("sub"),
             "aid": self.aid.parse::<i64>().ok(), "sid": self.sid.parse::<i64>().ok(),
             "chapters": self.chapters.iter().take(500).map(|c| serde_json::json!({"t": c.title, "at": c.time})).collect::<Vec<_>>(),
@@ -456,6 +635,9 @@ impl App {
                 g.state = state;
                 if let Some(l) = list {
                     g.list = l;
+                }
+                if let Some(ly) = lyrics_json {
+                    g.lyrics = ly;
                 }
             }
         }
@@ -571,6 +753,23 @@ mod tests {
         assert_eq!(parse_cmd(r#"{"move":[3]}"#), None);
         assert_eq!(parse_cmd(r#"{"move":[-1,2]}"#), None);
         assert_eq!(parse_cmd(r#"{"subdelay":-9}"#), Some(Cmd::SubDelay(-5.0)));
+        assert_eq!(parse_cmd(r#"{"ly_search":true}"#), Some(Cmd::LyricsSearch));
+        assert_eq!(parse_cmd(r#"{"ly_use":2}"#), Some(Cmd::LyricsUse(2)));
+        assert_eq!(parse_cmd(r#"{"ly_offset":0.5}"#), Some(Cmd::LyricsOffset(0.5)));
+        assert_eq!(parse_cmd(r#"{"ly_translate":true}"#), Some(Cmd::LyricsTranslate));
+        assert_eq!(
+            parse_cmd(r##"{"ly_style":{"size":20,"anim":"glow","align":"center","color":"#10a0ff","rm":true,"sources":["betterlyrics","qq","lrclib"]}}"##),
+            Some(Cmd::LyricsStyle(LyricsStylePatch {
+                size: Some(20.0),
+                anim: Some("glow".into()),
+                align: Some("center".into()),
+                color: Some([0x10, 0xa0, 0xff]),
+                romanize: Some(true),
+                sources: Some(vec!["betterlyrics".into(), "lrclib".into()]),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(parse_cmd(r#"{"ly_style":{"anim":"evil"}}"#), None);
     }
 
     #[test]
@@ -591,6 +790,7 @@ mod tests {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let srv = start(18780, "t0ken-for-test-xxxxxxxx".into(), wake).expect("bind");
         srv.shared.lock().unwrap().state = r#"{"pos":1}"#.into();
+        srv.shared.lock().unwrap().lyrics = r#"{"has":true,"lines":[]}"#.into();
         let get = |path: &str, body: Option<&str>| -> String {
             let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
             let req = match body {
@@ -603,6 +803,7 @@ mod tests {
             out
         };
         assert!(get("/api/t0ken-for-test-xxxxxxxx/state", None).ends_with(r#"{"pos":1}"#));
+        assert!(get("/api/t0ken-for-test-xxxxxxxx/lyrics", None).ends_with(r#"{"has":true,"lines":[]}"#));
         assert!(get("/api/wrong/state", None).starts_with("HTTP/1.1 404"));
         assert!(get("/r/t0ken-for-test-xxxxxxxx", None).contains("<!doctype html>"));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/cmd", Some(r#"{"a":"mute"}"#)).starts_with("HTTP/1.1 204"));
