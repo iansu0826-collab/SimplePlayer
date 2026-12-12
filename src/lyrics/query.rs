@@ -4,13 +4,15 @@ use crate::audioview::Meta;
 use std::path::Path;
 
 /// 查詢條件
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Query {
     pub title: String,
     pub artist: String,
     pub album: String,
     /// 秒;0 = 不知道(網路電台)
     pub dur: f64,
+    /// YouTube / YouTube Music 影片 ID(用於 Unison 等來源;沒有時為空字串)
+    pub video_id: String,
 }
 
 /// "演出者 - 歌名" → (演出者, 歌名);沒有分隔時演出者是空的
@@ -158,26 +160,29 @@ impl Query {
         let mut q = if !meta.icy.is_empty() {
             // 網路電台:icy-title 通常是「演出者 - 歌名」,長度不準
             let (artist, title) = split_artist_title(&meta.icy);
-            Query { title, artist, album: String::new(), dur: 0.0 }
+            Query { title, artist, album: String::new(), dur: 0.0, video_id: String::new() }
         } else if !meta.title.is_empty() && !meta.artist.is_empty() {
             // 有演出者標籤(音樂檔、YouTube Music 的歌曲)
-            Query { title: clean_title(&meta.title, &meta.artist), artist: meta.artist.clone(), album: meta.album.clone(), dur }
+            Query { title: clean_title(&meta.title, &meta.artist), artist: meta.artist.clone(), album: meta.album.clone(), dur, video_id: String::new() }
         } else if !meta.title.is_empty() {
             // 只有標題(YouTube 的 MV):「演出者 - 歌名 (Official Video)」,沒寫演出者時用頻道名稱
             let uploader = clean_uploader(&meta.uploader);
             let t = clean_title(&meta.title, &uploader);
             let (artist, title) = split_artist_title(&t);
             if artist.is_empty() {
-                Query { title, artist: uploader, album: meta.album.clone(), dur }
+                Query { title, artist: uploader, album: meta.album.clone(), dur, video_id: String::new() }
             } else {
-                Query { title: clean_title(&title, ""), artist, album: meta.album.clone(), dur }
+                Query { title: clean_title(&title, ""), artist, album: meta.album.clone(), dur, video_id: String::new() }
             }
         } else {
             let stem = path.filter(|p| !crate::features::is_url_path(p)).and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
             let name = stem.unwrap_or_else(|| media_title.to_string());
             let (artist, title) = split_artist_title(&clean_title(strip_track_no(name.trim()), ""));
-            Query { title, artist: if artist.is_empty() { meta.artist.clone() } else { artist }, album: meta.album.clone(), dur }
+            Query { title, artist: if artist.is_empty() { meta.artist.clone() } else { artist }, album: meta.album.clone(), dur, video_id: String::new() }
         };
+        if let Some(crate::sponsor::Target::Yt(vid)) = path.and_then(crate::sponsor::target) {
+            q.video_id = vid;
+        }
         if !(q.dur.is_finite() && q.dur > 0.0) {
             q.dur = 0.0;
         }
@@ -240,5 +245,8 @@ mod tests {
         assert_eq!(strip_track_no("1999"), "1999");
         assert_eq!(strip_track_no("07 - x"), "x");
         assert_eq!(Query::build(&meta("A", "B", ""), "", None, 10.4).unwrap().key(), "a|b|10");
+        // YouTube Music 網址會帶出 video_id 供 Unison 查詢
+        let ytq = Query::build(&meta("Never Gonna Give You Up", "Rick Astley", ""), "", Some(Path::new("https://music.youtube.com/watch?v=dQw4w9WgXcQ")), 213.0).unwrap();
+        assert_eq!(ytq.video_id, "dQw4w9WgXcQ");
     }
 }

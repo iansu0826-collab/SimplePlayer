@@ -5,25 +5,38 @@
 //!   沒有封面時畫一個音符圖示。
 //! - 歌詞:同資料夾、同檔名的 `.lrc`(掃描資料夾時已當成外部字幕加入 mpv),在背景讀取並解析,
 //!   目前這句以強調色顯示並平滑捲動。
-//! - 線上歌詞:沒有 .lrc 時可從 LRCLIB / 網易雲 / QQ 音樂 / 酷狗查詢(`lyrics/`;自動查詢預設關閉),
-//!   「歌詞來源」視窗列出所有找到的版本,可以換一個並微調時間。
+//! - 線上歌詞:沒有 .lrc 時可從 Better Lyrics / LRCLIB / 網易雲 / 酷狗查詢(`lyrics/`;自動查詢預設關閉),
+//!   支援 TTML 逐字同步、羅馬拼音、自動翻譯,「歌詞來源」視窗列出所有找到的版本,可以換一個並微調時間。
 //! - 「只播放聲音」:影片也能把畫面關掉(mpv 的 vid=no),省下解碼與繪圖的資源。
 
 use super::*;
 use std::sync::mpsc::{Receiver, Sender};
 
-/// 歌詞(依時間排序)。`trans` 與 `lines` 一一對應(沒有翻譯的是空字串);
+/// 逐字／逐音節時間軸
+#[derive(Debug, PartialEq, Clone)]
+pub struct WordSpan {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// 歌詞(依時間排序)。`ends`、`words`、`trans`、`roman` 與 `lines` 一一對應;
 /// `synced = false` 是沒有時間標記的純文字歌詞(時間都是 0,不捲動)。
 #[derive(Debug, PartialEq, Clone)]
 pub struct Lyrics {
     pub lines: Vec<(f64, String)>,
+    /// 每句結束時間(秒;0 = 未指定,改用下一句的開始時間)
+    pub ends: Vec<f64>,
+    /// 每句的逐字時間軸(空的 = 只有逐行同步)
+    pub words: Vec<Vec<WordSpan>>,
     pub trans: Vec<String>,
+    pub roman: Vec<String>,
     pub synced: bool,
 }
 
 impl Default for Lyrics {
     fn default() -> Self {
-        Lyrics { lines: Vec::new(), trans: Vec::new(), synced: true }
+        Lyrics { lines: Vec::new(), ends: Vec::new(), words: Vec::new(), trans: Vec::new(), roman: Vec::new(), synced: true }
     }
 }
 
@@ -33,7 +46,61 @@ impl Lyrics {
         let lines: Vec<(f64, String)> = text.lines().take(5000).map(|l| (0.0, features::clip_text(l.trim(), 300))).collect();
         let first = lines.iter().position(|(_, s)| !s.is_empty())?;
         let lines = lines[first..].to_vec();
-        Some(Lyrics { trans: vec![String::new(); lines.len()], lines, synced: false })
+        let n = lines.len();
+        Some(Lyrics {
+            ends: vec![0.0; n],
+            words: vec![Vec::new(); n],
+            trans: vec![String::new(); n],
+            roman: vec![String::new(); n],
+            lines,
+            synced: false,
+        })
+    }
+
+    pub fn has_word_sync(&self) -> bool {
+        self.words.iter().any(|w| !w.is_empty())
+    }
+
+    pub fn has_translation(&self) -> bool {
+        self.trans.iter().any(|t| !t.trim().is_empty())
+    }
+
+    /// 沒有內嵌羅馬拼音的日 / 韓文句子,離線補上羅馬拼音
+    pub fn fill_romanization(&mut self) {
+        if self.roman.len() < self.lines.len() {
+            self.roman.resize(self.lines.len(), String::new());
+        }
+        for (i, (_, text)) in self.lines.iter().enumerate() {
+            if self.roman[i].is_empty() {
+                self.roman[i] = crate::lyrics::romanize::romanize_line(text);
+            }
+        }
+    }
+
+    /// 簡體歌詞與翻譯轉成繁體
+    pub fn localize_trad(&mut self, to_trad: bool) {
+        if !to_trad {
+            return;
+        }
+        let sample: String = self.lines.iter().map(|(_, s)| s.as_str()).take(30).collect::<Vec<_>>().join("\n");
+        if crate::subs::detect_lang(&sample) == "zh-Hans" {
+            for (_, s) in &mut self.lines {
+                *s = crate::subs::to_traditional(s);
+            }
+            for ws in &mut self.words {
+                for w in ws {
+                    w.text = crate::subs::to_traditional(&w.text);
+                }
+            }
+        }
+        let tr_sample: String = self.trans.iter().map(String::as_str).filter(|s| !s.is_empty()).take(30).collect::<Vec<_>>().join("\n");
+        if !tr_sample.is_empty() && crate::subs::detect_lang(&tr_sample) == "zh-Hans" {
+            for t in &mut self.trans {
+                if !t.is_empty() {
+                    *t = crate::subs::to_traditional(t);
+                }
+            }
+        }
     }
 
     /// 把翻譯(另一份 LRC)依時間對到每一句
@@ -74,10 +141,10 @@ fn parse_stamp(s: &str) -> Option<f64> {
     Some(m * 60.0 + sec + frac)
 }
 
-/// 解析 LRC 歌詞。沒有任何有時間的句子時回傳 None
+/// 解析 LRC 歌詞(支援 Enhanced LRC `<mm:ss.xx>` 逐字時間標記)。沒有任何有時間的句子時回傳 None
 pub fn parse_lrc(text: &str) -> Option<Lyrics> {
     let mut offset = 0.0;
-    let mut lines: Vec<(f64, String)> = Vec::new();
+    let mut entries: Vec<(f64, String, Vec<(f64, String)>)> = Vec::new();
     for raw in text.lines().take(20_000) {
         let mut rest = raw.trim();
         let mut stamps = Vec::new();
@@ -95,33 +162,103 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
         if stamps.is_empty() {
             continue;
         }
-        // 逐字時間標記(Enhanced LRC:<mm:ss.xx>)拿掉
-        let mut text = String::with_capacity(rest.len());
+        // 解析逐字時間標記(Enhanced LRC:<mm:ss.xx>)
+        let mut full_text = String::with_capacity(rest.len());
+        let mut raw_words: Vec<(f64, String)> = Vec::new();
+        let mut cur_word_t: Option<f64> = None;
+        let mut cur_word_buf = String::new();
         let mut s = rest;
         while let Some(i) = s.find('<') {
-            text.push_str(&s[..i]);
+            let before = &s[..i];
+            full_text.push_str(before);
+            if cur_word_t.is_some() {
+                cur_word_buf.push_str(before);
+            } else if !before.is_empty() {
+                // 第一個 <mm:ss.xx> 之前的文字
+                cur_word_buf.push_str(before);
+            }
             match s[i..].find('>') {
-                Some(j) if parse_stamp(&s[i + 1..i + j]).is_some() => s = &s[i + j + 1..],
-                _ => {
-                    text.push('<');
+                Some(j) => {
+                    if let Some(wt) = parse_stamp(&s[i + 1..i + j]) {
+                        if let Some(prev_t) = cur_word_t {
+                            if !cur_word_buf.is_empty() {
+                                raw_words.push((prev_t, std::mem::take(&mut cur_word_buf)));
+                            }
+                        } else if !cur_word_buf.is_empty() {
+                            raw_words.push((stamps[0], std::mem::take(&mut cur_word_buf)));
+                        }
+                        cur_word_t = Some(wt);
+                        s = &s[i + j + 1..];
+                    } else {
+                        full_text.push('<');
+                        cur_word_buf.push('<');
+                        s = &s[i + 1..];
+                    }
+                }
+                None => {
+                    full_text.push('<');
+                    cur_word_buf.push('<');
                     s = &s[i + 1..];
                 }
             }
         }
-        text.push_str(s);
-        let text = features::clip_text(text.trim(), 300);
+        full_text.push_str(s);
+        if let Some(prev_t) = cur_word_t {
+            cur_word_buf.push_str(s);
+            let tail = cur_word_buf.trim_end().to_string();
+            if !tail.is_empty() {
+                raw_words.push((prev_t, tail));
+            }
+        }
+        let text = features::clip_text(full_text.trim(), 300);
+        // 只有在單一時間標記時才保留逐字時間(多時間標記重複行不套用單組逐字時間)
+        let line_words = if stamps.len() == 1 { raw_words } else { Vec::new() };
         for t in stamps {
-            lines.push((t, text.clone()));
+            entries.push((t, text.clone(), line_words.clone()));
         }
     }
-    if lines.is_empty() {
+    if entries.is_empty() {
         return None;
     }
-    for l in &mut lines {
-        l.0 = (l.0 - offset).max(0.0);
+    for e in &mut entries {
+        e.0 = (e.0 - offset).max(0.0);
+        for w in &mut e.2 {
+            w.0 = (w.0 - offset).max(0.0);
+        }
     }
-    lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    Some(Lyrics { trans: vec![String::new(); lines.len()], lines, synced: true })
+    entries.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let n = entries.len();
+    let mut lines = Vec::with_capacity(n);
+    let mut words = Vec::with_capacity(n);
+    for i in 0..n {
+        let next_line_t = entries.get(i + 1).map(|e| e.0).unwrap_or(entries[i].0 + 5.0);
+        let ws: Vec<WordSpan> = entries[i]
+            .2
+            .iter()
+            .enumerate()
+            .map(|(wi, (wt, wtxt))| {
+                let end = entries[i]
+                    .2
+                    .get(wi + 1)
+                    .map(|(nt, _)| *nt)
+                    .unwrap_or_else(|| next_line_t.min(*wt + 3.0))
+                    .max(*wt + 0.05);
+                WordSpan { start: *wt, end, text: wtxt.clone() }
+            })
+            .collect();
+        lines.push((entries[i].0, entries[i].1.clone()));
+        words.push(ws);
+    }
+    let mut lyr = Lyrics {
+        ends: vec![0.0; n],
+        words,
+        trans: vec![String::new(); n],
+        roman: vec![String::new(); n],
+        lines,
+        synced: true,
+    };
+    lyr.fill_romanization();
+    Some(lyr)
 }
 
 /// 歌曲資訊(mpv 的 metadata 屬性;鍵名大小寫不一定)
@@ -231,6 +368,12 @@ pub struct AudioView {
     picker_searched: bool,
     /// 歌詞捲動的彈簧動畫
     scroll: LyrScroll,
+    /// 背景翻譯歌詞(歌詞 Arc 位址, 是否手動, 結果通道)
+    translating: Option<(usize, bool, Receiver<Result<Vec<String>, String>>)>,
+    /// 已自動翻譯過的歌詞 Arc 位址(避免重複翻譯)
+    auto_translated_id: usize,
+    /// 設定視窗裡暫存的 Better Lyrics API 金鑰輸入
+    pub bl_key_input: String,
 }
 
 /// 歌詞捲動:臨界阻尼彈簧(起步與停下都很柔和,中途換句也不會突然轉向)
@@ -317,6 +460,8 @@ impl AudioView {
         self.since = None;
         self.offset = 0.0;
         self.picker_searched = false;
+        self.translating = None;
+        self.auto_translated_id = 0;
         let open = self.picker.open;
         self.picker = Picker { open, ..Default::default() };
         self.bg.reset_track();
@@ -453,8 +598,15 @@ impl App {
         self.audio.offset = self.audio.choices().get(key).map(|c| c.offset).unwrap_or(0.0);
     }
 
+    /// 將設定中的 Better Lyrics API 位址與金鑰同步到查詢模組
+    pub(crate) fn sync_better_lyrics_config(&self) {
+        let key = crate::translate::open_secret(&self.settings.bl_api_key).unwrap_or_default();
+        crate::lyrics::betterlyrics::set_config(&self.settings.bl_api_url, &key);
+    }
+
     /// 線上找歌詞。manual = 使用者手動(不看設定、查過也重查、打開「歌詞來源」視窗)
     pub(crate) fn audio_online_lyrics(&mut self, manual: bool) {
+        self.sync_better_lyrics_config();
         if self.audio_mode().is_none() {
             if manual {
                 self.osd(t!("只有播放音樂時能找歌詞", "Lyrics search only works while playing music"));
@@ -505,7 +657,7 @@ impl App {
         let _ = std::thread::Builder::new().name("lyrics".into()).spawn(move || {
             // 使用者選過的版本:直接下載;失敗再搜尋
             if let Some(c) = remembered {
-                if let Ok(f @ (crate::lyrics::Found::Synced(..) | crate::lyrics::Found::Plain(_))) = crate::lyrics::fetch(&c) {
+                if let Ok(f @ (crate::lyrics::Found::Ttml(_) | crate::lyrics::Found::Synced(..) | crate::lyrics::Found::Plain(_))) = crate::lyrics::fetch(&c) {
                     let _ = tx.send(crate::lyrics::Outcome { candidates: vec![(c, 0.0)], errors: Vec::new(), chosen: Some((0, localize(f, to_trad))) });
                     wake();
                     return;
@@ -523,19 +675,112 @@ impl App {
         self.settings.lyr_to_trad && !crate::i18n::en()
     }
 
-    /// 下載到的歌詞 → 顯示用的 Lyrics(含翻譯)
-    fn lyrics_of(f: &crate::lyrics::Found) -> Option<Lyrics> {
+    /// 下載到的歌詞 → 顯示用的 Lyrics(含逐字時間軸、翻譯與羅馬拼音)
+    fn lyrics_of(&self, f: &crate::lyrics::Found) -> Option<Lyrics> {
         use crate::lyrics::Found;
+        let to_trad = self.lyrics_to_trad();
         match f {
+            Found::Ttml(xml) => {
+                let mut l = crate::lyrics::ttml::parse_ttml(xml)?;
+                l.localize_trad(to_trad);
+                l.fill_romanization();
+                Some(l)
+            }
             Found::Synced(text, tr) => {
                 let mut l = parse_lrc(text)?;
                 if let Some(t) = tr.as_deref().and_then(parse_lrc) {
                     l.attach_translation(&t);
                 }
+                l.localize_trad(to_trad);
+                l.fill_romanization();
                 Some(l)
             }
-            Found::Plain(text) => Lyrics::plain(text),
+            Found::Plain(text) => {
+                let mut l = Lyrics::plain(text)?;
+                l.localize_trad(to_trad);
+                l.fill_romanization();
+                Some(l)
+            }
             _ => None,
+        }
+    }
+
+    /// 翻譯目前的歌詞成繁體中文(背景執行)
+    pub(crate) fn audio_translate_lyrics(&mut self, manual: bool) {
+        let Some((_, lyr)) = self.audio.lyrics.clone() else {
+            if manual {
+                self.osd(t!("目前沒有歌詞可翻譯", "No lyrics loaded to translate"));
+            }
+            return;
+        };
+        let lyr_id = Arc::as_ptr(&lyr) as usize;
+        if self.audio.translating.as_ref().is_some_and(|(id, ..)| *id == lyr_id) {
+            return;
+        }
+        if !manual && (lyr.has_translation() || self.audio.auto_translated_id == lyr_id) {
+            return;
+        }
+        let lang = crate::lyrics::romanize::detect_foreign_lang(&lyr.lines);
+        let Some(lang) = lang else {
+            if manual {
+                self.osd(t!("這首歌詞已經是中文或無法辨識語言", "These lyrics are already in Chinese or language not detected"));
+            }
+            self.audio.auto_translated_id = lyr_id;
+            return;
+        };
+        self.audio.auto_translated_id = lyr_id;
+        let backend = if self.settings.translate_engine == "local" && crate::localtr::installed() {
+            crate::lyrics::romanize::LyricsTranslator::Local { cpu_only: self.settings.local_cpu_only }
+        } else if let Some(api_key) = crate::translate::open_key(&self.settings.gct_key) {
+            crate::lyrics::romanize::LyricsTranslator::GoogleCloud { api_key }
+        } else {
+            crate::lyrics::romanize::LyricsTranslator::GoogleFree
+        };
+        let lines: Vec<String> = lyr.lines.iter().map(|(_, s)| s.clone()).collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        if manual {
+            self.osd(t!("正在翻譯歌詞…", "Translating lyrics…"));
+        }
+        let _ = std::thread::Builder::new().name("lyrics-translate".into()).spawn(move || {
+            let res = crate::lyrics::romanize::translate_lyrics(&lines, lang, &backend);
+            let _ = tx.send(res);
+            wake();
+        });
+        self.audio.translating = Some((lyr_id, manual, rx));
+    }
+
+    fn poll_lyrics_translate(&mut self) {
+        let Some((lyr_id, manual, rx)) = &self.audio.translating else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(t!("翻譯中斷", "Translation interrupted").to_string()),
+        };
+        let (lyr_id, manual) = (*lyr_id, *manual);
+        self.audio.translating = None;
+        match res {
+            Ok(tr) => {
+                if let Some((src, cur)) = self.audio.lyrics.clone() {
+                    if Arc::as_ptr(&cur) as usize == lyr_id && tr.len() == cur.lines.len() {
+                        let mut updated = (*cur).clone();
+                        updated.trans = tr;
+                        let new_arc = Arc::new(updated);
+                        self.audio.auto_translated_id = Arc::as_ptr(&new_arc) as usize;
+                        self.audio.lyrics = Some((src, new_arc));
+                        self.redraw.store(true, Ordering::Release);
+                        if manual {
+                            self.osd(t!("歌詞翻譯完成", "Lyrics translated"));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                dbg_t(&format!("lyrics translate failed: {e}"));
+                if manual {
+                    self.osd(tf!("歌詞翻譯失敗:{e}", "Lyrics translation failed: {e}"));
+                }
+            }
         }
     }
 
@@ -559,7 +804,7 @@ impl App {
         let mut msg = String::new();
         if let Some((i, f)) = &out.chosen {
             let c = out.candidates[*i].0.clone();
-            match Self::lyrics_of(f) {
+            match self.lyrics_of(f) {
                 // 查詢期間讀到本機 .lrc 時以本機為準
                 Some(l) if !self.has_local_lyrics() => {
                     let n = l.lines.len();
@@ -601,6 +846,7 @@ impl App {
 
     /// 「歌詞來源」視窗:下載候選 i(apply = 下載完就套用)
     fn picker_fetch(&mut self, i: usize, apply: bool) {
+        self.sync_better_lyrics_config();
         let Some((c, _)) = self.audio.picker.cands.get(i).cloned() else { return };
         if let Some(Ok(f)) = self.audio.picker.fetched.get(&i).cloned() {
             if apply {
@@ -641,7 +887,7 @@ impl App {
     /// 使用候選 i 的歌詞,並記住這首歌用這個版本
     fn picker_apply(&mut self, i: usize, f: &crate::lyrics::Found) {
         let Some((c, _)) = self.audio.picker.cands.get(i).cloned() else { return };
-        let Some(l) = Self::lyrics_of(f) else {
+        let Some(l) = self.lyrics_of(f) else {
             self.osd(t!("這個版本沒有歌詞", "This version has no lyrics"));
             return;
         };
@@ -687,10 +933,12 @@ impl App {
         let mut open = true;
         let mut act: Option<(usize, bool)> = None;
         let mut research = false;
+        let mut do_translate = false;
         let mut nudge = None;
-        crate::ui_kit::dialog(ctx, t!("歌詞來源", "Lyrics sources"), &mut open, 460.0, Some(460.0), crate::ui_kit::DialogPos::Center, true, |ui| {
+        crate::ui_kit::dialog(ctx, t!("歌詞來源", "Lyrics sources"), &mut open, 480.0, Some(480.0), crate::ui_kit::DialogPos::Center, true, |ui| {
             let pal = crate::theme::palette(ui);
             let searching = matches!(self.audio.online, Online::Searching(..));
+            let translating = self.audio.translating.is_some();
             let cur = match &self.audio.lyrics {
                 Some((LyricSrc::File(p), _)) => tf!("本機檔案 {}", "Local file {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 Some((LyricSrc::Online(_, s, _), _)) => s.name().to_string(),
@@ -702,7 +950,12 @@ impl App {
                     if ui.add_enabled(!searching, egui::Button::new(t!("重新搜尋", "Search again"))).clicked() {
                         research = true;
                     }
-                    if searching {
+                    if self.audio.lyrics.is_some() {
+                        if ui.add_enabled(!translating, egui::Button::new(t!("翻譯歌詞", "Translate"))).clicked() {
+                            do_translate = true;
+                        }
+                    }
+                    if searching || translating {
                         ui.spinner();
                     }
                 });
@@ -755,6 +1008,7 @@ impl App {
                                 info.push(format!("{:+.1}s", c.dur - qdur));
                             }
                             let badge = match (&pk.fetched.get(&i), c.synced) {
+                                (Some(Ok(crate::lyrics::Found::Ttml(_))), _) => t!("逐字同步", "word-synced"),
                                 (Some(Ok(crate::lyrics::Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+translation"),
                                 (Some(Ok(crate::lyrics::Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
                                 (Some(Ok(crate::lyrics::Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
@@ -787,7 +1041,7 @@ impl App {
                 ui.separator();
                 match pk.fetched.get(&i) {
                     Some(Ok(f)) => {
-                        let lines: Vec<String> = Self::lyrics_of(f).map(|l| l.lines.iter().map(|(_, s)| s.clone()).filter(|s| !s.is_empty()).take(8).collect()).unwrap_or_default();
+                        let lines: Vec<String> = self.lyrics_of(f).map(|l| l.lines.iter().map(|(_, s)| s.clone()).filter(|s| !s.is_empty()).take(8).collect()).unwrap_or_default();
                         if lines.is_empty() {
                             ui.label(RichText::new(t!("(沒有歌詞)", "(no lyrics)")).weak());
                         } else {
@@ -801,7 +1055,7 @@ impl App {
                 }
             }
             ui.separator();
-            crate::ui_kit::note(ui, t!("網易雲音樂、QQ 音樂與酷狗是非官方的公開介面,可能隨時失效。選好的版本與時間微調會記住,下次播放這首歌時自動使用。", "NetEase, QQ Music and Kugou are unofficial public APIs and may stop working at any time. Your choice and timing are remembered for this song."));
+            crate::ui_kit::note(ui, t!("Better Lyrics 支援 TTML 逐字同步歌詞;網易雲音樂與酷狗是非官方的公開介面,可能隨時失效。選好的版本與時間微調會記住,下次播放這首歌時自動使用。", "Better Lyrics supports TTML word-synced lyrics. NetEase and Kugou are unofficial public APIs and may stop working at any time. Your choice and timing are remembered for this song."));
         });
         if !open {
             self.audio.picker.open = false;
@@ -809,6 +1063,9 @@ impl App {
         if research {
             self.audio.online = Online::Idle;
             self.audio_online_lyrics(true);
+        }
+        if do_translate {
+            self.audio_translate_lyrics(true);
         }
         if let Some(d) = nudge {
             self.lyrics_nudge(d);
@@ -849,11 +1106,17 @@ impl App {
     pub(crate) fn audio_view_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
         self.poll_lyrics();
         self.poll_online();
+        self.poll_lyrics_translate();
         let Some(has_cover) = self.audio_mode().filter(|_| self.settings.audio_view) else {
             self.set_margins([0.0; 4]);
             self.set_subs_hidden(false);
+            self.audio.bg.stop_spectrum();
             return;
         };
+        // 自動翻譯外語歌詞(來源沒附翻譯且使用者已開啟自動翻譯時)
+        if self.settings.lyr_auto_translate && self.settings.lyr_translation && self.audio.lyrics.is_some() {
+            self.audio_translate_lyrics(false);
+        }
         // 自動查詢:等歌曲資訊與長度到齊(或 1.5 秒後)
         let since = *self.audio.since.get_or_insert_with(Instant::now);
         if self.settings.lrclib_auto {
@@ -865,7 +1128,12 @@ impl App {
         }
         // 歌詞畫在這裡:mpv 不要再把同一個 .lrc 當字幕疊在封面上
         self.set_subs_hidden(matches!(self.audio.lyrics, Some((LyricSrc::File(_), _))));
-        let (cover, text) = audio_layout(rect, (!self.settings.audio_margin_auto).then_some(self.settings.audio_margin_pct));
+        let mini = self.is_mini();
+        let (cover, text) = if mini {
+            audio_layout_mini(rect)
+        } else {
+            audio_layout(rect, (!self.settings.audio_margin_auto).then_some(self.settings.audio_margin_pct))
+        };
         if has_cover {
             let (w, h) = (rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
             self.set_margins([
@@ -907,24 +1175,31 @@ impl App {
         let ts = crate::theme::theme(ui.ctx()).type_scale;
         let mut y = text.min.y;
         let wrap = |s: &str, size: f32, col: Color32| p.layout(s.to_string(), FontId::proportional(size), col, text.width());
-        let g = wrap(&title, 26.0, Color32::WHITE);
+        let title_sz = if mini { 14.5 } else { 26.0 };
+        let title_txt = if mini { features::clip_text(&title, 40) } else { title };
+        let g = wrap(&title_txt, title_sz, Color32::WHITE);
         let gh = g.size().y;
         p.galley(Pos2::new(text.min.x, y), g, Color32::WHITE);
-        y += gh + 6.0;
+        y += gh + if mini { 2.0 } else { 6.0 };
         // 沒有演出者標籤(YouTube 的 MV)時顯示頻道名稱
         let up = match &yt_guess {
             Some(q) => q.artist.clone(),
             None if m.artist.is_empty() => crate::lyrics::clean_uploader(&m.uploader),
             None => String::new(),
         };
-        let sub: Vec<&str> = [m.artist.as_str(), up.as_str(), m.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let sub: Vec<&str> = if mini {
+            [m.artist.as_str(), up.as_str()].into_iter().filter(|s| !s.is_empty()).take(1).collect()
+        } else {
+            [m.artist.as_str(), up.as_str(), m.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect()
+        };
         if !sub.is_empty() {
-            let g = wrap(&sub.join("  ·  "), 16.0, Color32::from_gray(190));
+            let sub_sz = if mini { 11.5 } else { 16.0 };
+            let g = wrap(&sub.join("  ·  "), sub_sz, Color32::from_gray(190));
             let gh = g.size().y;
             p.galley(Pos2::new(text.min.x, y), g, Color32::from_gray(190));
-            y += gh + 4.0;
+            y += gh + if mini { 2.0 } else { 4.0 };
         }
-        if self.audio.forced {
+        if self.audio.forced && !mini {
             let hint = match self.keymap.label(keymap::Act::AudioOnly) {
                 k if k.is_empty() => t!("畫面已關閉(「設定 → 只播放聲音」可恢復)", "Video is off ('Settings → Audio only' turns it back on)").to_string(),
                 k => tf!("畫面已關閉({k} 可恢復)", "Video is off ({k} turns it back on)"),
@@ -932,15 +1207,19 @@ impl App {
             p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(ts[1]), Color32::from_gray(140));
             y += 22.0;
         }
-        y += 14.0;
-        // 最下面:歌詞來源與「換一個」
-        let src_label = match &self.audio.lyrics {
-            Some((LyricSrc::File(_), _)) => Some(t!("歌詞:本機 .lrc  ·  線上找…", "Lyrics: local .lrc  ·  Search online…").to_string()),
-            Some((LyricSrc::Online(_, s, _), _)) => Some(tf!("歌詞來源:{}  ·  換一個…", "Lyrics: {}  ·  Choose another…", s.name())),
-            None => match &self.audio.online {
-                Online::Done(..) => Some(t!("找歌詞…", "Find lyrics…").to_string()),
-                _ => None,
-            },
+        y += if mini { 6.0 } else { 14.0 };
+        // 最下面:歌詞來源與「換一個」(迷你模式隱藏,把空間完整留給歌詞)
+        let src_label = if mini {
+            None
+        } else {
+            match &self.audio.lyrics {
+                Some((LyricSrc::File(_), _)) => Some(t!("歌詞:本機 .lrc  ·  線上找…", "Lyrics: local .lrc  ·  Search online…").to_string()),
+                Some((LyricSrc::Online(_, s, _), _)) => Some(tf!("歌詞來源:{}  ·  換一個…", "Lyrics: {}  ·  Choose another…", s.name())),
+                None => match &self.audio.online {
+                    Online::Done(..) => Some(t!("找歌詞…", "Find lyrics…").to_string()),
+                    _ => None,
+                },
+            }
         };
         let bottom = text.max.y.min(rect.max.y - 8.0);
         let lyr_bottom = if let Some(label) = src_label {
@@ -982,17 +1261,19 @@ impl App {
     /// 歌詞:依設定的字級、字型、對齊、動畫畫在 area 裡
     fn draw_lyrics(&mut self, ui: &egui::Ui, area: Rect, lyr: &Lyrics, pos: f64) {
         let s = &self.settings;
+        let mini = self.is_mini();
         let anim = s.lyr_anim.clone();
         let anim = anim.as_str();
-        let base = s.lyr_size;
-        let big = base * s.lyr_scale;
         let [r, g, b] = s.lyr_color;
         let hi = Color32::from_rgb(r, g, b);
         let family = if self.lyr_font_loaded.is_some() { egui::FontFamily::Name("lyrics".into()) } else { egui::FontFamily::Proportional };
         let center = s.lyr_align == "center";
         let show_tr = s.lyr_translation;
-        let wrap_w = if s.lyr_wrap { area.width() } else { f32::INFINITY };
+        let show_roman = s.lyr_romanize;
+        // 迷你模式一律開啟換行,避免歌詞超出小視窗右邊界
+        let wrap_w = if mini || s.lyr_wrap { area.width() } else { f32::INFINITY };
         let n = lyr.lines.len();
+        let has_words = lyr.has_word_sync();
         // 目前這句;純文字歌詞依播放進度慢慢往下捲
         let (cur, target) = if lyr.synced {
             let c = lyr.current(pos);
@@ -1000,6 +1281,14 @@ impl App {
         } else {
             let f = if self.st.dur > 0.0 { (pos / self.st.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
             (None, f * n.saturating_sub(1) as f32)
+        };
+        // 迷你模式自適應字級:盡量單行完整容納目前這句歌詞,長句則允許 2 行換行且不小於清晰可讀下限
+        let (base, big) = if mini {
+            let cur_txt = cur.and_then(|i| lyr.lines.get(i)).map(|(_, t)| t.as_str()).unwrap_or("");
+            let next_txt = cur.and_then(|i| lyr.lines.get(i + 1)).map(|(_, t)| t.as_str()).unwrap_or("");
+            mini_lyric_sizes(area, cur_txt, next_txt, s.lyr_size, s.lyr_scale)
+        } else {
+            (s.lyr_size, s.lyr_size * s.lyr_scale)
         };
         let ctx = ui.ctx();
         let shown = if anim == "none" {
@@ -1022,8 +1311,8 @@ impl App {
             }
             smooth01(1.0 - (i as f32 - shown).abs())
         };
-        if anim == "glow" && lyr.synced && !self.st.paused {
-            // 卡拉 OK 填色跟著播放進度
+        if (anim == "glow" || (has_words && anim != "none")) && lyr.synced && !self.st.paused {
+            // 卡拉 OK / 逐字同步跟著播放進度以 60fps 重畫
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let layout = |text: &str, size: f32, col: Color32| {
@@ -1033,12 +1322,28 @@ impl App {
             }
             ui.painter().layout_job(job)
         };
+        let layout_words = |ws: &[WordSpan], size: f32, col_fn: &dyn Fn(&WordSpan) -> Color32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = wrap_w;
+            if center {
+                job.halign = egui::Align::Center;
+            }
+            let fid = FontId::new(size, family.clone());
+            for w in ws {
+                job.append(&w.text, 0.0, egui::TextFormat::simple(fid.clone(), col_fn(w)));
+            }
+            ui.painter().layout_job(job)
+        };
         // 畫面上大約看得到的範圍
         let lo = (shown.floor() as i64 - 40).max(0) as usize;
         let hi_i = ((shown.ceil() as i64) + 40).clamp(0, n as i64) as usize;
-        let gap = base * 0.55;
+        let gap = base * if mini { 0.38 } else { 0.55 };
+        let roman_size = ((base * 0.76).max(9.0) * 2.0).round() / 2.0;
+        let tr_size = ((base * 0.82).max(9.0) * 2.0).round() / 2.0;
         struct Row {
             main: Arc<egui::Galley>,
+            size: f32,
+            roman: Option<Arc<egui::Galley>>,
             tr: Option<Arc<egui::Galley>>,
             h: f32,
             e: f32,
@@ -1055,15 +1360,19 @@ impl App {
             let txt = if text.is_empty() { "…" } else { text.as_str() };
             // PLACEHOLDER:畫的時候才決定顏色(painter.galley 的顏色只套用在 PLACEHOLDER 的文字上)
             let main = layout(txt, size, Color32::PLACEHOLDER);
-            let tr = lyr.trans.get(i).filter(|t| show_tr && !t.is_empty()).map(|t| layout(t, (base * 0.82).max(9.0), Color32::PLACEHOLDER));
-            let h = main.size().y + tr.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0) + gap;
-            rows.push(Row { main, tr, h, e });
+            let roman = lyr.roman.get(i).filter(|r| show_roman && !r.is_empty()).map(|r| layout(r, roman_size, Color32::PLACEHOLDER));
+            let tr = lyr.trans.get(i).filter(|t| show_tr && !t.is_empty()).map(|t| layout(t, tr_size, Color32::PLACEHOLDER));
+            let h = main.size().y
+                + roman.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0)
+                + tr.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0)
+                + gap;
+            rows.push(Row { main, size, roman, tr, h, e });
         }
         if rows.is_empty() {
             return;
         }
-        // shown(可能有小數)那一句的上緣放在歌詞區的 1/3
-        let anchor = area.min.y + area.height() / 3.0;
+        // shown(可能有小數)那一句的上緣放在歌詞區的 1/3(迷你模式略往下移讓單句完整置於視覺焦點)
+        let anchor = area.min.y + area.height() * if mini { 0.36 } else { 1.0 / 3.0 };
         let fi = (shown.max(lo as f32).floor() as usize).clamp(lo, hi_i - 1);
         let frac = (shown - fi as f32).clamp(0.0, 1.0);
         let mut tops = vec![0f32; rows.len()];
@@ -1092,15 +1401,42 @@ impl App {
             let fade_rest = if anim == "fade" { 1.0 - 0.82 * smooth01(d / 3.0) } else { 1.0 };
             let col = lerp_color(with_a(rest, fade_rest), hi, row.e);
             let pos2 = Pos2::new(x, top);
-            if anim == "glow" && row.e > 0.01 && lyr.synced {
-                // 發光:同一句用半透明的強調色疊幾次
+            let line_words = lyr.words.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            if !line_words.is_empty() && row.e > 0.01 && lyr.synced && anim != "none" {
+                // 逐字同步(TTML / Enhanced LRC):每個字依起訖時間平滑填色,完整支援換行與置中對齊
+                let unsung = lerp_color(with_a(rest, fade_rest), with_a(Color32::from_gray(225), 0.52), row.e);
+                let word_prog = |w: &WordSpan| -> f32 {
+                    if pos <= w.start {
+                        0.0
+                    } else if pos >= w.end {
+                        1.0
+                    } else {
+                        ((pos - w.start) / (w.end - w.start).max(0.05)).clamp(0.0, 1.0) as f32
+                    }
+                };
+                if anim == "glow" {
+                    let glow_g = layout_words(line_words, row.size, &|w| {
+                        let wp = smooth01(word_prog(w));
+                        if wp <= 0.01 { Color32::TRANSPARENT } else { with_a(hi, 0.24 * wp * row.e) }
+                    });
+                    for (dx, dy) in [(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5), (-1.0, -1.0), (1.0, 1.0)] {
+                        lp.galley(pos2 + Vec2::new(dx, dy), glow_g.clone(), Color32::WHITE);
+                    }
+                }
+                let word_g = layout_words(line_words, row.size, &|w| {
+                    let wp = smooth01(word_prog(w));
+                    lerp_color(unsung, hi, wp * row.e)
+                });
+                lp.galley(pos2, word_g, Color32::WHITE);
+            } else if anim == "glow" && row.e > 0.01 && lyr.synced {
+                // 逐行發光卡拉 OK:同一句用半透明的強調色疊幾次,再依這句的進度由左到右填上強調色
                 for (dx, dy) in [(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5), (-1.0, -1.0), (1.0, 1.0)] {
                     lp.galley(pos2 + Vec2::new(dx, dy), row.main.clone(), with_a(hi, 0.22 * row.e));
                 }
-                // 卡拉 OK:依這句的進度由左到右填上強調色
                 lp.galley(pos2, row.main.clone(), with_a(Color32::from_gray(215), 1.0));
                 let t0 = lyr.lines[i].0;
-                let t1 = lyr.lines.get(i + 1).map(|l| l.0).unwrap_or(t0 + 5.0).max(t0 + 0.1);
+                let end_t = lyr.ends.get(i).copied().filter(|&e| e > t0);
+                let t1 = end_t.unwrap_or_else(|| lyr.lines.get(i + 1).map(|l| l.0).unwrap_or(t0 + 5.0)).max(t0 + 0.1);
                 let prog = if Some(i) == cur { ((pos - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32 } else if cur.is_some_and(|c| i < c) { 1.0 } else { 0.0 };
                 let gr = row.main.rect.translate(pos2.to_vec2());
                 let clip = Rect::from_min_max(gr.min, Pos2::new(gr.min.x + gr.width() * prog, gr.max.y)).intersect(area);
@@ -1108,9 +1444,15 @@ impl App {
             } else {
                 lp.galley(pos2, row.main.clone(), col);
             }
+            let mut sub_y = top + row.main.size().y + 2.0;
+            if let Some(rm) = &row.roman {
+                let rc = lerp_color(with_a(rest, 0.65 * fade_rest), with_a(Color32::from_gray(225), 0.78), row.e * 0.85);
+                lp.galley(Pos2::new(x, sub_y), rm.clone(), rc);
+                sub_y += rm.size().y + 2.0;
+            }
             if let Some(tr) = &row.tr {
                 let tc = lerp_color(with_a(rest, 0.8 * fade_rest), with_a(hi, 0.85), row.e * 0.8);
-                lp.galley(Pos2::new(x, top + row.main.size().y + 2.0), tr.clone(), tc);
+                lp.galley(Pos2::new(x, sub_y), tr.clone(), tc);
             }
         }
     }
@@ -1180,6 +1522,64 @@ pub fn audio_layout(r: Rect, margin_pct: Option<f32>) -> (Rect, Rect) {
     }
 }
 
+/// 迷你模式的精簡版面:縮小留白與封面佔比,把寬度與高度盡量留給歌詞
+pub fn audio_layout_mini(r: Rect) -> (Rect, Rect) {
+    let (w, h) = (r.width(), r.height());
+    if w >= h * 1.15 {
+        let margin = 12.0f32.min(w * 0.04);
+        let gap = 14.0f32.min(w * 0.04);
+        let side = (h * 0.62).min(w * 0.28).max(40.0);
+        let cover = Rect::from_min_size(Pos2::new(r.min.x + margin, r.center().y - side / 2.0), Vec2::splat(side));
+        let text_x = cover.max.x + gap;
+        let text_w = (r.max.x - margin - text_x).max(100.0);
+        let text = Rect::from_min_max(Pos2::new(text_x, r.min.y + 10.0), Pos2::new(text_x + text_w, r.max.y - 10.0));
+        (cover, text)
+    } else {
+        let side = (w * 0.38).min(h * 0.30).max(40.0);
+        let cover = Rect::from_min_size(Pos2::new(r.center().x - side / 2.0, r.min.y + 8.0), Vec2::splat(side));
+        let margin = 10.0f32;
+        let text = Rect::from_min_max(Pos2::new(r.min.x + margin, cover.max.y + 8.0), Pos2::new(r.max.x - margin, r.max.y - 8.0));
+        (cover, text)
+    }
+}
+
+/// 估算一行歌詞的視覺寬度(以全形 em 為單位)
+fn est_line_ems(s: &str) -> f32 {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_whitespace() {
+                0.35
+            } else if c.is_ascii() {
+                0.56
+            } else {
+                1.0
+            }
+        })
+        .sum()
+}
+
+/// 迷你模式自適應歌詞字級(回傳 `(base, big)`,量化至 0.5 pt):
+/// - 依目前與下一句歌詞長度、歌詞區寬高動態調整,盡量單行完整容納目前這句
+/// - 很長的句子允許換成 2 行,絕不小於清晰可讀下限(`big >= 13.0 px`, `base >= 11.5 px`)
+pub fn mini_lyric_sizes(area: Rect, cur_txt: &str, next_txt: &str, user_base: f32, user_scale: f32) -> (f32, f32) {
+    const MIN_ACTIVE: f32 = 13.0;
+    const MIN_BASE: f32 = 11.5;
+    let scale = user_scale.clamp(1.0, 1.25);
+    let max_active = (user_base * user_scale).min((area.height() * 0.28).clamp(15.0, 22.0)).max(MIN_ACTIVE);
+    let ems = est_line_ems(cur_txt).max(est_line_ems(next_txt) * 0.85).max(4.0);
+    let w = area.width().max(80.0);
+    // 優先單行完整容納;若單行會小於 MIN_ACTIVE,改以 2 行換行空間計算並維持 >= MIN_ACTIVE
+    let one_line = (w * 0.94) / ems;
+    let fitted = if one_line >= MIN_ACTIVE {
+        one_line
+    } else {
+        ((w * 1.85) / ems).max(MIN_ACTIVE)
+    };
+    let big = ((fitted.clamp(MIN_ACTIVE, max_active)) * 2.0).round() / 2.0;
+    let base = (((big / scale).clamp(MIN_BASE, big)) * 2.0).round() / 2.0;
+    (base, big)
+}
+
 /// 沒有封面時的音符圖示
 fn draw_note(p: &egui::Painter, r: Rect, box_bg: Color32) {
     p.rect_filled(r, 12.0, box_bg);
@@ -1245,6 +1645,12 @@ mod tests {
         let l = parse_lrc("[offset:+500]\n[00:10.00]<00:10.00>Hel<00:10.40>lo <b>x</b>\n[00:00.20]a").unwrap();
         assert_eq!(l.lines[0], (0.0, "a".to_string()));
         assert_eq!(l.lines[1], (9.5, "Hello <b>x</b>".to_string()));
+        assert!(l.has_word_sync());
+        assert_eq!(l.words[1].len(), 2);
+        assert_eq!(l.words[1][0].text, "Hel");
+        assert!((l.words[1][0].start - 9.5).abs() < 1e-6);
+        assert!((l.words[1][0].end - 9.9).abs() < 1e-6);
+        assert_eq!(l.words[1][1].text, "lo <b>x</b>");
     }
 
     #[test]
@@ -1314,5 +1720,23 @@ mod tests {
         let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 800.0));
         let (c, t) = audio_layout(r, Some(10.0));
         assert!((c.min.x - 160.0).abs() < 0.5 && (1600.0 - t.max.x - 160.0).abs() < 0.5, "{c:?} {t:?}");
+    }
+
+    #[test]
+    fn mini_lyrics_adaptive_size_and_floor() {
+        let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 140.0));
+        // 短句 / 中等句:單行可容納且清晰可讀
+        let (b1, big1) = mini_lyric_sizes(small, "告白氣球飄在空中", "下一句", 24.0, 1.3);
+        assert!(big1 >= 13.0 && big1 <= 22.0 && b1 >= 11.5 && b1 <= big1, "b1={b1} big1={big1}");
+        // 超長句:不縮到看不見,維持 >= 13.0 px 可讀下限
+        let (b2, big2) = mini_lyric_sizes(small, "這是一句非常非常非常非常長到不可能單行塞進迷你視窗的歌詞句子", "", 24.0, 1.3);
+        assert!(big2 >= 13.0 && b2 >= 11.5, "b2={b2} big2={big2}");
+        // 較大的迷你視窗允許更大字級
+        let larger = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 240.0));
+        let (_, big_lg) = mini_lyric_sizes(larger, "We're no strangers to love", "", 24.0, 1.3);
+        assert!(big_lg >= big1, "big_lg={big_lg} big1={big1}");
+        // 迷你版面封面與文字區都在視窗範圍內
+        let (c, t) = audio_layout_mini(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 270.0)));
+        assert!(c.min.x >= 0.0 && t.max.x <= 480.0 && t.width() > 260.0, "c={c:?} t={t:?}");
     }
 }

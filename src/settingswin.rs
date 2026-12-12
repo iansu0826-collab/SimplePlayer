@@ -1661,6 +1661,7 @@ impl App {
             ui.horizontal(|ui| {
                 let mut on = enabled.contains(src);
                 let label = match src {
+                    Source::BetterLyrics => format!("{}  {}", src.name(), t!("(TTML 逐字同步 / Unison)", "(TTML word-synced / Unison)")),
                     Source::Lrclib => format!("{}  (lrclib.net)", src.name()),
                     _ => format!("{}  {}", src.name(), t!("(非官方介面)", "(unofficial API)")),
                 };
@@ -1689,6 +1690,60 @@ impl App {
         if ui.checkbox(&mut tt, t!("簡體歌詞轉成繁體顯示", "Show Simplified Chinese lyrics in Traditional")).changed() {
             self.settings.lyr_to_trad = tt;
             self.settings.save();
+        }
+        // Better Lyrics 進階設定(選填:自訂 API 位址與 API 金鑰)
+        if enabled.contains(&Source::BetterLyrics) {
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(t!("Better Lyrics API 設定(選填)", "Better Lyrics API settings (optional)"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(t!("API 位址", "API URL"));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.bl_api_url)
+                                .desired_width(240.0)
+                                .hint_text(crate::lyrics::betterlyrics::DEFAULT_API_BASE),
+                        );
+                        if r.changed() {
+                            self.settings_dirty = Some(Instant::now());
+                            self.sync_better_lyrics_config();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let has_key = !self.settings.bl_api_key.is_empty();
+                        ui.label(t!("API 金鑰", "API key"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.audio.bl_key_input)
+                                .password(true)
+                                .desired_width(180.0)
+                                .hint_text(if has_key { t!("(已加密保存)", "(saved & encrypted)") } else { t!("未快取歌曲才需要", "Only for uncached songs") }),
+                        );
+                        if ui.small_button(t!("儲存", "Save")).clicked() {
+                            if let Some(sealed) = crate::translate::seal_secret(&self.audio.bl_key_input) {
+                                self.settings.bl_api_key = sealed;
+                                self.audio.bl_key_input.clear();
+                                self.settings.save();
+                                self.sync_better_lyrics_config();
+                                self.osd(t!("已保存 Better Lyrics API 金鑰", "Saved Better Lyrics API key"));
+                            } else {
+                                self.osd(t!("API 金鑰格式不正確", "Invalid API key format"));
+                            }
+                        }
+                        if has_key && ui.small_button(t!("清除", "Clear")).clicked() {
+                            self.settings.bl_api_key.clear();
+                            self.settings.save();
+                            self.sync_better_lyrics_config();
+                            self.osd(t!("已清除 Better Lyrics API 金鑰", "Cleared Better Lyrics API key"));
+                        }
+                    });
+                    crate::ui_kit::note(
+                        ui,
+                        t!(
+                            "預設會查詢 Unison 社群詞庫與 lyrics-api.boidu.dev(已快取歌曲免金鑰)。若有自架 better-lyrics/api 或官方金鑰可填於此。",
+                            "Queries Unison and lyrics-api.boidu.dev by default (cached songs need no key). Optional for self-hosted servers or uncached songs."
+                        ),
+                    );
+                });
         }
     }
 
@@ -1741,8 +1796,15 @@ impl App {
         });
         ui.horizontal(|ui| {
             dirty |= ui.checkbox(&mut self.settings.lyr_translation, t!("顯示翻譯(有的話)", "Show translation (when available)")).changed();
+            dirty |= ui.checkbox(&mut self.settings.lyr_romanize, t!("顯示羅馬拼音(日 / 韓文或 TTML)", "Show romanization (JA / KO or TTML)")).changed();
             dirty |= ui.checkbox(&mut self.settings.lyr_wrap, t!("長句換行", "Wrap long lines")).changed();
         });
+        dirty |= ui
+            .checkbox(
+                &mut self.settings.lyr_auto_translate,
+                t!("外語歌詞沒有附翻譯時自動翻譯成繁體中文", "Auto-translate foreign lyrics when no translation is included"),
+            )
+            .changed();
         let family = if self.lyr_font_loaded.is_some() { egui::FontFamily::Name("lyrics".into()) } else { egui::FontFamily::Proportional };
         let [r, g, b] = self.settings.lyr_color;
         let (desired, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width().min(420.0), self.settings.lyr_size * self.settings.lyr_scale * 2.6 + 16.0), egui::Sense::hover());

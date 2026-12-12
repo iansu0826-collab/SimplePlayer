@@ -343,14 +343,18 @@ impl App {
         }
     }
 
-    /// 視窗看不到(最小化 / 被遮住)時 `ui` 不會執行,mpv 的畫面沒人取走:
+    /// 視窗看不到(最小化 / 被遮住 / 背景未執行 GL 繪製)時 `ui` 或繪製回呼不會執行,mpv 的畫面沒人取走:
     /// 播放中 mpv 會自己丟格,但檔案結尾會一直等最後一格「顯示」,停在結尾前不動(不會接下一個,
-    /// 視窗叫回來時又被當成串流中斷而重連)。這裡把畫面取走但不繪製;重新顯示時再畫一次目前的畫面
+    /// 視窗叫回來時才繼續或被當成串流中斷而重連)。這裡把畫面取走但不繪製;重新顯示時再畫一次目前的畫面
     pub(crate) fn skip_hidden_frames(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+        let hidden = ctx.input(|i| {
+            let vp = i.viewport();
+            vp.visible() == Some(false) || vp.minimized == Some(true) || vp.occluded == Some(true)
+        });
+        let st = self.gl.lock().unwrap();
+        if !hidden && st.last_paint.elapsed() < Duration::from_millis(250) {
             return;
         }
-        let st = self.gl.lock().unwrap();
         let Some(render) = st.render.as_ref() else { return };
         if render.update_flags() & mpv::RENDER_UPDATE_FRAME != 0 {
             let _ = render.skip_frame(st.fbo.0.get() as i32, st.size.0, st.size.1);

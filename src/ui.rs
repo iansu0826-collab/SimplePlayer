@@ -276,6 +276,7 @@ impl App {
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             let mut st = gl_state.lock().unwrap();
+            st.last_paint = Instant::now();
             if st.size != (pw, ph) {
                 alloc_texture(gl, st.tex, pw, ph, st.fmt);
                 st.size = (pw, ph);
@@ -560,9 +561,10 @@ impl eframe::App for App {
         self.remote_tick(&ctx);
         self.wt_tick(&ctx);
         self.retry_tick(&ctx);
-        // 緩衝中畫面暫停推進:全螢幕控制列隱藏或視窗閒置時也要定期喚醒以執行卡住看門狗與統計
-        if self.st.loaded && self.st.buffering && !self.st.paused {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        // 播放中定期喚醒 logic():視窗被遮住 / 最小化或緩衝時 eframe 可能不跑 ui()/GL 繪製,
+        // 仍要定期執行 skip_hidden_frames()、卡住看門狗與預載/接續下一首,避免停在歌曲結尾
+        if self.st.loaded && !self.st.paused {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         // 每秒:預先解析上一部 / 下一部、把下一部排進 mpv 的清單、串流監控與看門狗
         if self.prefetch_tick.elapsed() >= Duration::from_secs(1) {

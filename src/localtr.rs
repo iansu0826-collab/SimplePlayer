@@ -539,6 +539,20 @@ pub fn translate_lines(cpu_only: bool, lang: &str, asr: bool, lines: &[String], 
     translate_batch(port, &key, lang, asr, lines, context)
 }
 
+/// 批次翻譯多行文字(供歌詞自動翻譯使用)
+pub fn translate_lyrics_lines(lines: &[String], lang: &str, cpu_only: bool) -> Result<Vec<String>, String> {
+    let _guard = JOB_LOCK.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
+    let (port, key) = ensure_server(cpu_only)?;
+    let mut out = Vec::with_capacity(lines.len());
+    let mut ctx: Vec<String> = Vec::new();
+    for chunk in lines.chunks(12) {
+        let res = translate_batch(port, &key, lang, false, chunk, &ctx)?;
+        out.extend(res);
+        ctx = chunk[chunk.len().saturating_sub(4)..].to_vec();
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // 字幕檔翻譯(從播放位置開始、邊翻邊更新)
 // ---------------------------------------------------------------------------

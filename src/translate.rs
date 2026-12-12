@@ -87,6 +87,22 @@ pub fn open_key(sealed: &str) -> Option<String> {
     let k = String::from_utf8(dpapi::unprotect(&unhex(sealed)?)?).ok()?;
     valid_key(&k).then_some(k)
 }
+/// 通用金鑰加密(DPAPI,用於 Better Lyrics API 等第三方金鑰)
+pub fn seal_secret(secret: &str) -> Option<String> {
+    let s = secret.trim();
+    if s.is_empty() || s.len() > 256 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    dpapi::protect(s.as_bytes()).map(|b| hex(&b))
+}
+/// 通用金鑰解密
+pub fn open_secret(sealed: &str) -> Option<String> {
+    if sealed.is_empty() {
+        return None;
+    }
+    let s = String::from_utf8(dpapi::unprotect(&unhex(sealed)?)?).ok()?;
+    (!s.is_empty() && !s.chars().any(|c| c.is_control())).then_some(s)
+}
 /// Google API 金鑰的格式(英數、- 與 _,長度合理);也避免把換行等字元帶進 HTTP 標頭
 pub fn valid_key(k: &str) -> bool {
     (20..=100).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -304,6 +320,28 @@ fn agent() -> ureq::Agent {
 pub fn test_key(key: &str) -> Result<String, String> {
     let r = google_batch(&agent(), key, "en", &["Hello, this is a subtitle translation test.".to_string()])?;
     Ok(r.into_iter().next().unwrap_or_default())
+}
+
+/// 批次翻譯多行文字(供歌詞自動翻譯使用)
+pub fn translate_lines(lines: &[String], source: &str, key: &str) -> Result<Vec<String>, String> {
+    let agent = agent();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut batch: Vec<String> = Vec::new();
+    let mut chars = 0;
+    for t in lines {
+        let n = t.chars().count();
+        if !batch.is_empty() && (batch.len() >= BATCH_SEGMENTS || chars + n > BATCH_CHARS) {
+            out.extend(google_batch(&agent, key, source, &batch)?);
+            batch.clear();
+            chars = 0;
+        }
+        chars += n;
+        batch.push(t.clone());
+    }
+    if !batch.is_empty() {
+        out.extend(google_batch(&agent, key, source, &batch)?);
+    }
+    Ok(out)
 }
 
 /// 翻譯一個字幕檔,寫到快取並回傳路徑(已有快取就直接用)

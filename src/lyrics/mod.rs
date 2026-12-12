@@ -1,17 +1,20 @@
-//! 線上歌詞(1.3.0 起有多個來源):
+//! 線上歌詞(多來源):
+//! - Better Lyrics(better-lyrics.boidu.dev + Unison 社群詞庫,支援 TTML 逐字同步歌詞)
 //! - LRCLIB(lrclib.net,開放的歌詞資料庫)
-//! - 網易雲音樂、酷狗、QQ 音樂:非官方的公開介面,免註冊;隨時可能改版失效,失敗的來源直接略過。
+//! - 網易雲音樂、酷狗:非官方的公開介面,免註冊;隨時可能改版失效,失敗的來源直接略過。
 //!
 //! 流程:各來源同時搜尋 → 依長度差、歌名 / 演出者相似度、是否有時間標記與使用者排的來源順序評分 →
 //! 依分數取歌詞,第一個有同步歌詞的就用。所有候選都保留,讓使用者在「歌詞來源」視窗換一個;
 //! 使用者選過的(來源 + 編號 + 時間微調)記在 lyrics_choice.json(最多 2000 首)。
-//! 中文歌名會先轉成簡體再查(這些服務以簡體為主),查到的簡體歌詞可轉回繁體顯示。
+//! 中文歌名會先轉成簡體再查(網易雲 / 酷狗以簡體為主),查到的簡體歌詞可轉回繁體顯示。
 
+pub mod betterlyrics;
 mod kugou;
 mod lrclib;
 mod netease;
-mod qq;
 mod query;
+pub mod romanize;
+pub mod ttml;
 
 pub use query::{clean_uploader, Query};
 use serde::{Deserialize, Serialize};
@@ -24,21 +27,21 @@ pub const MAX_DUR_DIFF: f64 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
+    BetterLyrics,
     Lrclib,
     Netease,
     Kugou,
-    Qq,
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [Source::Lrclib, Source::Netease, Source::Qq, Source::Kugou];
+    pub const ALL: [Source; 4] = [Source::BetterLyrics, Source::Lrclib, Source::Netease, Source::Kugou];
 
     pub fn id(self) -> &'static str {
         match self {
+            Source::BetterLyrics => "betterlyrics",
             Source::Lrclib => "lrclib",
             Source::Netease => "netease",
             Source::Kugou => "kugou",
-            Source::Qq => "qq",
         }
     }
 
@@ -48,16 +51,16 @@ impl Source {
 
     pub fn name(self) -> &'static str {
         match self {
+            Source::BetterLyrics => "Better Lyrics",
             Source::Lrclib => "LRCLIB",
             Source::Netease => t!("網易雲音樂", "NetEase"),
             Source::Kugou => t!("酷狗", "Kugou"),
-            Source::Qq => t!("QQ 音樂", "QQ Music"),
         }
     }
 
     /// 要不要先把歌名轉成簡體
     fn wants_simplified(self) -> bool {
-        self != Source::Lrclib
+        matches!(self, Source::Netease | Source::Kugou)
     }
 }
 
@@ -89,6 +92,8 @@ impl Candidate {
 /// 下載到的歌詞
 #[derive(Debug, Clone, PartialEq)]
 pub enum Found {
+    /// TTML XML(支援逐字同步、內嵌翻譯與羅馬拼音)
+    Ttml(String),
     /// LRC 文字與翻譯(LRC)
     Synced(String, Option<String>),
     /// 沒有時間標記的歌詞
@@ -100,7 +105,7 @@ pub enum Found {
 
 impl Found {
     pub fn is_synced(&self) -> bool {
-        matches!(self, Found::Synced(..))
+        matches!(self, Found::Ttml(_) | Found::Synced(..))
     }
 }
 
@@ -108,7 +113,7 @@ impl Found {
 
 fn user_agent(src: Source) -> String {
     match src {
-        Source::Lrclib => format!("SimplePlayer v{} (https://github.com/iansu0826-collab/SimplePlayer)", env!("CARGO_PKG_VERSION")),
+        Source::Lrclib | Source::BetterLyrics => format!("SimplePlayer v{} (https://github.com/iansu0826-collab/SimplePlayer)", env!("CARGO_PKG_VERSION")),
         // 這幾個服務會擋看起來不像瀏覽器的請求
         _ => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36".into(),
     }
@@ -129,10 +134,6 @@ fn read_body(mut r: ureq::http::Response<ureq::Body>) -> Result<Option<String>, 
 /// GET:200 → 內容;404 → None;其他 → 錯誤
 fn get(src: Source, req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Option<String>, String> {
     read_body(req.header("User-Agent", &user_agent(src)).call().map_err(|e| e.to_string())?)
-}
-
-fn post_json(src: Source, req: ureq::RequestBuilder<ureq::typestate::WithBody>, body: &str) -> Result<Option<String>, String> {
-    read_body(req.header("User-Agent", &user_agent(src)).header("Content-Type", "application/json").send(body).map_err(|e| e.to_string())?)
 }
 
 // ---- 繁簡 ------------------------------------------------------------------
@@ -225,12 +226,16 @@ pub fn score(q: &Query, c: &Candidate, rank: usize) -> Option<f64> {
 
 /// 搜尋一個來源
 pub fn search(src: Source, q: &Query) -> Result<Vec<Candidate>, String> {
-    let q = if src.wants_simplified() { Query { title: to_simplified(&q.title), artist: to_simplified(&q.artist), album: to_simplified(&q.album), dur: q.dur } } else { q.clone() };
+    let q = if src.wants_simplified() {
+        Query { title: to_simplified(&q.title), artist: to_simplified(&q.artist), album: to_simplified(&q.album), dur: q.dur, video_id: q.video_id.clone() }
+    } else {
+        q.clone()
+    };
     let mut list = match src {
+        Source::BetterLyrics => betterlyrics::search(&q),
         Source::Lrclib => lrclib::search(&q),
         Source::Netease => netease::search(&q),
         Source::Kugou => kugou::search(&q),
-        Source::Qq => qq::search(&q),
     }?;
     list.truncate(30);
     for c in &mut list {
@@ -245,10 +250,10 @@ pub fn fetch(c: &Candidate) -> Result<Found, String> {
         return Ok(f.clone());
     }
     match c.src() {
+        Source::BetterLyrics => betterlyrics::fetch(c),
         Source::Lrclib => lrclib::fetch(c),
         Source::Netease => netease::fetch(c),
         Source::Kugou => kugou::fetch(c),
-        Source::Qq => qq::fetch(c),
     }
 }
 
@@ -288,7 +293,7 @@ pub fn search_all(q: &Query, sources: &[Source], fetch_best: bool) -> Outcome {
         let mut instrumental = None;
         for (i, (c, _)) in out.candidates.iter().enumerate().take(4) {
             match fetch(c) {
-                Ok(f @ Found::Synced(..)) => {
+                Ok(f @ (Found::Ttml(_) | Found::Synced(..))) => {
                     out.chosen = Some((i, f));
                     break;
                 }
@@ -380,8 +385,8 @@ pub fn sources_from(ids: &[String]) -> Vec<Source> {
     out
 }
 
-/// HTML 實體(QQ 音樂的歌詞有時會用)
-fn unescape_html(s: &str) -> String {
+/// HTML / XML 實體解碼
+pub(crate) fn unescape_html(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -428,7 +433,7 @@ mod tests {
     use super::*;
 
     fn q(t: &str, a: &str, d: f64) -> Query {
-        Query { title: t.into(), artist: a.into(), album: String::new(), dur: d }
+        Query { title: t.into(), artist: a.into(), album: String::new(), dur: d, video_id: String::new() }
     }
     fn c(src: Source, t: &str, a: &str, d: f64, synced: Option<bool>) -> Candidate {
         Candidate { source: Some(src), title: t.into(), artist: a.into(), dur: d, synced, ..Default::default() }
@@ -448,7 +453,7 @@ mod tests {
     fn ranking() {
         let query = q("告白氣球", "周杰倫", 215.0);
         let good = c(Source::Kugou, "告白气球", "周杰伦", 215.0, None);
-        let live = c(Source::Qq, "告白气球", "周杰伦", 264.0, Some(true));
+        let live = c(Source::BetterLyrics, "告白气球", "周杰伦", 264.0, Some(true));
         let cover = c(Source::Netease, "告白气球（原版）", "沈幼楚", 214.0, None);
         let other = c(Source::Netease, "晴天", "周杰伦", 215.0, None);
         assert!(score(&query, &live, 0).is_none(), "duration too different");
@@ -456,7 +461,7 @@ mod tests {
         assert!(score(&query, &good, 3).unwrap() > score(&query, &cover, 1).unwrap());
         // 同一首:使用者排在前面的來源分數較高
         let a = score(&query, &c(Source::Lrclib, "告白氣球", "周杰倫", 215.0, Some(true)), 0).unwrap();
-        let b = score(&query, &c(Source::Qq, "告白氣球", "周杰倫", 215.0, Some(true)), 2).unwrap();
+        let b = score(&query, &c(Source::BetterLyrics, "告白氣球", "周杰倫", 215.0, Some(true)), 2).unwrap();
         assert!(a > b);
         // 純文字的扣分
         assert!(score(&query, &c(Source::Lrclib, "告白氣球", "周杰倫", 215.0, Some(false)), 0).unwrap() < b);
@@ -473,7 +478,9 @@ mod tests {
         let ch = Choice { src: "kugou".into(), id: "1".into(), extra: "AK".into(), ..Default::default() };
         assert_eq!(ch.candidate().unwrap().src(), Source::Kugou);
         assert!(Choice { src: "nope".into(), ..Default::default() }.candidate().is_none());
-        assert_eq!(sources_from(&["qq".into(), "x".into(), "qq".into(), "lrclib".into()]), vec![Source::Qq, Source::Lrclib]);
+        // 舊版設定裡的 qq 已移除,應被自動忽略
+        assert_eq!(sources_from(&["betterlyrics".into(), "qq".into(), "x".into(), "betterlyrics".into(), "lrclib".into()]), vec![Source::BetterLyrics, Source::Lrclib]);
+        assert!(Source::from_id("qq").is_none());
     }
 
     /// 連網測試(cargo test live_lookup -- --ignored --nocapture)

@@ -26,7 +26,6 @@ pub const EFFECTS: &[(&str, &str, &str)] = &[
     ("cover", "模糊封面", "Blurred cover"),
 ];
 
-#[derive(Default)]
 pub struct MusicBg {
     /// 動畫時間(乘上速度累加,改速度不會跳)
     t: f64,
@@ -49,9 +48,48 @@ pub struct MusicBg {
     grab_at: Option<Instant>,
     /// 「模糊封面」用的小貼圖與它的邊長
     tex: Option<(egui::TextureHandle, usize)>,
+    /// 即時音訊頻譜分析器(僅「聲波條」模式使用)
+    spectrum: Option<crate::spectrum::SpectrumHandle>,
+    /// 平滑後的 48 頻段高度(0..1)與峰值頂點(0..1)
+    bars: [f32; crate::spectrum::BANDS],
+    peaks: [f32; crate::spectrum::BANDS],
+    /// 目前是否收到即時頻譜資料
+    has_spectrum: bool,
+}
+
+impl Default for MusicBg {
+    fn default() -> Self {
+        Self {
+            t: 0.0,
+            last: None,
+            level: 0.0,
+            beat: 0.0,
+            slow: 0.0,
+            raw: 0.0,
+            raw_peak: 0.0,
+            meta_pending: None,
+            meta_last: None,
+            cover_px: None,
+            palette: Vec::new(),
+            grab_for: None,
+            grab_tries: 0,
+            grab_at: None,
+            tex: None,
+            spectrum: None,
+            bars: [0.0; crate::spectrum::BANDS],
+            peaks: [0.0; crate::spectrum::BANDS],
+            has_spectrum: false,
+        }
+    }
 }
 
 impl MusicBg {
+    /// 停用即時頻譜擷取(離開音樂畫面或切換到其他背景效果時呼叫)
+    pub fn stop_spectrum(&mut self) {
+        self.spectrum = None;
+        self.has_spectrum = false;
+    }
+
     /// 換了一首
     pub fn reset_track(&mut self) {
         self.cover_px = None;
@@ -247,6 +285,7 @@ impl App {
         let effect = self.settings.mbg_effect.clone();
         let p = ui.painter_at(rect);
         if effect == "off" {
+            self.audio.bg.stop_spectrum();
             if cover.is_none() {
                 p.rect_filled(rect, 0.0, Color32::from_rgb(14, 15, 19));
             }
@@ -260,6 +299,11 @@ impl App {
             self.audio.bg.t += (dt * self.settings.mbg_speed) as f64;
         }
         self.music_bg_levels(dt, playing);
+        if effect == "bars" {
+            self.music_bg_spectrum(dt, playing);
+        } else {
+            self.audio.bg.stop_spectrum();
+        }
         if cover.is_some() {
             self.music_bg_grab();
         }
@@ -299,25 +343,48 @@ impl App {
                 }
             }
             "bars" => {
-                radial(&mut mesh, center, big * 0.55, with_alpha(pal[0], 0.35 + 0.25 * lv));
-                let n = 48;
+                let n = crate::spectrum::BANDS;
+                let bass: f32 = if bg.has_spectrum {
+                    bg.bars[..8].iter().sum::<f32>() / 8.0
+                } else {
+                    lv
+                };
+                radial(&mut mesh, center, big * (0.50 + 0.12 * bass), with_alpha(pal[0], 0.30 + 0.30 * bass));
                 let bw = w / n as f32;
                 for i in 0..n {
                     let fi = i as f32;
-                    let wave = 0.5 + 0.5 * (fi * 0.55 + t * 3.1).sin() * (fi * 0.23 - t * 1.7).cos();
-                    let jitter = hash01(i as u32, (t * 8.0) as u32) * 0.25;
-                    let hgt = h * (0.06 + (0.12 + 0.55 * lv + 0.2 * beat) * (wave * 0.8 + jitter));
+                    let amp = if bg.has_spectrum {
+                        bg.bars[i]
+                    } else {
+                        let wave = 0.5 + 0.5 * (fi * 0.55 + t * 3.1).sin() * (fi * 0.23 - t * 1.7).cos();
+                        let jitter = hash01(i as u32, (t * 8.0) as u32) * 0.25;
+                        ((0.12 + 0.55 * lv + 0.2 * beat) * (wave * 0.8 + jitter)).clamp(0.0, 1.0)
+                    };
+                    let hgt = h * (0.025 + 0.68 * amp);
                     let x = rect.min.x + fi * bw;
                     let col = pal[i * pal.len() / n];
-                    let r = Rect::from_min_max(Pos2::new(x + bw * 0.18, rect.max.y - hgt), Pos2::new(x + bw * 0.82, rect.max.y));
-                    // 底部亮、頂端透明的長條
+                    let r = Rect::from_min_max(Pos2::new(x + bw * 0.16, rect.max.y - hgt), Pos2::new(x + bw * 0.84, rect.max.y));
+                    // 底部較亮、頂端柔和漸層的頻譜長條
                     let base = mesh.vertices.len() as u32;
-                    let (top, bot) = (with_alpha(col, 0.05 + 0.2 * blur), with_alpha(col, 0.75));
+                    let (top, bot) = (with_alpha(col, 0.28 + 0.35 * amp + 0.15 * blur), with_alpha(col, 0.82));
                     for (pos, c) in [(r.left_top(), top), (r.right_top(), top), (r.right_bottom(), bot), (r.left_bottom(), bot)] {
                         mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color: c });
                     }
                     mesh.add_triangle(base, base + 1, base + 2);
                     mesh.add_triangle(base, base + 2, base + 3);
+                    // 頻譜峰值頂點(微幅滯留再緩慢落下)
+                    if bg.has_spectrum && bg.peaks[i] > 0.02 {
+                        let py = rect.max.y - h * (0.025 + 0.68 * bg.peaks[i]);
+                        let cap_h = (h * 0.008).clamp(2.0, 4.0);
+                        let cap = Rect::from_min_max(Pos2::new(r.min.x, (py - cap_h).max(rect.min.y)), Pos2::new(r.max.x, py));
+                        let cap_col = with_alpha(col, 0.85);
+                        let cb = mesh.vertices.len() as u32;
+                        for pos in [cap.left_top(), cap.right_top(), cap.right_bottom(), cap.left_bottom()] {
+                            mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color: cap_col });
+                        }
+                        mesh.add_triangle(cb, cb + 1, cb + 2);
+                        mesh.add_triangle(cb, cb + 2, cb + 3);
+                    }
                 }
             }
             "cover" if self.audio.bg.cover_px.is_some() => {
@@ -395,6 +462,44 @@ impl App {
             bg.beat = 1.0;
         }
         bg.beat = (bg.beat - dt * 3.0).max(0.0);
+    }
+
+    /// 讀取即時 48 頻段 FFT 頻譜並做平滑與峰值衰減
+    fn music_bg_spectrum(&mut self, dt: f32, playing: bool) {
+        let want = playing && self.st.loaded;
+        let bg = &mut self.audio.bg;
+        if want && bg.spectrum.is_none() {
+            bg.spectrum = Some(crate::spectrum::SpectrumHandle::start());
+        }
+        let mut raw = [0.0f32; crate::spectrum::BANDS];
+        let live = if want {
+            bg.spectrum.as_ref().is_some_and(|h| h.read(&mut raw))
+        } else {
+            false
+        };
+        if live {
+            bg.has_spectrum = true;
+        }
+        // 相鄰頻段輕微平滑(保留頻譜細節同時減少孤立尖刺)
+        let n = crate::spectrum::BANDS;
+        let atk = 1.0 - (-dt * 26.0).exp();
+        let dec = 1.0 - (-dt * 8.0).exp();
+        for i in 0..n {
+            let target = if live {
+                let prev = raw[i.saturating_sub(1)];
+                let next = raw[(i + 1).min(n - 1)];
+                (prev * 0.15 + raw[i] * 0.70 + next * 0.15).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let k = if target > bg.bars[i] { atk } else { dec };
+            bg.bars[i] += (target - bg.bars[i]) * k;
+            if bg.bars[i] >= bg.peaks[i] {
+                bg.peaks[i] = bg.bars[i];
+            } else {
+                bg.peaks[i] = (bg.peaks[i] - dt * 0.42).max(bg.bars[i]);
+            }
+        }
     }
 
     /// 有封面:每首抓一次(最多試 3 次,間隔 1 秒)

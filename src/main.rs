@@ -43,6 +43,7 @@ mod tracks;
 mod yt;
 mod quality;
 mod screen;
+mod spectrum;
 mod png;
 mod winhook;
 mod smtc;
@@ -436,6 +437,8 @@ struct GlState {
     size: (i32, i32),
     dump: Option<PathBuf>,
     fmt: gfxplan::FboFmt,
+    /// 最近一次執行 GL 繪製回呼的時間(用來判斷視窗被遮住或背景沒在畫畫面時,主動抽走 mpv 待顯示的最後一格)
+    last_paint: Instant,
 }
 unsafe impl Send for GlState {}
 
@@ -1026,6 +1029,7 @@ impl App {
             size: (16, 16),
             dump: None,
             fmt: fbo_fmt,
+            last_paint: Instant::now(),
         }));
 
         for (id, name, fmt) in [

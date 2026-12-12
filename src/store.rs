@@ -242,12 +242,17 @@ pub struct Settings {
     /// YouTube Music(music.youtube.com)的網址也用音樂畫面
     #[serde(default = "default_true")]
     pub ytmusic_view: bool,
-    /// 線上歌詞的來源(依優先順序;只列出啟用的):lrclib / netease / qq / kugou
+    /// 線上歌詞的來源(依優先順序;只列出啟用的):betterlyrics / lrclib / netease / kugou
     pub lyr_sources: Vec<String>,
     /// 線上找到的簡體歌詞轉成繁體顯示(中文介面)
     pub lyr_to_trad: bool,
+    /// Better Lyrics 自訂 API 位址(空 = 預設 https://lyrics-api.boidu.dev)與加密後的 API 金鑰
+    #[serde(default)]
+    pub bl_api_url: String,
+    #[serde(default)]
+    pub bl_api_key: String,
     /// 歌詞外觀:字級(px)、目前這句的放大倍數、字型(空 = 預設的中文字型)、
-    /// 動畫(none / smooth / fade / zoom / glow)、對齊(left / center)、目前這句的顏色、顯示翻譯、長句換行
+    /// 動畫(none / smooth / fade / zoom / glow)、對齊(left / center)、目前這句的顏色、顯示翻譯、顯示羅馬拼音、自動翻譯外語歌詞、長句換行
     pub lyr_size: f32,
     pub lyr_scale: f32,
     pub lyr_font: String,
@@ -255,6 +260,10 @@ pub struct Settings {
     pub lyr_align: String,
     pub lyr_color: [u8; 3],
     pub lyr_translation: bool,
+    #[serde(default = "default_true")]
+    pub lyr_romanize: bool,
+    #[serde(default)]
+    pub lyr_auto_translate: bool,
     pub lyr_wrap: bool,
     /// 音樂畫面的動態背景:效果(off / aurora / pulse / particles / bars / cover)、亮度、飽和度、
     /// 模糊、速度、隨音樂律動、顏色(cover / accent / custom)與自訂顏色
@@ -385,6 +394,8 @@ impl Default for Settings {
             ytmusic_view: true,
             lyr_sources: default_lyr_sources(),
             lyr_to_trad: true,
+            bl_api_url: String::new(),
+            bl_api_key: String::new(),
             lyr_size: 16.0,
             lyr_scale: 1.2,
             lyr_font: String::new(),
@@ -392,6 +403,8 @@ impl Default for Settings {
             lyr_align: "left".into(),
             lyr_color: [0xff, 0x45, 0x45],
             lyr_translation: true,
+            lyr_romanize: true,
+            lyr_auto_translate: false,
             lyr_wrap: true,
             mbg_effect: "aurora".into(),
             mbg_brightness: 0.6,
@@ -455,6 +468,8 @@ impl Settings {
             s.av1_mode = "auto".into();
         }
         s.avoid_av1 = s.av1_mode == "avoid";
+        // 已移除的 QQ 音樂來源直接濾掉
+        s.lyr_sources.retain(|id| id != "qq");
         s.sub_style.sanitize();
         crate::keymap::sanitize(&mut s.keymap);
         if !["pause", "quit"].contains(&s.sleep_action.as_str()) {
@@ -813,7 +828,7 @@ impl ResumeDb {
 }
 
 fn default_lyr_sources() -> Vec<String> {
-    ["lrclib", "netease", "qq", "kugou"].iter().map(|s| s.to_string()).collect()
+    ["betterlyrics", "lrclib", "netease", "kugou"].iter().map(|s| s.to_string()).collect()
 }
 
 fn default_pause() -> String {
