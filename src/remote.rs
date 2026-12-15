@@ -456,6 +456,7 @@ pub struct RemoteUi {
     err: String,
     /// 網址與它的 QR code
     qr: Option<(String, Vec<Vec<bool>>)>,
+    pub net: NetUi,
     last_push: Option<Instant>,
     /// 上次送出的清單版本(App::pl_rev)
     list_sig: Option<u64>,
@@ -463,6 +464,129 @@ pub struct RemoteUi {
     /// 上次送出的歌詞版本(App::remote_lyrics_sig)
     lyrics_sig: Option<u64>,
     lyrics_ver: u64,
+}
+
+/// 對外的位址與防火牆狀態(手機遙控與一起看的視窗共用)
+#[derive(Default)]
+pub struct NetUi {
+    pub addrs: Vec<crate::net::LanAddr>,
+    /// 使用者選的網卡(None = 自動);網卡不見時回到自動
+    pick: Option<String>,
+    last: Option<Instant>,
+    /// 上次檢查防火牆的網卡與時間
+    fw_asked: Option<(String, Instant)>,
+    fw: Arc<Mutex<FwShared>>,
+}
+
+#[derive(Default)]
+struct FwShared {
+    /// (網卡, 結果)
+    state: Option<(String, crate::firewall::State)>,
+    checking: bool,
+    /// 正在等使用者回應 UAC
+    asking: bool,
+}
+
+impl NetUi {
+    /// 目前使用的位址
+    pub fn current(&self) -> Option<&crate::net::LanAddr> {
+        self.addrs.iter().find(|a| self.pick.as_ref() == Some(&a.adapter)).or(self.addrs.first())
+    }
+
+    /// 重新讀取網路介面(視窗開著時每 3 秒一次,換網路、開關熱點會自動更新)
+    pub fn refresh(&mut self, force: bool) {
+        if force || self.last.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.last = Some(Instant::now());
+            self.addrs = crate::net::lan_addrs();
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_firewall(&mut self, wake: &Arc<dyn Fn() + Send + Sync>) {
+        let Some(adapter) = self.current().map(|a| a.adapter.clone()) else { return };
+        if self.fw_asked.as_ref().is_some_and(|(a, t)| *a == adapter && t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        {
+            let Ok(mut g) = self.fw.lock() else { return };
+            if g.checking || g.asking {
+                return;
+            }
+            g.checking = true;
+        }
+        self.fw_asked = Some((adapter.clone(), Instant::now()));
+        let (fw, wake) = (self.fw.clone(), wake.clone());
+        std::thread::spawn(move || {
+            let r = crate::firewall::check(&adapter);
+            dbg_t(&format!("firewall {adapter}: {r:?}"));
+            if let Ok(mut g) = fw.lock() {
+                g.checking = false;
+                g.state = r.ok().map(|s| (adapter, s));
+            }
+            wake();
+        });
+    }
+
+    /// 選擇網路(有多個時)與防火牆提示
+    pub fn ui(&mut self, ui: &mut egui::Ui, wake: &Arc<dyn Fn() + Send + Sync>) {
+        use crate::net::NetKind;
+        ui.ctx().request_repaint_after(Duration::from_secs(3));
+        let Some(cur) = self.current().cloned() else { return };
+        let label = |a: &crate::net::LanAddr| {
+            let name = match a.kind {
+                NetKind::Hotspot => t!("本機熱點", "PC hotspot").to_string(),
+                _ => a.name.clone(),
+            };
+            format!("{name} · {}", a.ip)
+        };
+        if self.addrs.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(t!("手機所在的網路", "Phone's network"));
+                egui::ComboBox::from_id_salt("lan_addr").width(210.0).truncate().selected_text(label(&cur)).show_ui(ui, |ui| {
+                    for a in &self.addrs {
+                        if ui.selectable_label(*a == cur, label(a)).clicked() {
+                            self.pick = Some(a.adapter.clone());
+                        }
+                    }
+                });
+            });
+        }
+        #[cfg(windows)]
+        {
+            self.check_firewall(wake);
+            let (state, asking) = match self.fw.lock() {
+                Ok(g) => (g.state.as_ref().filter(|(a, _)| self.current().is_some_and(|c| c.adapter == *a)).map(|(_, s)| *s), g.asking),
+                Err(_) => return,
+            };
+            match state {
+                Some(crate::firewall::State::Blocked) => {
+                    crate::ui_kit::warn(ui, t!("Windows 防火牆會擋下這個網路的連線(熱點通常被視為「公用」網路),手機會連不上。", "Windows Firewall blocks connections on this network (hotspots usually count as 'Public'), so the phone can't connect."));
+                    let hint = t!("需要系統管理員權限。只加入一條規則:允許同一個子網路的裝置連到這個播放器", "Needs administrator permission. Adds one rule: devices on the same subnet may connect to this player");
+                    if ui.add_enabled_ui(!asking, |ui| crate::ui_kit::primary_button(ui, t!("允許連線…", "Allow connections…"))).inner.on_hover_text(hint).clicked() {
+                        if let Ok(mut g) = self.fw.lock() {
+                            g.asking = true;
+                        }
+                        let (fw, wake) = (self.fw.clone(), wake.clone());
+                        self.fw_asked = None; // 完成後立刻重新檢查
+                        std::thread::spawn(move || {
+                            let ok = crate::firewall::allow_elevated();
+                            dbg_t(&format!("firewall rule: {ok}"));
+                            if let Ok(mut g) = fw.lock() {
+                                g.asking = false;
+                            }
+                            wake();
+                        });
+                    }
+                }
+                Some(crate::firewall::State::BlockAll) => {
+                    crate::ui_kit::warn(ui, t!("Windows 防火牆設定為封鎖這種網路的所有連入連線,手機會連不上。請到「Windows 安全性 → 防火牆與網路保護」關閉「封鎖所有連入連線」。", "Windows Firewall is set to block all incoming connections on this type of network, so the phone can't connect. Turn that off in Windows Security → Firewall & network protection."));
+                }
+                _ => {}
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = wake;
+    }
 }
 
 impl RemoteUi {
@@ -481,8 +605,16 @@ impl App {
 
     fn remote_url(&self) -> Option<String> {
         let s = self.remote_ui.server.as_ref()?;
-        let ip = crate::net::local_ipv4().map(|i| i.to_string()).unwrap_or_else(|| "127.0.0.1".into());
+        let ip = self.remote_ui.net.current()?.ip;
         Some(format!("http://{ip}:{}/r/{}", s.port, self.settings.remote_token))
+    }
+
+    /// 網址有變(網路改變、使用者選了另一個網路)時重做 QR code
+    fn remote_update_qr(&mut self) {
+        let url = self.remote_url();
+        if url.as_ref() != self.remote_ui.qr.as_ref().map(|(u, _)| u) {
+            self.remote_ui.qr = url.and_then(|u| crate::net::qr_matrix(&u).map(|m| (u, m)));
+        }
     }
 
     pub(crate) fn remote_start(&mut self) {
@@ -497,7 +629,9 @@ impl App {
                 self.remote_ui.err.clear();
                 self.remote_ui.list_sig = None;
                 self.remote_ui.lyrics_sig = None;
-                self.remote_ui.qr = self.remote_url().and_then(|u| crate::net::qr_matrix(&u).map(|m| (u, m)));
+                self.remote_ui.net.refresh(true);
+                self.remote_update_qr();
+                dbg_t(&format!("remote addresses: {:?}", self.remote_ui.net.addrs));
             }
             Err(e) => self.remote_ui.err = e,
         }
@@ -679,6 +813,11 @@ impl App {
             if !self.remote_ui.err.is_empty() {
                 ui.label(RichText::new(&self.remote_ui.err).color(pal.danger));
             }
+            if self.remote_ui.running() {
+                self.remote_ui.net.refresh(false);
+                self.remote_ui.net.ui(ui, &self.wake);
+                self.remote_update_qr();
+            }
             if let Some((url, m)) = &self.remote_ui.qr {
                 ui.add_space(6.0);
                 ui.label(t!("用手機相機掃描,或在手機瀏覽器輸入網址:", "Scan with your phone's camera, or type the address in the phone's browser:"));
@@ -693,7 +832,7 @@ impl App {
                 ui.label(t!("找不到這台電腦的區域網路位址", "Couldn't find this computer's local network address"));
             }
             ui.add_space(4.0);
-            crate::settingswin::note(ui, t!("手機和電腦要連在同一個區域網路(Wi-Fi)。第一次開啟時 Windows 防火牆可能會詢問,請允許「私人網路」。只接受區域網路的連線,網址裡含有隨機存取碼;網址外流時請按「重新產生網址」。", "The phone and computer must be on the same local network (Wi-Fi). The first time, Windows Firewall may ask: allow 'Private networks'. Only local-network connections are accepted and the address contains a random access code; if it leaks, press 'New address'."));
+            crate::settingswin::note(ui, t!("手機和電腦要連在同一個網路:同一個 Wi-Fi、電腦連到手機的熱點,或手機連到電腦的行動熱點都可以。只接受區域網路的連線,網址裡含有隨機存取碼;網址外流時請按「重新產生網址」。", "The phone and computer must be on the same network: the same Wi-Fi, the computer on the phone's hotspot, or the phone on the computer's hotspot. Only local-network connections are accepted and the address contains a random access code; if it leaks, press 'New address'."));
             ui.horizontal(|ui| {
                 ui.label(t!("連接埠", "Port"));
                 let mut port = self.settings.remote_port;

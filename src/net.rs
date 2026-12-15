@@ -1,6 +1,6 @@
 //! 區域網路功能(手機遙控、一起看)共用的小工具:亂數、本機 IP、只接受區域網路的連線、QR code。
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// 作業系統的密碼學亂數
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -40,27 +40,143 @@ pub fn random_code() -> String {
     format!("{:06}", u64::from_le_bytes(b) % 1_000_000)
 }
 
-/// 這台電腦在區域網路上的 IPv4 位址(對外連線會用的那張網卡;UDP connect 不會真的送出封包)
-pub fn local_ipv4() -> Option<Ipv4Addr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    for target in ["192.168.0.1:9", "10.0.0.1:9", "8.8.8.8:9"] {
-        if s.connect(target).is_ok() {
-            if let Ok(SocketAddr::V4(a)) = s.local_addr() {
-                if !a.ip().is_unspecified() && !a.ip().is_loopback() {
-                    return Some(*a.ip());
+/// 網路介面的種類,依「手機最可能連得到」的順序
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NetKind {
+    /// 這台電腦自己開的行動熱點(網際網路共用)
+    Hotspot,
+    /// 一般的區域網路(Wi-Fi、有線、手機分享的熱點)
+    Lan,
+    /// 沒有閘道的介面(直接對接、虛擬機的虛擬網卡)
+    Isolated,
+    /// Tailscale、VPN 等虛擬網路
+    Vpn,
+    /// 公開位址(手機在同一個網路也不一定連得到)
+    Public,
+}
+
+/// 這台電腦的一個 IPv4 位址
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanAddr {
+    pub ip: Ipv4Addr,
+    pub kind: NetKind,
+    /// 連線名稱(例如「Wi-Fi」)
+    pub name: String,
+    /// 網卡的 GUID(`{…}`)
+    pub adapter: String,
+    metric: u32,
+}
+
+fn is_cgnat(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (o[1] & 0xc0) == 64
+}
+
+/// `tunnel`:介面類型是 PPP / 通道 / 虛擬;`wifi_direct`:Windows 行動熱點用的虛擬網卡
+fn classify(ip: Ipv4Addr, has_gateway: bool, tunnel: bool, wifi_direct: bool) -> Option<NetKind> {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() {
+        return None;
+    }
+    Some(if tunnel || is_cgnat(ip) {
+        NetKind::Vpn
+    } else if !ip.is_private() {
+        NetKind::Public
+    } else if has_gateway {
+        NetKind::Lan
+    } else if wifi_direct || ip.octets()[..3] == [192, 168, 137] {
+        // 192.168.137.0/24 是 Windows 網際網路共用的固定網段
+        NetKind::Hotspot
+    } else {
+        NetKind::Isolated
+    })
+}
+
+/// 這台電腦所有可能讓手機連入的 IPv4 位址,最可能的排在最前面。
+///
+/// 不能只看預設路由:電腦開行動熱點時,預設路由是上網的那張網卡,手機卻在熱點的網段。
+#[cfg(windows)]
+pub fn lan_addrs() -> Vec<LanAddr> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{IpDadStatePreferred, AF_INET, SOCKADDR_IN};
+    let mut size = 16 * 1024u32;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut ok = false;
+    for _ in 0..4 {
+        buf.resize(size as usize / 8 + 1, 0); // u64:緩衝區要對齊
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        match unsafe { GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr().cast(), &mut size) } {
+            0 => {
+                ok = true;
+                break;
+            }
+            111 => {} // ERROR_BUFFER_OVERFLOW:size 已更新
+            _ => break,
+        }
+    }
+    let mut out = Vec::new();
+    if !ok {
+        return out;
+    }
+    unsafe fn wide(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+    unsafe {
+        let mut a = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while let Some(ad) = a.as_ref() {
+            a = ad.Next;
+            if ad.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            let tunnel = matches!(ad.IfType, IF_TYPE_PPP | IF_TYPE_TUNNEL | IF_TYPE_PROP_VIRTUAL);
+            let wifi_direct = wide(ad.Description).contains("Wi-Fi Direct Virtual Adapter");
+            let mut u = ad.FirstUnicastAddress;
+            while let Some(un) = u.as_ref() {
+                u = un.Next;
+                let sa = un.Address.lpSockaddr;
+                if sa.is_null() || (*sa).sa_family != AF_INET || un.DadState != IpDadStatePreferred {
+                    continue;
+                }
+                let ip = Ipv4Addr::from(u32::from_be((*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr));
+                if let Some(kind) = classify(ip, !ad.FirstGatewayAddress.is_null(), tunnel, wifi_direct) {
+                    let adapter = std::ffi::CStr::from_ptr(ad.AdapterName.cast()).to_string_lossy().into_owned();
+                    out.push(LanAddr { ip, kind, name: wide(ad.FriendlyName), adapter, metric: ad.Ipv4Metric });
                 }
             }
         }
     }
-    None
+    out.sort_by_key(|a| (a.kind, a.metric));
+    out
+}
+
+#[cfg(not(windows))]
+pub fn lan_addrs() -> Vec<LanAddr> {
+    // UDP connect 不會真的送出封包,只用來找出對外連線的那張網卡
+    let find = || {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        for target in ["192.168.0.1:9", "10.0.0.1:9", "8.8.8.8:9"] {
+            if s.connect(target).is_ok() {
+                if let Ok(SocketAddr::V4(a)) = s.local_addr() {
+                    if let Some(kind) = classify(*a.ip(), true, false, false) {
+                        return Some(LanAddr { ip: *a.ip(), kind, name: String::new(), adapter: String::new(), metric: 0 });
+                    }
+                }
+            }
+        }
+        None
+    };
+    find().into_iter().collect()
 }
 
 /// 只接受區域網路(私有位址、本機、link-local)與 Tailscale 等 CGNAT 位址(100.64.0.0/10)的連線
 pub fn is_lan_peer(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
-            let o = v.octets();
-            v.is_private() || v.is_loopback() || v.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+            v.is_private() || v.is_loopback() || v.is_link_local() || is_cgnat(v)
         }
         IpAddr::V6(v) => {
             if let Some(v4) = v.to_ipv4_mapped() {
@@ -124,6 +240,26 @@ mod tests {
         for bad in ["8.8.8.8", "1.1.1.1", "100.128.0.1", "172.32.0.1", "2001:4860::8888", "::ffff:8.8.8.8"] {
             assert!(!is_lan_peer(bad.parse().unwrap()), "{bad}");
         }
+    }
+
+    #[test]
+    fn address_kinds() {
+        let c = |ip: &str, gw, tun, wd| classify(ip.parse().unwrap(), gw, tun, wd);
+        // 電腦開行動熱點:手機在 192.168.137.x,要排在上網的網卡前面
+        assert_eq!(c("192.168.137.1", false, false, true), Some(NetKind::Hotspot));
+        assert_eq!(c("192.168.137.1", false, false, false), Some(NetKind::Hotspot));
+        assert!(NetKind::Hotspot < NetKind::Lan && NetKind::Lan < NetKind::Vpn && NetKind::Vpn < NetKind::Public);
+        // 電腦連到別台 Windows 開的熱點:有閘道,是一般區域網路
+        assert_eq!(c("192.168.137.20", true, false, false), Some(NetKind::Lan));
+        // 連到 iPhone / Android 的熱點
+        assert_eq!(c("172.20.10.2", true, false, false), Some(NetKind::Lan));
+        assert_eq!(c("192.168.43.20", true, false, false), Some(NetKind::Lan));
+        assert_eq!(c("172.25.0.1", false, false, false), Some(NetKind::Isolated));
+        assert_eq!(c("100.126.1.2", false, true, false), Some(NetKind::Vpn));
+        assert_eq!(c("10.8.0.2", true, true, false), Some(NetKind::Vpn));
+        assert_eq!(c("203.0.113.2", true, false, false), Some(NetKind::Public));
+        assert_eq!(c("169.254.3.4", false, false, true), None);
+        assert_eq!(c("127.0.0.1", false, false, false), None);
     }
 
     #[test]

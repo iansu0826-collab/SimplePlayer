@@ -67,6 +67,7 @@ mod audioview;
 mod lyrics;
 mod musicbg;
 mod net;
+mod firewall;
 mod netstat;
 mod remote;
 mod together;
@@ -1494,6 +1495,15 @@ fn main() {
     }
     if raw_args.first().and_then(|a| a.to_str()) == Some("--unregister-browser-ext") {
         let _ = native_host::unregister();
+        return;
+    }
+    // 手機遙控視窗的「允許連線」以系統管理員身分執行:只加防火牆規則就結束
+    #[cfg(windows)]
+    if raw_args.first().and_then(|a| a.to_str()) == Some(firewall::ARG) {
+        if let Err(e) = firewall::apply() {
+            fatal(&tf!("無法加入防火牆規則:\n{e}", "Couldn't add the firewall rule:\n{e}"));
+            std::process::exit(1);
+        }
         return;
     }
     #[cfg(feature = "alloc-stats")]

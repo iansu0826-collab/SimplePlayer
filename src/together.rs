@@ -1194,7 +1194,8 @@ impl App {
                 Role::None => self.wt_idle_ui(ui),
                 Role::Host(h) => {
                     let (port, code) = (h.port, h.code.clone());
-                    let ip = crate::net::local_ipv4().map(|i| i.to_string()).unwrap_or_else(|| "?".into());
+                    self.remote_ui.net.refresh(false);
+                    let ip = self.remote_ui.net.current().map(|a| a.ip.to_string()).unwrap_or_else(|| "?".into());
                     ui.label(RichText::new(t!("房間已開啟", "Room open")).strong());
                     egui::Grid::new("wt_host").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                         ui.label(t!("位址", "Address"));
@@ -1210,6 +1211,7 @@ impl App {
                         ui.label(RichText::new(&code).monospace().size(crate::theme::theme(ui.ctx()).type_scale[4]).color(pal.accent));
                         ui.end_row();
                     });
+                    self.remote_ui.net.ui(ui, &self.wake);
                     ui.add_space(4.0);
                     if self.wt.peers.is_empty() {
                         ui.label(RichText::new(t!("等待其他人加入…", "Waiting for others to join…")).weak());
@@ -1300,7 +1302,7 @@ impl App {
             self.wt_join();
         }
         self.wt_dirs_ui(ui);
-        crate::settingswin::note(ui, t!("要在同一個區域網路(或 Tailscale、ZeroTier 等虛擬網路)。主持人第一次開房間時 Windows 防火牆可能會詢問,請允許「私人網路」。", "Everyone must be on the same local network (or a virtual network such as Tailscale or ZeroTier). The first time the host opens a room, Windows Firewall may ask: allow 'Private networks'."));
+        crate::settingswin::note(ui, t!("要在同一個區域網路(或 Tailscale、ZeroTier 等虛擬網路)。主持人的 Windows 防火牆擋下連線時,開房間後會顯示「允許連線」按鈕。", "Everyone must be on the same local network (or a virtual network such as Tailscale or ZeroTier). If Windows Firewall blocks the host, an 'Allow connections' button appears after opening the room."));
     }
 }
 
