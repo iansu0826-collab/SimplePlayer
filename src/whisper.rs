@@ -315,9 +315,11 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
         let cpu = attempt > 0;
         let log = std::fs::File::create(base.join("server.log")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(server_exe(&base));
+        // -nlp:不輸出各語言的機率。whisper.cpp v1.8.2 為了算機率會再做一次語言偵測,引擎啟動後第一段聲音
+        // 沒有人聲(VAD 全部濾掉)時會存取空資料而崩潰;其他視窗也多花一次編碼的時間。
         cmd.arg("-m")
             .arg(model_path(&base, m))
-            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads().to_string(), "-l", "auto", "-sns", "-nc", "--vad", "-vm"])
+            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", &threads().to_string(), "-l", "auto", "-sns", "-nc", "-nlp", "--vad", "-vm"])
             .arg(base.join(VAD_FILE))
             .current_dir(engine_dir(&base))
             .stdin(Stdio::null())
@@ -1013,6 +1015,26 @@ fn transcribe(port: u16, samples: &[i16], t0: f64, lang: &str) -> Result<Transcr
     parse_transcript(&text, t0)
 }
 
+/// 確認引擎在執行再轉寫。每個視窗都要重新取得埠號:暫停播放(或已領先很多)時引擎會因閒置而關閉,
+/// 重新啟動後埠號會變。引擎在轉寫途中結束的話,重新啟動並重試一次。
+fn transcribe_alive(alive: impl Fn() -> bool, model: &str, samples: &[i16], t0: f64, lang: &str) -> Result<Transcript, String> {
+    let port = ensure_server(model)?;
+    let e = match transcribe(port, samples, t0, lang) {
+        Ok(t) => return Ok(t),
+        Err(e) => e,
+    };
+    if !alive() {
+        return Err(e);
+    }
+    std::thread::sleep(Duration::from_millis(500)); // 連線中斷時程序可能還沒完全結束
+    let again = ensure_server(model)?;
+    if again == port {
+        return Err(e); // 引擎還在:不是崩潰,重試沒有意義
+    }
+    dbg_t(&format!("whisper server died at {t0:.1}s ({e}), restarted"));
+    transcribe(again, samples, t0, lang)
+}
+
 /// whisper-server 的 verbose_json → 句子(時間加上視窗起點)
 fn parse_transcript(json: &str, t0: f64) -> Result<Transcript, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|_| t!("語音辨識引擎回應格式錯誤", "The speech engine returned an invalid response"))?;
@@ -1089,7 +1111,7 @@ fn run(p: Params) -> Result<(), String> {
 }
 
 fn transcriber(sh: &Arc<Shared>, p: &Params, tmp_dir: &Path, key: &str) -> Result<(), String> {
-    let port = ensure_server(&p.cfg.model)?;
+    ensure_server(&p.cfg.model)?; // 先載入模型
     if !sh.alive() {
         return Ok(());
     }
@@ -1182,7 +1204,7 @@ fn transcriber(sh: &Arc<Shared>, p: &Params, tmp_dir: &Path, key: &str) -> Resul
         };
         sh.set_status(tf!("即時字幕:正在轉寫 {}…", "Live subtitles: transcribing {}…", crate::fmt_time(t0)));
         let t_start = Instant::now();
-        let tr = transcribe(port, &samples, t0, &lang_req)?;
+        let tr = transcribe_alive(|| sh.alive(), &p.cfg.model, &samples, t0, &lang_req)?;
         dbg_t(&format!("whisper window {t0:.1}+{secs:.1}s -> {} segs in {:.1}s (lang {:?})", tr.segs.len(), t_start.elapsed().as_secs_f64(), tr.lang));
         if !sh.alive() {
             return Ok(());
@@ -1549,6 +1571,34 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 需要已下載的引擎與模型:cargo test -- --ignored engine_survives
+    #[test]
+    #[ignore]
+    fn engine_survives_silence_idle_stop_and_crash() {
+        let key = MODELS.iter().map(|m| m.key).find(|k| installed(k)).expect("no model installed");
+        let silence = vec![0i16; 160_000];
+        let run = |lang: &str| transcribe_alive(|| true, key, &silence, 0.0, lang).map(|t| t.segs.len());
+        // 引擎啟動後第一段就沒有人聲
+        assert_eq!(run("auto"), Ok(0));
+        // 閒置關閉之後繼續轉寫
+        stop_server();
+        assert_eq!(run("en"), Ok(0));
+        // 轉寫途中引擎被結束:自動重新啟動並重試
+        let pid = SERVER.lock().unwrap().as_ref().unwrap().child.id();
+        let killer = std::thread::spawn(move || {
+            while ACTIVE.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status().unwrap();
+        });
+        let long = vec![0i16; 16_000 * 300]; // 夠長,確定是在處理途中被結束
+        assert_eq!(transcribe_alive(|| true, key, &long, 0.0, "auto").map(|t| t.segs.len()), Ok(0));
+        killer.join().unwrap();
+        assert_ne!(SERVER.lock().unwrap().as_ref().unwrap().child.id(), pid);
+        stop_server();
+    }
 
     #[test]
     fn coverage_merges_and_finds_gaps() {
