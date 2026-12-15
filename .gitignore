@@ -2,6 +2,9 @@
 /target/
 /dist/
 
+# Unpacked release for local use
+/SimplePlayer-v*/
+
 # Third-party binaries downloaded by build.bat (libmpv, ANGLE, yt-dlp, Deno)
 /libs/
 
