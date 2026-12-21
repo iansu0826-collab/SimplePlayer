@@ -97,13 +97,79 @@ pub fn hwdec_interop(is_angle: bool, gl_renderer: &str) -> &'static str {
 
 /// 啟動時是否要求 EGL(ANGLE)後端:設定選 d3d11 且 ANGLE 的 DLL 在場。
 /// AMD / Intel 只有走 ANGLE 才有 D3D11VA 零複製,所以預設(d3d11)就優先 ANGLE。
-pub fn prefer_egl(render_backend: &str, angle_present: bool) -> bool {
-    render_backend == "d3d11" && angle_present
+/// NVIDIA 例外:實測 RTX 3050 Ti(驅動 617.70)上,ANGLE 顯示 NV12 畫面(所有硬體解碼的輸出)會花屏,
+/// 軟體解碼轉成 NV12 也一樣;原生 OpenGL 正常,而且 NVDEC 只有在 OpenGL 才能直通。
+pub fn prefer_egl(render_backend: &str, angle_present: bool, default_gpu_nvidia: bool) -> bool {
+    render_backend == "d3d11" && angle_present && !default_gpu_nvidia
+}
+
+/// 系統分給本程式的預設顯示卡(DXGI 的第一張,會依 Windows 圖形設定改變)是不是 NVIDIA。
+/// 只列舉、不建立裝置。`SP_DEBUG_NVIDIA_ANGLE` 設定時一律當作不是(測試 NVIDIA + ANGLE 用)。
+#[cfg(windows)]
+pub fn default_gpu_is_nvidia() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    if std::env::var_os("SP_DEBUG_NVIDIA_ANGLE").is_some() {
+        return false;
+    }
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|f| f.EnumAdapters1(0))
+            .and_then(|a| a.GetDesc1())
+            .is_ok_and(|d| d.VendorId == 0x10DE)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn default_gpu_is_nvidia() -> bool {
+    false
 }
 
 /// 這組(後端, 廠商)能不能零複製解碼。
 pub fn zero_copy_possible(is_angle: bool, gl_renderer: &str) -> bool {
     hwdec_interop(is_angle, gl_renderer) != "no"
+}
+
+/// 預設顯示卡不能用時,讓 ANGLE 改試其他顯示卡(vendor/glutin)。
+///
+/// Windows 圖形設定選「高效能」時,預設顯示卡是獨顯;驅動和獨顯失聯(GPU is lost)後,
+/// Direct3D 11 裝置建不起來,OpenGL 也只剩內建的 1.1 版,程式會打不開。
+/// 這裡只登記函式,真的失敗時才會列舉顯示卡,不影響正常啟動。
+#[cfg(windows)]
+pub fn install_adapter_fallback() {
+    let _ = glutin::api::egl::display::ANGLE_FALLBACK_ADAPTERS.set(hardware_adapters);
+}
+
+/// 這次啟動是否因為預設顯示卡不能用而換了顯示卡
+pub fn used_adapter_fallback() -> bool {
+    #[cfg(windows)]
+    return glutin::api::egl::display::ANGLE_USED_FALLBACK.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(windows))]
+    false
+}
+
+/// 所有硬體顯示卡的 LUID(高位, 低位),依系統的順序;不含軟體繪圖(WARP)。
+#[cfg(windows)]
+fn hardware_adapters() -> Vec<(i32, u32)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
+        for i in 0.. {
+            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
+            let Ok(d) = adapter.GetDesc1() else { continue };
+            if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                out.push((d.AdapterLuid.HighPart, d.AdapterLuid.LowPart));
+            }
+        }
+    }
+    out
+}
+
+/// ANGLE 的 GL_RENDERER → 顯示卡名稱:"ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 …" → "AMD Radeon(TM) Graphics"
+pub fn adapter_name(gl_renderer: &str) -> &str {
+    let s = gl_renderer.strip_prefix("ANGLE (").and_then(|s| s.split_once(", ")).map_or(gl_renderer, |(_, s)| s);
+    let end = [" (0x", " Direct3D"].iter().filter_map(|m| s.find(m)).min().unwrap_or(s.len());
+    &s[..end]
 }
 
 #[cfg(test)]
@@ -153,9 +219,18 @@ mod tests {
     }
 
     #[test]
+    fn adapter_names() {
+        let amd = "ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21927.6001)";
+        assert_eq!(adapter_name(amd), "AMD Radeon(TM) Graphics");
+        assert_eq!(adapter_name("ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11, D3D11)"), "Intel(R) UHD Graphics 630");
+        assert_eq!(adapter_name("NVIDIA GeForce RTX 4070/PCIe/SSE2"), "NVIDIA GeForce RTX 4070/PCIe/SSE2");
+    }
+
+    #[test]
     fn egl_preference() {
-        assert!(prefer_egl("d3d11", true));
-        assert!(!prefer_egl("d3d11", false));
-        assert!(!prefer_egl("opengl", true));
+        assert!(prefer_egl("d3d11", true, false));
+        assert!(!prefer_egl("d3d11", true, true));
+        assert!(!prefer_egl("d3d11", false, false));
+        assert!(!prefer_egl("opengl", true, false));
     }
 }

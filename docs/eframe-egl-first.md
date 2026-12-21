@@ -15,6 +15,8 @@
 
 1. 設定環境變數 `EFRAME_GL_PREFER_EGL` 時改用 `ApiPreference::PreferEgl`(本專案在 `main()` 裡、建立任何執行緒前設定)。
 2. 測試用:`EFRAME_GL_FORCE_GLES` 時先嘗試 OpenGL ES context(在沒有 ANGLE 的機器上模擬 ANGLE 的環境)。這一項只是除錯用,**不送上游**。
+3. 原生 OpenGL(WGL)初始化失敗時,改用 EGL(ANGLE)重試一次(獨顯失聯時 WGL 只剩 Windows 內建的 OpenGL 1.1)。
+   ANGLE 換顯示卡的部分在 `vendor/glutin`。**不送上游**。
 
 ## 給上游的 patch(建議做法:NativeOptions 的欄位)
 

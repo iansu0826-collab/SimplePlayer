@@ -1349,6 +1349,10 @@ impl App {
                 app.dbg_off = Some((v[0].clamp(1.0, MAX_ZOOM), v[1], v[2]));
             }
         }
+        if gfxplan::used_adapter_fallback() {
+            let name = gfxplan::adapter_name(&app.gl_renderer).to_string();
+            app.osd(tf!("預設的顯示卡無法使用,已改用 {name}", "The default GPU isn't available; using {name} instead"));
+        }
         dbg_t("App::new returning");
         Ok(app)
     }
@@ -1538,9 +1542,18 @@ fn main() {
 
     // 繪圖後端:Direct3D 11(ANGLE)需要 libEGL.dll / libGLESv2.dll 和執行檔放在一起;
     // 找不到時 eframe 會自動用 OpenGL。要在建立任何執行緒之前設定環境變數。
-    if gfxplan::prefer_egl(&settings.render_backend, angle_available()) {
+    // 預設顯示卡是 NVIDIA 時也用 OpenGL(原因見 prefer_egl)。
+    let want_d3d11 = settings.render_backend == "d3d11" && angle_available();
+    let nvidia = want_d3d11 && gfxplan::default_gpu_is_nvidia();
+    if gfxplan::prefer_egl(&settings.render_backend, angle_available(), nvidia) {
         std::env::set_var("EFRAME_GL_PREFER_EGL", "1");
+    } else {
+        // 「立即重新啟動」會繼承上一個程式的環境變數
+        std::env::remove_var("EFRAME_GL_PREFER_EGL");
     }
+    dbg_t(&format!("rendering backend chosen (default GPU is NVIDIA: {nvidia})"));
+    #[cfg(windows)]
+    gfxplan::install_adapter_fallback();
 
     // 已經有播放器在執行時,依設定決定「交給它播放(取代)」或「開新視窗」。
     // 檔案總管一次開啟多個檔案時會同時啟動很多個程式,所以「誰負責接收」要在
@@ -1625,6 +1638,9 @@ fn main() {
         }),
     );
     if let Err(e) = res {
-        fatal(&tf!("程式啟動失敗:\n{e}", "The program failed to start:\n{e}"));
+        fatal(&tf!(
+            "程式啟動失敗:\n{e}\n\n如果是顯示卡或 OpenGL 的錯誤,請先重新開機,再更新顯示卡驅動程式。",
+            "The program failed to start:\n{e}\n\nIf this is a graphics or OpenGL error, restart the computer first, then update the graphics driver."
+        ));
     }
 }

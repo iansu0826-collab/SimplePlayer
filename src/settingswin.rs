@@ -1594,6 +1594,10 @@ impl App {
             let want_angle = self.settings.render_backend == "d3d11";
             if want_angle && !self.is_angle && cfg!(windows) && !angle_available() {
                 warn(ui, t!("找不到 libEGL.dll / libGLESv2.dll(ANGLE),請重新執行 build.bat 下載。", "ANGLE DLLs not found; run build.bat again."));
+            } else if gfxplan::used_adapter_fallback() {
+                warn(ui, t!("預設的顯示卡無法使用,這次啟動改用上面這張。重新開機通常可以恢復。", "The default GPU isn't available, so the one above is used this time. Restarting the computer usually fixes it."));
+            } else if want_angle && !self.is_angle && gfxplan::gpu_vendor(&self.gl_renderer) == gfxplan::GpuVendor::Nvidia {
+                note(ui, t!("NVIDIA 顯示卡會自動使用 OpenGL:NVDEC 可以直通,也避免 Direct3D 11(ANGLE)花屏。", "NVIDIA GPUs use OpenGL automatically: NVDEC works without copying, and it avoids corrupted video with Direct3D 11 (ANGLE)."));
             } else if want_angle != self.is_angle {
                 warn(ui, t!("變更繪圖後端需要重新啟動播放器才會生效。", "Restart required to switch rendering backend."));
                 if ui_kit::primary_button(ui, t!("立即重新啟動以套用", "Restart now to apply")).clicked() {

@@ -259,6 +259,7 @@ impl<'app> GlowWinitApp<'app> {
         event_loop: &ActiveEventLoop,
         storage: Option<&dyn Storage>,
         native_options: &mut NativeOptions,
+        prefer_egl: bool,
     ) -> Result<(GlutinWindowContext, egui_glow::Painter)> {
         profiling::function_scope!();
         let mut window_settings = epi_integration::load_window_settings(storage);
@@ -272,7 +273,13 @@ impl<'app> GlowWinitApp<'app> {
         .with_visible(false); // Start hidden until we render the first frame to fix white flash on startup (https://github.com/emilk/egui/pull/3631)
 
         let mut glutin_window_context = unsafe {
-            GlutinWindowContext::new(egui_ctx, winit_window_builder, native_options, event_loop)?
+            GlutinWindowContext::new(
+                egui_ctx,
+                winit_window_builder,
+                native_options,
+                event_loop,
+                prefer_egl,
+            )?
         };
 
         // Creates the window - must come before we create our glow context
@@ -327,12 +334,30 @@ impl<'app> GlowWinitApp<'app> {
             .take()
             .unwrap_or_else(|| create_egui_context(storage.as_deref()));
 
-        let (mut glutin, painter) = Self::create_glutin_windowed_context(
+        let mut created = Self::create_glutin_windowed_context(
             &egui_ctx,
             event_loop,
             storage.as_deref(),
             &mut self.native_options,
-        )?;
+            prefer_egl(),
+        );
+        // SimplePlayer:原生 OpenGL 不能用時(例如獨顯失聯,只剩 Windows 內建的 OpenGL 1.1)改用 EGL(ANGLE)重試
+        if cfg!(windows)
+            && !prefer_egl()
+            && let Err(err) = &created
+        {
+            log::warn!("Native OpenGL failed ({err}), retrying with EGL");
+            if let Ok(ok) = Self::create_glutin_windowed_context(
+                &egui_ctx,
+                event_loop,
+                storage.as_deref(),
+                &mut self.native_options,
+                true,
+            ) {
+                created = Ok(ok);
+            }
+        }
+        let (mut glutin, painter) = created?;
         let gl = Arc::clone(painter.gl());
 
         let max_texture_side = painter.max_texture_side();
@@ -1163,6 +1188,11 @@ fn change_gl_context(
     *current_viewport = Some(viewport_id);
 }
 
+/// SimplePlayer:設定 `EFRAME_GL_PREFER_EGL` 時優先使用 EGL
+fn prefer_egl() -> bool {
+    std::env::var_os("EFRAME_GL_PREFER_EGL").is_some()
+}
+
 impl GlutinWindowContext {
     #[expect(unsafe_code)]
     unsafe fn new(
@@ -1170,6 +1200,7 @@ impl GlutinWindowContext {
         viewport_builder: ViewportBuilder,
         native_options: &NativeOptions,
         event_loop: &ActiveEventLoop,
+        prefer_egl: bool,
     ) -> Result<Self> {
         profiling::function_scope!();
 
@@ -1230,7 +1261,7 @@ impl GlutinWindowContext {
             //
             // The justification for FallbackEgl over PreferEgl is at https://github.com/emilk/egui/pull/2526#issuecomment-1400229576 .
             // SimplePlayer:設定 EFRAME_GL_PREFER_EGL 時優先使用 EGL(Windows 上即 ANGLE / Direct3D 11)
-            .with_preference(if std::env::var_os("EFRAME_GL_PREFER_EGL").is_some() {
+            .with_preference(if prefer_egl {
                 glutin_winit::ApiPreference::PreferEgl
             } else {
                 glutin_winit::ApiPreference::FallbackEgl

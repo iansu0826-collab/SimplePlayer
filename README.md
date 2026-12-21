@@ -53,7 +53,7 @@ SimplePlayer.exe [影片或資料夾...]
 - **預覽**:滑過進度條顯示縮圖、時間與章節名(網路串流也支援:YouTube、Bilibili 等用主播放器已解析好的串流網址與同樣的標頭直接向伺服器取畫面,不再執行 yt-dlp,每張約 0.1~0.5 秒;串流的預覽間隔較寬以減少連線)。縮圖由背景的第二個 libmpv 取得,只處理最新的位置,閒置 20 秒會自動釋放解碼器。
 - **章節**:讀取 MP4 / MOV / MKV 的章節,在進度條上畫出刻度;點刻度跳轉並在左上角顯示章節名;Ctrl+PageUp/PageDown 上一章 / 下一章;「章節」選單列出全部。
 - **解碼**(設定選單,即時切換不需重啟):自動、NVIDIA NVDEC、Intel Quick Sync (QSV)、AMD / 通用 D3D11VA、軟體解碼。選單會顯示這支影片實際使用的解碼方式;選了硬體解碼卻沒用上時會有紅字提示。
-  - 預設的「Direct3D 11(ANGLE)」繪圖後端下,AMD / Intel / NVIDIA 都能以 D3D11VA **直通**(零複製)解碼;切到「OpenGL」後端時只有 NVIDIA NVDEC 能直通,其他會自動改用「複製模式」(顯示卡解碼後複製回記憶體),選單會顯示「(複製模式)」。
+  - 預設的「Direct3D 11(ANGLE)」繪圖後端下,AMD / Intel 能以 D3D11VA **直通**(零複製)解碼;NVIDIA 會自動改用 OpenGL,以 NVDEC 直通。AMD / Intel 切到「OpenGL」後端時不能直通,會自動改用「複製模式」(顯示卡解碼後複製回記憶體),選單會顯示「(複製模式)」。
   - Intel 選項一定使用 Intel 內顯的解碼單元;雙顯示卡筆電(例如 Intel 內顯加上沒有解碼單元的入門獨顯)建議選它。
   - 驗證是否生效:工作管理員 → 效能 → GPU,看「Video Decode」是否有使用率。
 - **最近播放**(Ctrl+H 或「設定 → 最近播放…」):列出最近播放過的 300 部影片(標題、資料夾或網站、多久以前、看到哪裡與進度條),可以搜尋、刪除單筆或全部;點兩下開啟並從上次的位置繼續。本機檔案已經不在的會加上刪除線(網路磁碟不檢查,避免卡住)。視窗裡可以關閉「記錄」。存在 `%APPDATA%\SimplePlayer\history.json`。
@@ -161,6 +161,11 @@ SimplePlayer.exe [影片或資料夾...]
 - **相容渲染模式**:畫面破圖、黑畫面或出現花紋時,在設定選單開啟(對應 mpv 的 `gpu-dumb-mode`)。
 
 - **更新播放核心(libmpv)**(設定視窗「進階 → 播放核心」):顯示目前的 mpv / FFmpeg 版本,按「檢查新版本」查 GitHub 上 shinchiro/mpv-winbuild-cmake 的最新發行版(以 git 版本比對);有新版時可以在程式內下載(約 30 MB),比對 GitHub 公布的 SHA-256 後解出 `libmpv-2.dll`,下次啟動時先確認新版能載入才換上(舊版保留為 `libmpv-2.dll.old`,再下一次啟動時刪除)。可勾選「每週自動檢查」(預設關閉),有新版時只顯示提示,不會自動下載。播放器資料夾沒有寫入權限時請改用 build.bat 更新。
+
+### 1.8.3 更新
+
+- **修正 NVIDIA 顯示卡硬體解碼花屏**:預設顯示卡是 NVIDIA 時自動改用 OpenGL 繪圖,NVDEC 真正直通。AMD / Intel 維持 Direct3D 11。
+- **獨顯無法使用時仍能啟動**:Windows 指定的顯示卡和驅動失聯時,自動改用另一張顯示卡並顯示提示,不再出現「egui_glow requires opengl 2.0+」。
 
 ### 1.8.2 更新
 
@@ -270,6 +275,8 @@ SimplePlayer.exe [影片或資料夾...]
 - **OpenGL**:Direct3D 11 有問題(畫面異常、無法啟動)時使用。
 - 設定視窗會顯示目前實際使用的後端與顯示卡名稱;切換後按「立即重新啟動以套用」,會從目前位置繼續播放。
 - 找不到 ANGLE 的 DLL 時會自動改用 OpenGL。
+- 預設顯示卡是 NVIDIA 時,選「Direct3D 11」也會自動使用 OpenGL:NVDEC 只有在 OpenGL 才能直通,而且實測(RTX 3050 Ti、驅動 617.70)ANGLE 顯示硬體解碼的畫面會花屏。測試時可用環境變數 `SP_DEBUG_NVIDIA_ANGLE=1` 強制使用 ANGLE。
+- 雙顯示卡電腦上,若 Windows 指定的顯示卡無法使用(例如獨顯和驅動失聯),會自動改用另一張顯示卡啟動並顯示提示;選「OpenGL」時也一樣(改走 ANGLE)。獨顯失聯通常要重新開機才會恢復。
 - 直通需要較新的 libmpv。若選了 Direct3D 11,選單卻顯示「D3D11VA(複製模式)」,可刪除 `libs\libmpv-2.dll` 後重新執行 build.bat,下載最新版。
 
 ## 視窗
@@ -323,6 +330,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - `SP_TRANSLATE_ENDPOINT=http://127.0.0.1:<port>/...`:把字幕翻譯送到本機的測試伺服器(只接受 127.0.0.1 / localhost,避免金鑰被導到其他主機)。
 - 硬體解碼的 interop 依繪圖後端只載入需要的一種(ANGLE:`d3d11-egl`;OpenGL + NVIDIA:`cuda`;其他:不載入,用複製模式),避免 mpv 逐一探測時喚醒休眠中的獨顯(雙顯示卡筆電上實測多花 0.7~1.4 秒)。可用 `SP_MPV_OPTS="gpu-hwdec-interop=auto"` 還原 mpv 預設行為。
 - `vendor/eframe`:eframe 0.37 原始碼(MIT OR Apache-2.0),只加了「EGL 優先」(用於 ANGLE)與測試用的開關,其餘未修改;修改內容見 `docs/eframe-egl-first.md`。
+- `vendor/glutin`:glutin 0.32.3 原始碼(Apache-2.0),只在 `src/api/egl/display.rs` 加了「ANGLE 在預設顯示卡初始化失敗時,依 LUID 改試其他顯示卡」。
 - 原始碼:`src/mpv.rs`(libmpv FFI,執行期載入,不需 import library)、`src/thumb.rs`(縮圖執行緒)、`src/store.rs`(設定 / 續播)、`src/ui.rs`(基本播放操作、影片區域、主迴圈)、`src/playback.rs`(載入、上一個 / 下一個、播完與重試)、`src/events.rs`(mpv 事件)、`src/input.rs`(快捷鍵、拖放)、`src/controls.rs`(控制列與選單)、`src/seekbar.rs`(進度條、預覽、OSD)、`src/tracks.rs`(音軌 / 字幕)、`src/yt.rs`(網址串流、YouTube 清單與預先解析)、`src/quality.rs`(畫質、音訊濾鏡、音量平衡)、`src/main.rs`(啟動、OpenGL 渲染橋接)、`src/settingswin.rs`(設定視窗)、`src/infoov.rs`(Tab 播放資訊)、`src/fsanim.rs` / `src/fsoverlay.rs`(全螢幕轉場與遮罩)、`src/ytdirect.rs`(預先解析的 YouTube 直接開啟)、`src/danmaku.rs`(Bilibili 彈幕)、`src/sponsor.rs`(略過片段,SponsorBlock / BilibiliSponsorBlock)、`src/subs.rs` / `src/localtr.rs` / `src/translate.rs`(字幕轉換與翻譯)、`src/native_host.rs`(Chromium Native Messaging 橋接與登錄)、`src/sites.rs`(支援的網站)、`src/i18n.rs`(介面語言:`t!("中文", "English")` / `tf!(…)` 中英並列,常數表格用 `i18n::tr()`)、`src/export.rs`(截圖選項與片段匯出)、`browser-extension\`(Chromium Manifest V3 瀏覽器擴充功能)。
 
 ## 回報問題 / 貢獻
@@ -333,7 +341,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 
 SimplePlayer 以 [GNU General Public License v3.0 或更新版本](LICENSE)(GPL-3.0-or-later)授權。
 
-發行版附帶的 libmpv、ANGLE、yt-dlp、Deno 以及 `vendor/eframe` 各自適用原本的授權,詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+發行版附帶的 libmpv、ANGLE、yt-dlp、Deno 以及 `vendor/eframe`、`vendor/glutin` 各自適用原本的授權,詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 免責聲明 / Disclaimer
 

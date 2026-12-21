@@ -1,8 +1,8 @@
 # 第三方元件聲明 / Third-party notices
 
-SimplePlayer 本身以 [GPL-3.0-or-later](LICENSE) 授權。以下元件**不包含在原始碼倉庫中**(`vendor/eframe` 除外),而是由 `build.bat` 或程式執行時從官方來源下載,並各自適用其原本的授權條款。
+SimplePlayer 本身以 [GPL-3.0-or-later](LICENSE) 授權。以下元件**不包含在原始碼倉庫中**(`vendor/eframe`、`vendor/glutin` 除外),而是由 `build.bat` 或程式執行時從官方來源下載,並各自適用其原本的授權條款。
 
-SimplePlayer itself is licensed under [GPL-3.0-or-later](LICENSE). The components below are **not stored in this repository** (except `vendor/eframe`); they are downloaded from their official sources by `build.bat` or at run time, and each remains under its own license.
+SimplePlayer itself is licensed under [GPL-3.0-or-later](LICENSE). The components below are **not stored in this repository** (except `vendor/eframe` and `vendor/glutin`); they are downloaded from their official sources by `build.bat` or at run time, and each remains under its own license.
 
 ## 隨發行版一起提供 / Bundled with release builds
 
@@ -31,6 +31,7 @@ If an upstream link stops working, request the corresponding source through this
 | 元件 Component | 說明 Notes | 授權 License |
 |---|---|---|
 | [eframe](https://github.com/emilk/egui/tree/main/crates/eframe) 0.37.0(`vendor/eframe`) | **修改版**:加入「EGL 優先」與測試用開關,見 [docs/eframe-egl-first.md](docs/eframe-egl-first.md)。Modified: adds a "prefer EGL" switch and a test-only GLES switch. | MIT OR Apache-2.0([LICENSE-MIT](vendor/eframe/LICENSE-MIT)、[LICENSE-APACHE](vendor/eframe/LICENSE-APACHE)) |
+| [glutin](https://github.com/rust-windowing/glutin) 0.32.3(`vendor/glutin`) | **修改版**:ANGLE 在預設顯示卡初始化失敗時改試其他顯示卡。Modified: retries ANGLE on other adapters when the default one fails to initialize. | Apache-2.0([LICENSE](vendor/glutin/LICENSE)) |
 
 其他 Rust 相依套件列在 `Cargo.toml` / `Cargo.lock`,各自的授權可用 `cargo tree` 或 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 等工具列出。
 Other Rust dependencies are listed in `Cargo.toml` / `Cargo.lock` under their own licenses.
