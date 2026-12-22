@@ -780,12 +780,13 @@ pub fn search_field(ui: &mut Ui, id_salt: &str, query: &mut String, hint: &str, 
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 paint_icon(ui.painter(), ir, Icon::Search, p.text_weak);
-                let clear_space = if query.is_empty() { 0.0 } else { 22.0 };
+                // 外框 2 + 內距 16 + 圖示 16 + 間距 6;有文字時再加清除鈕與間距
+                let clear_space = if query.is_empty() { 0.0 } else { crate::hires::scaled(18.0, th.scale) + 6.0 };
                 let te = TextEdit::singleline(query)
                     .id_salt(id_salt)
                     .frame(Frame::NONE)
                     .hint_text(hint)
-                    .desired_width((width - 34.0 - clear_space).max(60.0));
+                    .desired_width((width - 40.0 - clear_space).max(60.0));
                 let r = ui.add(te);
                 if !query.is_empty() {
                     let (cr, c_resp) = ui.allocate_exact_size(Vec2::splat(crate::hires::scaled(18.0, th.scale)), Sense::click());

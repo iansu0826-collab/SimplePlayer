@@ -713,24 +713,20 @@ impl App {
     pub(crate) fn settings_app_update(&mut self, ui: &mut egui::Ui, def: &Settings) {
         let checking = matches!(self.appupd.phase, Phase::Checking { .. });
         let idle = matches!(self.appupd.phase, Phase::Idle | Phase::Available | Phase::Failed);
-        let mut auto = self.settings.app_update_check;
         let title = tf!("目前版本 {}", "Version {}", env!("CARGO_PKG_VERSION"));
         let desc = t!("從 GitHub 發行頁檢查與下載,安裝前會核對 SHA-256;目前的 libmpv 或 yt-dlp 比較新時會保留。", "Checks and downloads from the GitHub releases page and verifies the SHA-256 before installing. A newer libmpv or yt-dlp is kept.");
         let mut check = false;
-        let reset = crate::ui_kit::setting_row(ui, &title, desc, auto != def.app_update_check, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                check = ui.add_enabled_ui(idle, |ui| crate::ui_kit::secondary_button(ui, t!("檢查新版本", "Check for updates"))).inner.clicked();
+        crate::ui_kit::setting_row(ui, &title, desc, false, |ui| {
+            ui.horizontal(|ui| {
                 if checking {
                     ui.spinner();
                 }
-                ui.checkbox(&mut auto, t!("每天自動檢查", "Check daily"));
+                check = ui.add_enabled_ui(idle, |ui| crate::ui_kit::secondary_button(ui, t!("檢查新版本", "Check for updates"))).inner.clicked();
             });
         });
-        if reset {
-            auto = def.app_update_check;
-        }
-        if auto != self.settings.app_update_check {
-            self.settings.app_update_check = auto;
+        ui.separator();
+        let (title, desc) = (t!("每天自動檢查", "Check daily"), t!("有新版時只會提示,按下更新才會下載", "Only tells you about a new version; nothing is downloaded until you choose to update"));
+        if crate::settingswin::toggle_row(ui, title, desc, &mut self.settings.app_update_check, def.app_update_check) {
             self.settings.save();
         }
         if check {
