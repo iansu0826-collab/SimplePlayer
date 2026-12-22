@@ -497,9 +497,15 @@ impl eframe::App for App {
         self.poll_sort();
         self.poll_sub_jobs();
         self.sb.poll();
-        if self.settings_dirty.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(false) {
-            self.settings.save();
-            self.settings_dirty = None;
+        if let Some(t) = self.settings_dirty {
+            match Duration::from_secs(1).checked_sub(t.elapsed()) {
+                // 沒有其他重繪時(首頁、暫停)也要醒來存檔
+                Some(left) => ctx.request_repaint_after(left + Duration::from_millis(10)),
+                None => {
+                    self.settings.save();
+                    self.settings_dirty = None;
+                }
+            }
         }
         self.tabs_tick();
         self.whisper_tick();
@@ -637,8 +643,9 @@ impl eframe::App for App {
         if hover.is_some_and(|p| top_rect.contains(p)) {
             self.last_activity = now;
         }
-        if top_vis && self.st.loaded && self.settings.appearance.top_bar && !self.is_mini() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+        // 只在該淡出的時間點醒來一次;暫停時資訊列一直顯示,不需要重繪
+        if top_vis && !self.st.paused && self.st.loaded && self.settings.appearance.top_bar && !self.is_mini() {
+            ctx.request_repaint_after(hide_after.unwrap_or(Duration::from_millis(2500)).saturating_sub(idle) + Duration::from_millis(10));
         }
         self.empty_or_loading_ui(&ctx);
 
@@ -649,7 +656,7 @@ impl eframe::App for App {
             let show = (hover.is_some() && idle < Duration::from_millis(2500)) || egui::Popup::is_any_open(&ctx);
             self.mini_overlay(&ctx, show);
             if show {
-                ctx.request_repaint_after(Duration::from_millis(250));
+                ctx.request_repaint_after(Duration::from_millis(2510).saturating_sub(idle));
             }
         }
 
@@ -664,8 +671,8 @@ impl eframe::App for App {
                     ctx.set_cursor_icon(CursorIcon::None);
                 }
             }
-            if ctrl_visible && hide_after.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(250));
+            if let Some(d) = hide_after.filter(|_| ctrl_visible) {
+                ctx.request_repaint_after(d.saturating_sub(idle) + Duration::from_millis(10));
             }
         }
 
@@ -1468,8 +1475,8 @@ impl App {
                         self.play_index(self.idx.saturating_sub(1))
                     }
                 }
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
-            ctx.request_repaint_after(Duration::from_millis(200));
         }
         // SP_DEBUG_LOCAL_INSTALL=1:啟動後下載本機翻譯模型,進度與結果印到 stderr(測試用)
         if std::env::var_os("SP_DEBUG_LOCAL_INSTALL").is_some() {

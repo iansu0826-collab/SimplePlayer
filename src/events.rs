@@ -29,6 +29,8 @@ impl App {
                     self.start_kick_pos = self.st.pos;
                     self.start_kick_count = 0;
                     // 若前一首因 keep-open=yes 留下殘留 pause,在非暫停狀態下強制解除
+                    // 這裡刻意用同步查詢:它會等到解碼器初始化完(約 0.15 秒)才讓介面畫下一格。改成非同步時,
+                    // 介面和解碼器會搶同一個顯示卡裝置,第一個影片畫面反而晚約 0.15 秒(tools/perf.py start 量測)
                     if !self.st.paused && self.mpv.get_flag("pause") == Some(true) {
                         dbg_t("FILE_LOADED: clearing stale mpv pause");
                         self.mpv.set_flag("pause", false);

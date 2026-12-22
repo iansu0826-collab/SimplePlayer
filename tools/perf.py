@@ -2,7 +2,7 @@
 
   python tools/perf.py load|start --media <make_media.py 的輸出> 名稱=<exe> [名稱=<exe> …] [--reps N]
 
-- load:播放 / 暫停 / 首頁閒置時,量測程式的 CPU 時間(佔單一核心的 %)、GPU 使用率與每秒重繪次數。
+- load:播放 / 暫停 / 首頁閒置時,量測程式的 CPU 週期(含各執行緒)、GPU 使用率與每秒重繪次數。
 - start:從建立程序到出現第一個影片畫面(中位數)。
 量測時不要同時編譯或執行其他測試。視窗放在螢幕外,使用暫時的設定。
 """
@@ -13,12 +13,29 @@ K = ctypes.WinDLL("kernel32")
 K.OpenProcess.restype = wt.HANDLE
 
 
-def cpu_time(pid):
-    h = K.OpenProcess(0x1000, False, pid)
-    t = [wt.FILETIME() for _ in range(4)]
-    K.GetProcessTimes(wt.HANDLE(h), *map(ctypes.byref, t))
-    K.CloseHandle(wt.HANDLE(h))
-    return sum((x.dwHighDateTime << 32 | x.dwLowDateTime) / 1e7 for x in t[2:])
+K.OpenThread.restype = K.CreateToolhelp32Snapshot.restype = wt.HANDLE
+
+
+class THREADENTRY32(ctypes.Structure):
+    _fields_ = [(n, wt.DWORD) for n in ("size", "usage", "tid", "pid", "pri", "delta", "flags")]
+
+
+def cycles(pid):
+    """每個執行緒用掉的 CPU 週期(比 GetProcessTimes 的 15.6 ms 精細):{(tid, 名稱): 週期};結束的執行緒不算"""
+    out, snap, e = {}, wt.HANDLE(K.CreateToolhelp32Snapshot(4, 0)), THREADENTRY32()
+    e.size = ctypes.sizeof(e)
+    ok = K.Thread32First(snap, ctypes.byref(e))
+    while ok:
+        if e.pid == pid:
+            h = wt.HANDLE(K.OpenThread(0x0840, False, e.tid))
+            n, name = ctypes.c_ulonglong(), ctypes.c_wchar_p()
+            if h and K.QueryThreadCycleTime(h, ctypes.byref(n)):
+                K.GetThreadDescription(h, ctypes.byref(name))
+                out[(e.tid, name.value or "?")] = n.value
+            K.CloseHandle(h)
+        ok = K.Thread32Next(snap, ctypes.byref(e))
+    K.CloseHandle(snap)
+    return out
 
 
 def launch(exe, media, nav="", **cfg):
@@ -30,7 +47,9 @@ def launch(exe, media, nav="", **cfg):
     json.dump(s, open(os.path.join(data, "settings.json"), "w"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("SP_")}
     env.update(APPDATA=os.path.join(tmp, "roaming"), LOCALAPPDATA=os.path.join(tmp, "local"), SP_INDEPENDENT="1", SP_NO_FORWARD="1",
-               SP_DEBUG_LOG="1", SP_DEBUG_OFFSCREEN="1", SP_DEBUG_NAV=nav)
+               SP_DEBUG_LOG="1", SP_DEBUG_OFFSCREEN="1")
+    if nav:
+        env["SP_DEBUG_NAV"] = nav
     log = open(os.path.join(tmp, "log"), "w+b")
     t0 = time.perf_counter()
     p = subprocess.Popen([exe] + ([media] if media else []), env=env, stdout=log, stderr=log, cwd=tmp)
@@ -58,23 +77,35 @@ def gpu(pid, secs):
         return float("nan")
 
 
-def load(exes, media, reps, secs):
+def load(exes, media, reps, secs, only):
     cases = {"play": (media, ""), "pause": (media, "pause@2"), "home": (None, "")}
-    res = {}
-    for _ in range(reps):
+    cases = {k: v for k, v in cases.items() if not only or k in only.split(",")}
+    res, threads = {}, {}
+    for i in range(reps):
         for case, (m, nav) in cases.items():
-            for name, exe in exes:
+            for name, exe in exes if i % 2 == 0 else exes[::-1]:
                 p, log, tmp, _ = launch(exe, m, nav)
-                time.sleep(4)
-                c0, t0 = cpu_time(p.pid), time.perf_counter()
-                g = gpu(p.pid, secs)
-                c = (cpu_time(p.pid) - c0) / (time.perf_counter() - t0) * 100
+                time.sleep(3.5)
+                c0, t0 = cycles(p.pid), time.perf_counter()
+                time.sleep(secs)
+                c1, dt = cycles(p.pid), time.perf_counter() - t0
+                g = gpu(p.pid, 1) if i == 0 else None
                 text = stop(p, log, tmp)
                 f = re.findall(r"ui\(\) frames=\d+ \(([\d.]+)/s\) avg=([\d.]+) ms", text)
-                res.setdefault((case, name), []).append((c, g, *(map(float, f[-1]) if f else (0.0, 0.0))))
+                by = {}
+                for k, v in c1.items():
+                    by[k[1]] = by.get(k[1], 0) + (v - c0.get(k, 0)) / dt / 1e6
+                res.setdefault((case, name), []).append((sum(by.values()), g, *(map(float, f[-1]) if f else (0.0, 0.0))))
+                for k, v in by.items():
+                    threads.setdefault(case, {}).setdefault(k, {}).setdefault(name, []).append(v)
     for (case, name), v in res.items():
-        a = [st.mean(x) for x in zip(*v)]
-        print(f"{case:6} {name:6} cpu {a[0]:5.1f}%  gpu {a[1]:5.1f}%  ui {a[2]:5.1f}/s x {a[3]:.2f} ms   (cpu runs: {', '.join(f'{x[0]:.1f}' for x in v)})")
+        c = [x[0] for x in v]
+        print(f"{case:6} {name:6} cpu {st.median(c):6.1f} Mcycles/s  gpu {v[0][1]:5.1f}%  ui {st.median(x[2] for x in v):5.1f}/s x {st.median(x[3] for x in v):.2f} ms   (runs: {', '.join(f'{x:.0f}' for x in c)})")
+    for case, t in threads.items():
+        rows = sorted(t.items(), key=lambda kv: -max(sum(x) / reps for x in kv[1].values()))[:9]
+        print(f"threads, {case} (Mcycles/s):")
+        for k, v in rows:
+            print(f"  {k:28}" + "".join(f"  {n} {sum(v.get(n, [0])) / reps:7.1f}" for n, _ in exes))
 
 
 def start(exes, media, reps):
@@ -108,13 +139,14 @@ def main():
     a.add_argument("mode", choices=["load", "start"])
     a.add_argument("exe", nargs="+")
     a.add_argument("--media", required=True)
+    a.add_argument("--case", default="", help="只量 play / pause / home")
     a.add_argument("--reps", type=int, default=0)
     a.add_argument("--secs", type=int, default=5)
     a = a.parse_args()
     exes = [(n, os.path.abspath(p)) for n, p in (e.split("=", 1) for e in a.exe)]
     media = os.path.abspath(os.path.join(a.media, "01 Test clip.mp4"))
     if a.mode == "load":
-        load(exes, media, a.reps or 1, a.secs)
+        load(exes, media, a.reps or 1, a.secs, a.case)
     else:
         start(exes, media, a.reps or 7)
 
