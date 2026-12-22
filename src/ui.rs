@@ -247,9 +247,12 @@ impl App {
             }
         }
         if !mini {
-            resp.context_menu(|ui| {
-                self.video_context_menu_ui(ui);
-            });
+            crate::menus::debug_open_menu(&resp, "context");
+            let mut menu = egui::Popup::context_menu(&resp);
+            if std::env::var_os("SP_DEBUG_NAV").is_some() {
+                menu = menu.at_position(rect.min + Vec2::splat(24.0));
+            }
+            menu.show(|ui| self.video_context_menu_ui(ui));
         }
         self.clamp_view(rect);
         self.push_view(rect);
@@ -1222,6 +1225,9 @@ impl App {
                             "wt" => self.wt.open = true,
                             "danmaku" => self.show_danmaku_settings = true,
                             "help" => self.show_help = true,
+                            "more" | "context" => {
+                                ctx.data_mut(|d| d.insert_temp(Id::unique("sp_debug_menu"), w.to_string()));
+                            }
                             "playlist" => self.show_playlist = true,
                             "error" => {
                                 self.error = Some(t!("連線至串流伺服器逾時 (HTTP 504)", "Stream connection timed out (HTTP 504)").into());

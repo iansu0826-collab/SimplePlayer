@@ -2,6 +2,8 @@
 //! 都是 mpv 選項,啟動時與設定改變時套用,不需要重新開檔。
 
 use super::*;
+use crate::settingswin::toggle_row;
+use crate::ui_kit::setting_row;
 
 /// 色調映射演算法(mpv 的 tone-mapping)
 pub const TONE_MAPPINGS: &[(&str, &str, &str)] = &[
@@ -64,51 +66,56 @@ impl App {
     /// 設定視窗「畫面」分頁:HDR 與去交錯
     pub(crate) fn video_opts_ui(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
-        crate::settingswin::section(ui, t!("HDR 影片(在一般螢幕上播放)", "HDR video (on a regular display)"));
+        let def = Settings::default();
         let mut tm = self.settings.tone_mapping.clone();
-        ui.horizontal(|ui| {
-            ui.label(t!("色調映射", "Tone mapping"));
+        if setting_row(ui, t!("HDR 色調映射", "HDR tone mapping"), t!("在一般螢幕上播放 HDR 影片時,把亮部壓縮到螢幕範圍", "Compresses HDR highlights to fit a regular display"), tm != def.tone_mapping, |ui| {
             let cur = TONE_MAPPINGS.iter().find(|(k, ..)| *k == tm).map(|(_, n, _)| crate::i18n::tr(n)).unwrap_or(t!("自動", "Auto"));
             egui::ComboBox::from_id_salt("tone_mapping").selected_text(cur).width(150.0).show_ui(ui, |ui| {
                 for (k, name, tip) in TONE_MAPPINGS {
                     ui.selectable_value(&mut tm, k.to_string(), crate::i18n::tr(name)).on_hover_text(crate::i18n::tr(tip));
                 }
             });
-        });
+        }) {
+            tm = def.tone_mapping.clone();
+        }
+        ui.separator();
         let mut peak = self.settings.target_peak;
-        ui.horizontal(|ui| {
-            ui.label(t!("目標亮度", "Target brightness"));
+        if setting_row(ui, t!("HDR 目標亮度", "HDR target brightness"), t!("畫面太暗時調低(例如 100~150),太亮或過曝時調高", "Lower it if the picture is too dark (e.g. 100–150), raise it if too bright"), peak != def.target_peak, |ui| {
             let label = |v: u32| if v == 0 { t!("自動", "Auto").to_string() } else { format!("{v} nits") };
             egui::ComboBox::from_id_salt("target_peak").selected_text(label(peak)).width(150.0).show_ui(ui, |ui| {
                 for v in TARGET_PEAKS {
                     ui.selectable_value(&mut peak, *v, label(*v));
                 }
             });
-        });
+        }) {
+            peak = def.target_peak;
+        }
+        ui.separator();
         let mut cp = self.settings.hdr_compute_peak == "yes";
         let cp_before = cp;
-        ui.checkbox(&mut cp, t!("動態峰值偵測", "Dynamic peak detection")).on_hover_text(t!("逐場景量測亮度再調整曲線,亮暗場景切換時更自然(稍微多用顯示卡)", "Measures brightness per scene and adjusts the curve, for smoother bright/dark scene changes (uses slightly more GPU)"));
+        toggle_row(ui, t!("HDR 動態峰值偵測", "HDR dynamic peak detection"), t!("逐場景量測亮度,亮暗切換時更自然(稍微多用顯示卡)", "Measures brightness per scene for smoother changes (uses slightly more GPU)"), &mut cp, false);
         if tm != self.settings.tone_mapping || peak != self.settings.target_peak || cp != cp_before {
             self.settings.tone_mapping = tm;
             self.settings.target_peak = peak;
             self.settings.hdr_compute_peak = if cp { "yes" } else { "auto" }.into();
             changed = true;
         }
-        crate::settingswin::note(
-            ui,
-            t!("HDR 影片的亮部遠超過一般螢幕,需要「壓縮」到螢幕範圍內。畫面太暗時把目標亮度調低(例如 100~150),太亮或過曝時調高。只影響 HDR 影片;Tab 播放資訊會顯示目前的設定。", "HDR highlights go far beyond a regular display and must be compressed into its range. If the picture is too dark, lower the target brightness (e.g. 100–150); if it's too bright or blown out, raise it. Only affects HDR video; Tab playback info shows the current settings."),
-        );
-
-        crate::settingswin::section(ui, t!("去交錯", "Deinterlacing"));
+        ui.separator();
         let mut di = self.settings.deinterlace.clone();
-        for (k, name) in DEINTERLACE {
-            ui.radio_value(&mut di, k.to_string(), crate::i18n::tr(name));
+        if setting_row(ui, t!("去交錯", "Deinterlacing"), t!("消除電視錄影、DVD(1080i / 576i)移動時的梳狀條紋;自動只處理標示為交錯的畫面", "Removes comb-like stripes in TV recordings and DVDs (1080i / 576i); auto only processes frames marked as interlaced"), di != def.deinterlace, |ui| {
+            let cur = DEINTERLACE.iter().find(|(k, _)| *k == di).map(|(_, n)| crate::i18n::tr(n)).unwrap_or(t!("自動", "Auto"));
+            egui::ComboBox::from_id_salt("deinterlace").selected_text(cur).width(170.0).show_ui(ui, |ui| {
+                for (k, name) in DEINTERLACE {
+                    ui.selectable_value(&mut di, k.to_string(), crate::i18n::tr(name));
+                }
+            });
+        }) {
+            di = def.deinterlace.clone();
         }
         if di != self.settings.deinterlace {
             self.settings.deinterlace = di;
             changed = true;
         }
-        crate::settingswin::note(ui, t!("電視錄影、DVD 等交錯式(1080i / 576i)影片在移動時會出現梳子狀的條紋,去交錯可以消除。「自動」只處理標示為交錯的畫面。", "Interlaced video such as TV recordings and DVDs (1080i / 576i) shows comb-like stripes in motion; deinterlacing removes them. 'Auto' only processes frames marked as interlaced."));
         if changed {
             self.apply_video_opts();
             self.settings.save();

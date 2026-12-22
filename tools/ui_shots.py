@@ -28,6 +28,7 @@ CASES = {
     "playlist-thumbs": ({"pl_view": "thumbs"}, "01 Test clip.mp4", [("open:playlist", "playlist-thumbs")]),
     "settings": ({}, "01 Test clip.mp4", [("open:settings", "set-play"), ("open:appearance", "set-appearance"), ("open:network", "set-network"), ("resize:560x480", "set-narrow")]),
     "windows": ({}, "01 Test clip.mp4", [("open:history", "history"), ("open:closeall", "closed"), ("open:help", "help")]),
+    "menus": ({}, "01 Test clip.mp4", [("open:more", "menu-more"), ("open:context", "menu-context")]),
     "music": ({"mbg_effect": "off"}, "music.m4a", [("", "music")]),
 }
 STEP, FIRST = 1.0, 3.0

@@ -109,35 +109,6 @@ fn speed_label(v: f64) -> String {
     if v <= 0.0 { t!("不使用", "Off").into() } else { format!("{v}x") }
 }
 
-/// 快捷鍵說明裡的滑鼠操作(依目前的設定;沒有使用的不列)
-pub(crate) fn help_rows(s: &Settings) -> Vec<(String, String)> {
-    let mut v: Vec<(&str, String)> = Vec::new();
-    if s.click_pause {
-        v.push((t!("單擊畫面", "Click the video"), t!("播放 / 暫停", "Play / pause").into()));
-    }
-    v.push((t!("雙擊畫面 / Esc", "Double-click / Esc"), t!("全螢幕 / 離開全螢幕或迷你模式", "Fullscreen / leave fullscreen or mini mode").into()));
-    if s.hold_speed > 0.0 {
-        v.push((t!("按住畫面", "Hold on the video"), tf!("以 {}x 播放,放開恢復", "Play at {}x until released", s.hold_speed)));
-    }
-    match s.wheel_action.as_str() {
-        "volume" => v.push((t!("滾輪", "Wheel"), tf!("音量 ±{}%", "Volume ±{}%", s.wheel_volume))),
-        "seek" => v.push((t!("滾輪", "Wheel"), tf!("快轉 / 倒退 {} 秒", "Forward / back {} s", s.wheel_seek))),
-        _ => {}
-    }
-    v.push((t!("觸控板捏合 / Ctrl+滾輪", "Touchpad pinch / Ctrl+wheel"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)").into()));
-    v.push((t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)").into()));
-    for (k, id) in [
-        (t!("滑鼠中鍵", "Middle click"), &s.mouse_middle),
-        (t!("滑鼠側鍵(後)", "Side button (back)"), &s.mouse_back),
-        (t!("滑鼠側鍵(前)", "Side button (forward)"), &s.mouse_forward),
-    ] {
-        if !id.is_empty() {
-            v.push((k, action_label(id).into()));
-        }
-    }
-    v.into_iter().map(|(k, d)| (k.to_string(), d)).collect()
-}
-
 impl App {
     /// 影片上的滾輪(Ctrl+滾輪由呼叫端的縮放處理)
     pub(crate) fn mouse_wheel(&mut self, events: &[egui::Event]) {
@@ -433,20 +404,5 @@ mod tests {
         assert_eq!(hold_step(p, &HoldInput { down: false, ..at(5100) }), (Phase::Idle, true));
         // 沒收到放開,又按了一次
         assert_eq!(hold_step(Phase::Spent, &HoldInput { pressed: true, ..at(0) }), (Phase::Armed, false));
-    }
-
-    #[test]
-    fn help_follows_settings() {
-        let mut s = Settings::default();
-        let rows = help_rows(&s);
-        assert!(rows.iter().any(|(_, d)| d.contains('5') && d.contains('%')));
-        assert!(rows.iter().any(|(_, d)| d == action_label("zoom_reset")));
-        let n = rows.len();
-        (s.click_pause, s.hold_speed) = (false, 0.0);
-        s.wheel_action = "off".into();
-        s.mouse_middle.clear();
-        assert_eq!(help_rows(&s).len(), n - 4);
-        s.mouse_back = "mute".into();
-        assert!(help_rows(&s).iter().any(|(_, d)| d == action_label("mute")));
     }
 }

@@ -228,7 +228,7 @@ fn float_frame(th: &crate::theme::Theme) -> Frame {
 }
 
 /// 重複播放的圖示與是否啟用
-fn repeat_icon(mode: &str) -> (Icon, bool) {
+pub(crate) fn repeat_icon(mode: &str) -> (Icon, bool) {
     match mode {
         "loop_all" => (Icon::RepeatAll, true),
         "loop" => (Icon::RepeatOne, true),
@@ -289,7 +289,7 @@ impl App {
     /// 重複播放的四種模式(按鈕右鍵、「更多」選單共用)
     pub(crate) fn repeat_menu_ui(&mut self, ui: &mut egui::Ui) {
         for mode in ["next", "loop_all", "loop", "stop"] {
-            if ui.radio(self.settings.end_action == mode, crate::playback::repeat_label(mode)).clicked() {
+            if ui_kit::MenuItem::new(repeat_icon(mode).0, crate::playback::repeat_label(mode)).checked(self.settings.end_action == mode).show(ui).clicked() {
                 self.set_end_action(mode);
                 ui.close();
             }
@@ -594,6 +594,7 @@ impl App {
         if !overflow.is_empty() {
             ui.painter().circle_filled(Pos2::new(r.rect.right() - 6.0, r.rect.top() + 6.0), 3.0, pal.accent);
         }
+        crate::menus::debug_open_menu(&r, "more");
         Popup::menu(&r).show(|ui| {
             self.more_popup_ui(ui, overflow, vol_slider_hidden);
         });
@@ -628,7 +629,7 @@ impl App {
     }
 
     pub(crate) fn chapters_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t!("章節", "Chapters"), |ui| {
+        ui_kit::MenuItem::new(Icon::Chapters, t!("章節", "Chapters")).submenu(ui, |ui| {
             self.chapters_popup_ui(ui);
         });
     }

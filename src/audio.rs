@@ -171,13 +171,9 @@ impl App {
 
     /// 設定視窗「聲音」分頁:等化器與輸出裝置
     pub(crate) fn audio_settings_ui(&mut self, ui: &mut egui::Ui) {
-        crate::settingswin::section(ui, t!("等化器", "Equalizer"));
         let mut changed = false;
-        let mut en = self.settings.eq_enabled;
-        if ui.checkbox(&mut en, t!("開啟等化器", "Enable equalizer")).changed() {
-            self.settings.eq_enabled = en;
-            changed = true;
-        }
+        let desc = t!("每段 ±12 dB;會自動降低整體音量避免破音,可以和音量平衡同時使用", "±12 dB per band; the overall volume is lowered so boosted bands don't clip. Works with volume levelling");
+        changed |= crate::settingswin::toggle_row(ui, t!("等化器", "Equalizer"), desc, &mut self.settings.eq_enabled, false);
         ui.add_enabled_ui(self.settings.eq_enabled, |ui| {
             let mut preset = self.settings.eq_preset.clone();
             ui.horizontal(|ui| {
@@ -222,12 +218,12 @@ impl App {
                 changed = true;
             }
         });
-        crate::settingswin::note(ui, t!("每段 ±12 dB。會自動降低整體音量,避免提升的頻段破音;和音量平衡可以同時使用。", "±12 dB per band. The overall volume is lowered automatically so boosted bands don't clip; works together with volume levelling."));
         if changed {
             self.update_eq();
             self.settings_dirty = Some(Instant::now());
         }
 
+        ui.separator();
         crate::settingswin::section(ui, t!("輸出裝置", "Output device"));
         self.audio_device_list_ui(ui);
         crate::settingswin::note(ui, t!("例如 HDMI 螢幕、耳機、喇叭。選的裝置拔掉時自動改用系統預設,接回來時自動換回。", "e.g. an HDMI monitor, headphones or speakers. If the selected device is unplugged the system default is used, and it switches back when reconnected."));

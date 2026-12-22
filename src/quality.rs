@@ -216,7 +216,7 @@ impl App {
     }
 
     pub(crate) fn quality_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t!("畫面", "Video"), |ui| {
+        crate::ui_kit::MenuItem::new(crate::ui_kit::Icon::Video, t!("畫面", "Video")).submenu(ui, |ui| {
             self.quality_popup_ui(ui);
         });
     }

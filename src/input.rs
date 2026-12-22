@@ -132,8 +132,17 @@ impl App {
             return;
         }
 
+        // 選單開啟時:方向鍵、Tab、Enter、空白鍵與 Esc 用來操作選單,不當成播放快捷鍵
+        let menu_open = egui::Popup::is_any_open(ctx);
+        if menu_open {
+            let nav = [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Tab, Key::Enter, Key::Space, Key::Escape];
+            if ctx.input(|i| nav.iter().any(|k| i.key_pressed(*k))) {
+                return;
+            }
+        }
+
         // 純播放主畫面(無對話框開啟):當停靠播放清單沒顯示時,不把焦點留在底部控制列按鈕上,確保空白鍵/方向鍵/Tab 100% 觸發播放快捷鍵
-        if !self.show_playlist {
+        if !self.show_playlist && !menu_open {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
