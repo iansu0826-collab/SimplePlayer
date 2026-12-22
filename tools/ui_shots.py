@@ -7,7 +7,7 @@
 - 基準和顯示卡、字型有關,所以留在本機(預設 target/ui-shots/baseline),不進版本庫。
 - 每個案例是一個獨立的播放器,同時執行 --jobs 個。回傳 0 = 全部一致。
 """
-import argparse, concurrent.futures as cf, json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
+import argparse, concurrent.futures as cf, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = {"history_enabled": True}
@@ -20,6 +20,7 @@ def ap(**kw):
 # 名稱: (設定, 要開的檔案, [(動作, 截圖名稱)…])。截圖時影片一律暫停在固定位置,畫面才會一樣。
 CASES = {
     "home": ({}, None, [("", "home"), ("theme:light", "home-light"), ("resize:640x480", "home-small")]),
+    "library": ({}, None, [("", "library"), ("theme:light", "library-light"), ("resize:640x480", "library-small"), ("open:history", "library-history")]),
     "themes": ({}, "01 Test clip.mp4", [("", "dark"), ("theme:light", "light"), ("theme:oled", "oled"), ("theme:hc", "hc")]),
     "scales": ({}, "01 Test clip.mp4", [("scale:0.75", "scale-75"), ("scale:1.5", "scale-150"), ("scale:2.0", "scale-200")]),
     "overlay": (ap(window_bar="overlay", autohide_secs=0.0), "03 White.mp4", [("", "overlay-gradient"), ("resize:600x400", "overlay-narrow")]),
@@ -31,6 +32,8 @@ CASES = {
     "menus": ({}, "01 Test clip.mp4", [("open:more", "menu-more"), ("open:context", "menu-context")]),
     "music": ({"mbg_effect": "off"}, "music.m4a", [("", "music")]),
 }
+# 先放入播放記錄與縮圖的案例
+SEEDED = {"library"}
 STEP, FIRST = 1.0, 3.0
 LEVEL = 8
 
@@ -42,6 +45,30 @@ def merge(a, b):
         else:
             a[k] = v
     return a
+
+
+def seed_library(tmp, media):
+    """寫入播放記錄與縮圖(格式見 src/thumbstore.rs)。時間取「1 分鐘前」與 10 天以上,分組與文字才不會因日期而變。"""
+    now, day = int(time.time()), 86400
+    items = [
+        (os.path.join(media, "01 Test clip.mp4"), "01 Test clip.mp4", 60, 21, 60, (320, 180)),
+        (os.path.join(media, "02 Short clip.mp4"), "很長的標題:第 05 話「兩行放不下的時候要用刪節號結尾」[1080p][繁體內嵌][特別版].mkv", 10 * day, 1210, 1440, (320, 180)),
+        ("https://www.youtube.com/watch?v=abcdefghijk", "Online video", 11 * day, 5390, 5400, (320, 134)),
+        ("https://example.com/portrait.mp4", "Portrait clip", 12 * day, 5, 30, (136, 240)),
+        (os.path.join(media, "music.m4a"), "Music without a picture", 13 * day, 60, 300, None),
+        (r"C:\sp-missing\gone.mp4", "Missing file.mp4", 14 * day, 100, 600, (320, 180)),
+    ]
+    with open(os.path.join(tmp, "roaming", "SimplePlayer", "history.json"), "w", encoding="utf-8") as f:
+        json.dump([{"path": p, "title": t, "at": now - ago, "pos": float(pos), "dur": float(dur)} for p, t, ago, pos, dur, _ in items], f)
+    thumbs = os.path.join(tmp, "local", "SimplePlayer", "thumbs")
+    os.makedirs(thumbs)
+    for i, (p, *_, size) in enumerate(items):
+        if size:
+            w, h = size
+            luma = bytes(60 + (x * 90 // w + y * 80 // h) for y in range(h) for x in range(w))
+            chroma = bytes([90 + i * 17]) * (w * h // 4) + bytes([190 - i * 19]) * (w * h // 4)
+            with open(os.path.join(thumbs, hashlib.sha256(p.encode()).hexdigest()[:32] + ".spt"), "wb") as f:
+                f.write(b"SPT1" + struct.pack("<HH", w, h) + luma + chroma)
 
 
 def run_case(name, args, out):
@@ -56,6 +83,8 @@ def run_case(name, args, out):
     }, json.loads(json.dumps(cfg)))
     with open(os.path.join(data, "settings.json"), "w", encoding="utf-8") as f:
         json.dump(settings, f)
+    if name in SEEDED:
+        seed_library(tmp, args.media)
     # 播到畫面出現後暫停並跳到固定位置
     nav, t = ([f"pause@{FIRST - 1.2}", f"seek:2@{FIRST - 1.0}"] if media else []), FIRST
     for act, shot in steps:

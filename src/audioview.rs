@@ -364,7 +364,7 @@ pub struct AudioView {
     /// 正在背景讀取的歌詞檔
     loading: Option<(PathBuf, Receiver<Option<Lyrics>>)>,
     /// 設給 mpv 的 video-margin-ratio(左, 右, 上, 下)
-    margins: [f64; 4],
+    pub(crate) margins: [f64; 4],
     /// 歌詞由這個畫面顯示,mpv 的字幕(同一個 .lrc)暫時隱藏
     subs_hidden: bool,
     /// 動態背景
