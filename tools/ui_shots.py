@@ -34,7 +34,7 @@ CASES = {
 }
 # 先放入播放記錄與縮圖的案例
 SEEDED = {"library"}
-STEP, FIRST = 1.0, 3.0
+STEP, FIRST = 1.0, 3.5
 LEVEL = 8
 
 
@@ -86,7 +86,7 @@ def run_case(name, args, out):
     if name in SEEDED:
         seed_library(tmp, args.media)
     # 播到畫面出現後暫停並跳到固定位置
-    nav, t = ([f"pause@{FIRST - 1.2}", f"seek:2@{FIRST - 1.0}"] if media else []), FIRST
+    nav, t = ([f"pause@{FIRST - 1.7}", f"seek:2@{FIRST - 1.4}"] if media else []), FIRST
     for act, shot in steps:
         if act:
             nav.append(f"{act}@{t:.2f}")

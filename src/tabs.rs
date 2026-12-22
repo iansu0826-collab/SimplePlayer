@@ -360,7 +360,10 @@ impl App {
             eprintln!("[dbg] promoted to primary window (merged {n} saved tabs, now {} tabs)", self.tabs.len());
         }
         self.remote_init();
-        self.osd(t!("此視窗已成為主視窗,可以保存播放清單", "This window is now the main window and can save playlists"));
+        // 自動截圖同時開很多個播放器,互相接手時不顯示(畫面才會每次一樣)
+        if std::env::var_os("SP_DEBUG_OFFSCREEN").is_none() {
+            self.osd(t!("此視窗已成為主視窗,可以保存播放清單", "This window is now the main window and can save playlists"));
+        }
     }
 
     /// 每幀呼叫:保存的分頁有變動時,停止變動 2 秒後寫檔
