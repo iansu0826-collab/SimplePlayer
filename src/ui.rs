@@ -210,25 +210,7 @@ impl App {
 
         let (zoom_delta, events, hover) = ui.input(|i| (i.zoom_delta(), i.events.clone(), i.pointer.hover_pos()));
         if resp.hovered() {
-            for ev in &events {
-                if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = ev {
-                    if modifiers.ctrl || modifiers.command {
-                        continue; // Ctrl+滾輪 = 觸控板捏合,由 zoom_delta 處理
-                    }
-                    match unit {
-                        egui::MouseWheelUnit::Point => self.off += *delta,
-                        _ => {
-                            // 整數格 = 一般滑鼠滾輪(調音量);帶小數 = 觸控板雙指滑動(平移)
-                            let y = delta.y;
-                            if y.abs() >= 0.99 && (y - y.round()).abs() < 0.01 {
-                                self.set_volume(self.st.volume + 5.0 * y.round() as f64);
-                            } else {
-                                self.off += *delta * 40.0;
-                            }
-                        }
-                    }
-                }
-            }
+            self.mouse_wheel(&events);
             if (zoom_delta - 1.0).abs() > 1e-4 {
                 self.zoom_at(zoom_delta, hover.unwrap_or(rect.center()), rect);
             }
@@ -238,21 +220,21 @@ impl App {
         }
         // 長按左鍵拖曳字幕(這次按壓就不算暫停 / 平移)
         let sub_drag = self.sub_drag_ui(ui, rect, &resp);
+        // 長按左鍵加速(放開時也不算單擊)
+        let held = self.hold_ui(ui, &resp);
         if resp.dragged_by(egui::PointerButton::Primary) && self.zoom > 1.0 && !sub_drag {
             self.off += resp.drag_delta();
         }
-        if resp.clicked_by(egui::PointerButton::Middle) {
-            self.reset_zoom();
-        }
+        self.mouse_buttons(&ui.ctx().clone(), &resp);
         // 迷你模式:拖曳畫面 = 移動視窗(縮放後仍是平移)
         let mini = self.is_mini();
         if mini && self.zoom <= 1.0 && !sub_drag && !self.mini_edge_press && resp.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        if resp.clicked_by(egui::PointerButton::Primary) && !sub_drag && !self.mini_edge_press {
+        if resp.clicked_by(egui::PointerButton::Primary) && self.settings.click_pause && !sub_drag && !held && !self.mini_edge_press {
             self.toggle_pause();
         }
-        if resp.double_clicked_by(egui::PointerButton::Primary) {
+        if resp.double_clicked_by(egui::PointerButton::Primary) && !held {
             let ctx = ui.ctx().clone();
             if mini {
                 self.exit_mini(&ctx);
@@ -270,6 +252,7 @@ impl App {
 
         // 繪製:先在 callback 中把 mpv 畫到 FBO,再把 FBO 紋理貼到畫面上
         let ppp = ui.ctx().pixels_per_point();
+        self.upscale_tick(rect, ppp);
         let (pw, ph) = ((rect.width() * ppp).round().max(1.0) as i32, (rect.height() * ppp).round().max(1.0) as i32);
         let gl_state = self.gl.clone();
         let redraw = self.redraw.clone();
@@ -473,6 +456,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.debug_inject(raw);
+    }
+
     /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
     /// eframe 在視窗最小化 / 被遮住時不會呼叫 `ui`,只呼叫 `logic`;放在這裡最小化時才會繼續換下一個檔案。
     /// 視窗看得到時,每一格都會在 `ui` 之前先呼叫這裡。
@@ -500,7 +487,8 @@ impl eframe::App for App {
         self.promote_tick(&ctx);
         self.agc_tick();
         self.sleep_tick(&ctx);
-        self.power_tick();
+        self.power_tick(&ctx);
+        self.hold_tick(&ctx);
         self.app_update_tick(&ctx);
         self.audio_poll_tick();
         self.remote_tick(&ctx);
@@ -755,6 +743,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        self.set_awake(Default::default());
         self.save_resume();
         self.settings.save();
         // 保存的播放清單分頁(含播放中分頁目前的位置)
@@ -1367,6 +1356,26 @@ impl App {
                         if let Some(d) = crate::keymap::ACTIONS.iter().find(|d| d.id == id) {
                             self.run_action(d.act, ctx);
                         }
+                    } else if let Some(v) = act.strip_prefix("ptr:") {
+                        // 在影片區域模擬滑鼠(見 mouse.rs 的 debug_pointer)
+                        self.debug_pointer(v);
+                    } else if let Some(v) = act.strip_prefix("fsr:") {
+                        // fsr:off 或 fsr:銳利度(0~1)
+                        self.settings.upscaler = if v == "off" { "off" } else { "fsr" }.into();
+                        self.settings.upscale_sharp = v.parse().unwrap_or(self.settings.upscale_sharp);
+                    } else if let Some(v) = act.strip_prefix("dump:") {
+                        // 把 mpv 畫好的畫面(不含介面)存到 SP_SHOT_DIR/<名稱>.ppm
+                        if let Some(d) = std::env::var_os("SP_SHOT_DIR") {
+                            self.gl.lock().unwrap().dump = Some(PathBuf::from(d).join(format!("{v}.ppm")));
+                            self.redraw.store(true, Ordering::Release);
+                            ctx.request_repaint();
+                        }
+                    } else if let Some(v) = act.strip_prefix("min:") {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(v == "1"));
+                    } else if let Some(q) = act.strip_prefix("find:") {
+                        // 開啟設定並搜尋(截取指定的設定列)
+                        self.show_settings = true;
+                        self.settings_search = q.into();
                     } else if *act == "coverdbg" {
                         let g = |k: &str| self.mpv.get_string(k);
                         eprintln!(

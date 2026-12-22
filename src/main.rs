@@ -614,6 +614,7 @@ struct App {
     dbg_dump: Option<String>,
     dbg_thumb: Option<f64>,
     dbg_off: Option<(f32, f32, f32)>,
+    dbg_ptr: Pos2,
     vrect: Rect,
 
     // 音軌 / 字幕
@@ -867,6 +868,10 @@ struct App {
     sub_lines: u32,
     /// 長按左鍵拖曳字幕的狀態
     sub_press: Option<substyle::SubPress>,
+    /// 滑鼠長按加速、防止睡眠目前的要求、放大著色器
+    mouse: mouse::MouseState,
+    awake: power::Awake,
+    upscale: upscale::UpscaleState,
     /// 設定有變動,稍後存檔(拖動滑桿時不要每一格都寫檔)
     settings_dirty: Option<Instant>,
     /// 快捷鍵(設定檔的自訂值套用後)與「按鍵」設定分頁
@@ -1156,6 +1161,7 @@ impl App {
             dbg_dump: std::env::var("SP_DEBUG_DUMP").ok(),
             dbg_thumb: std::env::var("SP_DEBUG_THUMB").ok().and_then(|s| s.parse().ok()),
             dbg_off: None,
+            dbg_ptr: Pos2::ZERO,
             vrect: Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)),
             tracks: Vec::new(),
             aid: "auto".into(),
@@ -1319,6 +1325,9 @@ impl App {
             sub_pos_set: 100,
             sub_lines: 0,
             sub_press: None,
+            mouse: Default::default(),
+            awake: Default::default(),
+            upscale: Default::default(),
             settings_dirty: None,
             keymap: keymap::Keymap::build(&settings_keymap),
             key_editor: Default::default(),

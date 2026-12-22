@@ -197,7 +197,7 @@ impl App {
     pub(crate) fn help_window(&mut self, ctx: &egui::Context) {
         if self.show_help {
             let mut open = true;
-            let rows = help(&self.keymap);
+            let rows = help(&self.keymap, &self.settings);
             let mut edit = false;
             crate::ui_kit::dialog(
                 ctx,
@@ -233,7 +233,7 @@ impl App {
 }
 
 /// 快捷鍵說明:目前設定的按鍵(含自訂),加上滑鼠操作等固定的項目
-pub(crate) fn help(km: &crate::keymap::Keymap) -> Vec<(String, String)> {
+pub(crate) fn help(km: &crate::keymap::Keymap, s: &Settings) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = crate::keymap::ACTIONS
         .iter()
         .filter_map(|d| {
@@ -241,13 +241,8 @@ pub(crate) fn help(km: &crate::keymap::Keymap) -> Vec<(String, String)> {
             (!k.is_empty()).then(|| (k, d.label().to_string()))
         })
         .collect();
+    out.extend(crate::mouse::help_rows(s));
     for (k, v) in [
-        (t!("單擊畫面", "Click the video"), t!("播放 / 暫停", "Play / pause")),
-        (t!("雙擊畫面 / Esc", "Double-click / Esc"), t!("全螢幕 / 離開全螢幕或迷你模式", "Fullscreen / leave fullscreen or mini mode")),
-        (t!("滾輪", "Wheel"), t!("音量", "Volume")),
-        (t!("觸控板捏合 / Ctrl+滾輪", "Touchpad pinch / Ctrl+wheel"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)")),
-        (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
-        (t!("滑鼠中鍵", "Middle click"), t!("重置縮放", "Reset zoom")),
         ("Ctrl+V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
         (t!("右鍵點擊畫面", "Right-click the video"), t!("開啟情境選單", "Open context menu")),
         (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),

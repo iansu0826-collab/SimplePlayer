@@ -122,7 +122,7 @@ impl App {
                         if crate::dbg_on() && !is_err && !txt.is_empty() {
                             crate::dbg_t(&format!("mpv[{pre}] {}", txt.chars().take(200).collect::<String>()));
                         }
-                        if !txt.is_empty() && is_err {
+                        if !txt.is_empty() && is_err && !self.upscale_on_log(&txt) {
                             self.last_errors.push_back(format!("[{pre}] {}", txt.chars().take(300).collect::<String>()));
                             while self.last_errors.len() > 4 {
                                 self.last_errors.pop_front();
