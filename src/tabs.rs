@@ -8,6 +8,9 @@
 //! - 勾選「保存」的分頁寫到 %APPDATA%\SimplePlayer\playlists.json,下次開啟時還原;
 //!   沒勾的關閉程式就消失。從檔案總管等處開新檔案時取代播放中的分頁,
 //!   但已保存的分頁不會被覆蓋,改成另開一個新分頁。
+//! - 接續播放(首頁 / 播放記錄、冷啟動時開啟看到一半的檔案)沿用原本就有這個檔案的分頁,不另開分頁
+//!   (`continue_path`)。沒保存的清單關閉程式後從分頁列消失,但最近播放的那一份另外記在 last_playlist.json,
+//!   從它裡面的檔案接續播放時整份還原。重新啟動程式則由 restart-<號碼>.json 原樣交接所有分頁。
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -130,6 +133,9 @@ struct FileTab {
     yt_list: String,
     yt_music: bool,
     yt_sync: bool,
+    /// 沒有勾選保存的分頁(只出現在重新啟動交接檔與 last_playlist.json)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unsaved: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -143,6 +149,30 @@ struct FileData {
 
 fn file_path() -> PathBuf {
     store::data_dir().join("playlists.json")
+}
+
+/// 重新啟動時交給新程式的分頁(每個視窗號碼各一份,讀完就刪)
+fn restart_path() -> PathBuf {
+    store::data_dir().join(format!("restart-{}.json", crate::instance_slot()))
+}
+
+/// 最近播放的、沒有保存的清單
+fn last_list_path() -> PathBuf {
+    store::data_dir().join("last_playlist.json")
+}
+
+/// `p` 在清單裡的位置;重複出現時優先用清單記住的那一項
+fn index_in(items: &[PathBuf], idx: usize, p: &Path) -> Option<usize> {
+    if items.get(idx).is_some_and(|x| x == p) {
+        return Some(idx);
+    }
+    items.iter().position(|x| x == p)
+}
+
+/// 清單就是「某個資料夾裡的檔案」(沒有重新排序過):重新開啟其中一個檔案就會得到最新的同一份清單,不必另外記
+fn is_folder_listing(t: &Tab) -> bool {
+    let dir = t.items.first().and_then(|p| p.parent());
+    t.orig.is_none() && t.items.iter().all(|p| !is_url_path(p) && p.parent() == dir)
 }
 
 /// 讀回來的項目只接受:白名單協定的網址,或不像 mpv 特殊協定的絕對路徑。
@@ -171,6 +201,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
     for ft in data.tabs.into_iter().take(MAX_TABS) {
         let items: Vec<PathBuf> = ft.items.iter().filter(|s| valid_item(s)).take(MAX_ITEMS).map(PathBuf::from).collect();
         let mut titles = HashMap::new();
+        let in_list: std::collections::HashSet<&PathBuf> = items.iter().collect();
         for (u, t) in ft.titles.into_iter().take(MAX_ITEMS) {
             // 標題只保留給清單裡、而且是 YouTube watch 網址的項目
             let is_watch = u
@@ -179,7 +210,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
                 .map(ytlist::valid_video_id)
                 .unwrap_or(false);
             let p = PathBuf::from(&u);
-            if is_watch && items.contains(&p) {
+            if is_watch && in_list.contains(&p) {
                 titles.insert(p, features::clip_text(&t, 200));
             }
         }
@@ -188,7 +219,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
         let mut tab = Tab {
             name: if name.is_empty() { t!("播放清單", "Playlist").into() } else { name },
             custom_name: ft.custom_name,
-            saved: true,
+            saved: !ft.unsaved,
             items,
             titles,
             idx,
@@ -221,12 +252,15 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
 }
 
 pub(crate) fn load() -> (Vec<Tab>, usize) {
-    let path = file_path();
-    let ok = std::fs::metadata(&path).map(|m| m.len() <= MAX_FILE).unwrap_or(false);
+    load_from(&file_path())
+}
+
+fn load_from(path: &Path) -> (Vec<Tab>, usize) {
+    let ok = std::fs::metadata(path).map(|m| m.len() <= MAX_FILE).unwrap_or(false);
     if !ok {
         return (Vec::new(), 0);
     }
-    match std::fs::read_to_string(&path) {
+    match std::fs::read_to_string(path) {
         Ok(t) => parse_file(&t),
         Err(_) => (Vec::new(), 0),
     }
@@ -250,6 +284,7 @@ fn to_file(tabs: &[&Tab], active: usize, keep_history: bool) -> FileData {
                 yt_list: t.yt_list.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
                 yt_music: t.yt_list.as_ref().is_some_and(|(_, m)| *m),
                 yt_sync: t.yt_sync && t.yt_list.is_some(),
+                unsaved: !t.saved,
             })
             .collect(),
     }
@@ -275,6 +310,155 @@ impl App {
         self.view_tab = self.play_tab;
         self.pl_dirty = true;
         self.tabs_sig = self.tab_signature();
+    }
+
+    /// 把 tabs[play_tab] 的內容載入成播放中的清單(不自動播放)
+    fn load_play_tab(&mut self) {
+        let t = &self.tabs[self.play_tab];
+        self.playlist = t.items.clone();
+        self.idx = t.idx.min(self.playlist.len().saturating_sub(1));
+        self.yt_titles = t.titles.clone();
+        self.pl_dirty = true;
+        self.pl_scroll_to_current = true;
+        self.tabs_sig = self.tab_signature();
+    }
+
+    // ---- 接續播放:沿用原本的清單 ----
+
+    /// 重新啟動之前:把所有分頁(含沒保存的)寫成交接檔。「一起看」的鏡像分頁不寫
+    pub(crate) fn save_restart_tabs(&mut self) {
+        self.sync_play_tab();
+        let path = restart_path();
+        if self.tabs.get(self.play_tab).is_none_or(|t| t.wt) {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        let tabs: Vec<&Tab> = self.tabs.iter().filter(|t| !t.wt).collect();
+        let active = self.tabs[..self.play_tab].iter().filter(|t| !t.wt).count();
+        if let Ok(text) = serde_json::to_string(&to_file(&tabs, active, true)) {
+            store::write_atomic(&path, &text);
+        }
+    }
+
+    /// 重新啟動之後:還原交接檔裡的分頁,並接著播 `file`(重新啟動前正在播的)。
+    /// 傳回 false = `file` 不在還原的清單裡(或沒有交接檔),由呼叫端照一般方式開啟
+    pub(crate) fn restore_restart_tabs(&mut self, file: Option<&Path>) -> bool {
+        let path = restart_path();
+        let (mut tabs, active) = load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        if tabs.is_empty() {
+            return false;
+        }
+        // 沒有接手到第一個視窗的號碼:不能寫 playlists.json,當成沒保存的分頁
+        if !crate::is_primary() {
+            tabs.iter_mut().for_each(|t| t.saved = false);
+        }
+        self.tabs = tabs;
+        self.play_tab = active;
+        self.view_tab = active;
+        self.load_play_tab();
+        dbg_t(&format!("restart: restored {} tabs, playing tab {active} ({} items)", self.tabs.len(), self.playlist.len()));
+        let Some(p) = file else { return true };
+        match index_in(&self.playlist, self.idx, p) {
+            Some(i) => {
+                self.play_index(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 有 `p` 的分頁:(分頁, 第幾項)。播放中的分頁優先,其次是記住的位置就是 `p` 的分頁
+    fn find_in_tabs(&self, p: &Path) -> Option<(usize, usize)> {
+        if let Some(i) = index_in(&self.playlist, self.idx, p) {
+            return Some((self.play_tab, i));
+        }
+        let others = || self.tabs.iter().enumerate().filter(|(n, t)| *n != self.play_tab && !t.wt);
+        others()
+            .find(|(_, t)| t.items.get(t.idx).is_some_and(|x| x == p))
+            .or_else(|| others().find(|(_, t)| t.items.iter().any(|x| x == p)))
+            .and_then(|(n, t)| Some((n, index_in(&t.items, t.idx, p)?)))
+    }
+
+    fn play_in_tab(&mut self, tab: usize, i: usize) {
+        if tab != self.play_tab {
+            // 正在背景建立的資料夾清單屬於原本的分頁
+            self.scan_gen += 1;
+            self.scanning = false;
+            self.switch_play_tab(tab);
+        }
+        self.view_tab = tab;
+        self.pl_scroll_to_current = true;
+        dbg_t(&format!("continue in tab {tab}, item {i}"));
+        self.play_index(i);
+    }
+
+    /// 從首頁 / 播放記錄接續播放:沿用原本就有這個檔案的分頁,其次是上次沒保存的清單;都沒有才照一般方式開啟
+    pub(crate) fn continue_path(&mut self, p: PathBuf) {
+        // 一起看(加入的人):照舊請主持人加入
+        if self.tabs.get(self.play_tab).is_some_and(|t| t.wt) {
+            self.open_paths(vec![p], false);
+            return;
+        }
+        if let Some((tab, i)) = self.find_in_tabs(&p) {
+            self.play_in_tab(tab, i);
+            return;
+        }
+        if let Some(t) = load_from(&last_list_path()).0.into_iter().next().filter(|t| t.items.contains(&p)) {
+            self.prepare_target_tab();
+            // 分頁全滿而且都保存了:不能覆蓋
+            if self.tabs.get(self.play_tab).is_some_and(|t| !t.saved) {
+                self.cancel_yt_import();
+                self.scan_gen += 1;
+                self.scanning = false;
+                let i = index_in(&t.items, t.idx, &p).unwrap_or(0);
+                self.tabs[self.play_tab] = Tab { saved: false, ..t };
+                self.load_play_tab();
+                self.play_in_tab(self.play_tab, i);
+                return;
+            }
+        }
+        self.open_paths(vec![p], false);
+    }
+
+    /// 冷啟動時命令列只有一個檔案(檔案總管點兩下):它是某個保存的清單播到一半的項目,就在那個清單接著播。
+    /// 傳回 false = 不是接續播放,照一般方式開啟
+    pub(crate) fn continue_on_start(&mut self, files: &[PathBuf]) -> bool {
+        let [p] = files else { return false };
+        let Some((tab, i)) = self.find_in_tabs(p) else { return false };
+        let current = self.tabs[tab].idx == i;
+        if !current && self.resume.get(&p.to_string_lossy()).is_none() {
+            return false;
+        }
+        self.play_in_tab(tab, i);
+        true
+    }
+
+    /// 記下播放中、沒保存的清單,下次從裡面的檔案接續播放時還原。單純的資料夾清單不記(重新掃描才會有新檔案)
+    fn save_last_list(&mut self) {
+        self.last_list_dirty = None;
+        if !self.settings.history_enabled {
+            return;
+        }
+        self.sync_play_tab();
+        let Some(t) = self.tabs.get(self.play_tab).filter(|t| !t.saved && !t.wt && t.items.len() > 1 && !is_folder_listing(t)) else { return };
+        if let Ok(text) = serde_json::to_string(&to_file(&[t], 0, self.settings.pl_history)) {
+            store::write_atomic(&last_list_path(), &text);
+            dbg_t(&format!("last playlist remembered: {} items", t.items.len()));
+        }
+    }
+
+    /// 清除播放記錄 / 續播記錄時一併刪除
+    pub(crate) fn forget_last_list(&mut self) {
+        self.last_list_dirty = None;
+        let _ = std::fs::remove_file(last_list_path());
+    }
+
+    /// 關閉程式時
+    pub(crate) fn save_last_list_on_exit(&mut self) {
+        if self.last_list_dirty.is_some() || self.cur_path.is_some() {
+            self.save_last_list();
+        }
     }
 
     /// 把播放中分頁的即時資料(App 的 playlist 等)寫回 tabs[play_tab]
@@ -375,7 +559,12 @@ impl App {
             self.tabs_sig = sig;
             if self.tabs.get(self.play_tab).map(|t| t.saved).unwrap_or(false) {
                 self.tabs_dirty = Some(Instant::now());
+            } else {
+                self.last_list_dirty = Some(Instant::now());
             }
+        }
+        if self.last_list_dirty.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+            self.save_last_list();
         }
         if let Some(t) = self.tabs_dirty {
             if t.elapsed() >= Duration::from_secs(2) {
@@ -996,6 +1185,47 @@ mod tests {
         assert_eq!(back[0].items, t.items);
         assert_eq!(back[0].idx, 1);
         assert_eq!(back[0].titles.len(), 1);
+    }
+
+    #[test]
+    fn unsaved_tabs_survive_restart_file() {
+        let mk = |n: &str| PathBuf::from(format!("C:/v/{n}.mp4"));
+        let mut a = Tab::new("A".into());
+        a.saved = true;
+        a.items = vec![mk("1")];
+        let mut b = Tab::new("B".into());
+        b.items = vec![mk("2"), mk("3")];
+        b.idx = 1;
+        let text = serde_json::to_string(&to_file(&[&a, &b], 1, true)).unwrap();
+        let (back, active) = parse_file(&text);
+        assert_eq!(active, 1);
+        assert_eq!((back[0].saved, back[1].saved), (true, false));
+        assert_eq!((back[1].idx, back[1].items.len()), (1, 2));
+        // playlists.json 的格式不變(只有保存的分頁,不會多出欄位)
+        assert!(!serde_json::to_string(&to_file(&[&a], 0, true)).unwrap().contains("unsaved"));
+    }
+
+    #[test]
+    fn index_prefers_remembered_item() {
+        let v = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("a")];
+        assert_eq!(index_in(&v, 2, Path::new("a")), Some(2));
+        assert_eq!(index_in(&v, 1, Path::new("a")), Some(0));
+        assert_eq!(index_in(&v, 9, Path::new("c")), None);
+    }
+
+    #[test]
+    fn folder_listing_is_not_remembered() {
+        let tab = |items: &[&str]| {
+            let mut t = Tab::new("A".into());
+            t.items = items.iter().map(PathBuf::from).collect();
+            t
+        };
+        let mut t = tab(&["C:/v/1.mp4", "C:/v/2.mp4"]);
+        assert!(is_folder_listing(&t));
+        t.orig = Some(t.items.clone()); // 排序過
+        assert!(!is_folder_listing(&t));
+        assert!(!is_folder_listing(&tab(&["C:/v/1.mp4", "C:/w/2.mp4"])));
+        assert!(!is_folder_listing(&tab(&["https://youtu.be/a", "https://youtu.be/b"])));
     }
 
     #[test]

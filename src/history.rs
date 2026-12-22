@@ -238,6 +238,7 @@ impl App {
         let clear = matches!(op, Op::Clear);
         let gone = self.history.push(op);
         if clear {
+            self.forget_last_list();
             self.thumbstore.clear();
         } else {
             self.thumbstore.remove(gone);
@@ -419,7 +420,7 @@ impl App {
             self.show_history = false;
         }
         if let Some(p) = play {
-            self.open_paths(vec![p], false);
+            self.continue_path(p);
         }
         if let Some(p) = remove {
             self.history_apply(Op::Remove(p));

@@ -318,6 +318,8 @@ impl App {
                 self.scanning = false;
                 self.cancel_yt_import();
                 self.ipc_burst.extend(paths);
+                // 第一個檔案在保存的清單裡接續播放(continue_on_start):多選的檔案放到新分頁,不覆蓋那個清單
+                self.prepare_target_tab();
                 let mut seen = std::collections::HashSet::new();
                 let mut list: Vec<PathBuf> = self.ipc_burst.iter().filter(|p| seen.insert((*p).clone())).cloned().collect();
                 scan::sort_natural(&mut list);

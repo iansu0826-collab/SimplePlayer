@@ -799,6 +799,8 @@ struct App {
     view_tab: usize,
     /// 保存的分頁有變動,等這個時間後寫檔
     tabs_dirty: Option<Instant>,
+    /// 沒保存的播放中清單有變動,等這個時間後記到 last_playlist.json
+    last_list_dirty: Option<Instant>,
     tabs_sig: (usize, usize, usize),
     /// 不是第一個視窗時:上次檢查能不能接手成為第一個視窗的時間
     promote_check: Instant,
@@ -1293,6 +1295,7 @@ impl App {
             play_tab: 0,
             view_tab: 0,
             tabs_dirty: None,
+            last_list_dirty: None,
             tabs_sig: (0, 0, 0),
             promote_check: Instant::now(),
             pl_rev_cache: None,
@@ -1370,10 +1373,15 @@ impl App {
         app.apply_interpolation();
         app.apply_loop();
         dbg_t("init_after / playlist support / interpolation done");
-        if !files.is_empty() {
+        // 「重新啟動」:還原原本的所有分頁,在原本的清單接著播
+        let restarted = std::env::var_os("SP_RESTORE_TABS").is_some() && app.restore_restart_tabs(files.first().map(PathBuf::as_path));
+        if !restarted && !files.is_empty() {
             app.ipc_burst = files.clone();
             app.ipc_last = Some(Instant::now());
-            app.open_paths(files, false);
+            // 看到一半的檔案就在保存的清單裡:沿用那個清單,不另開分頁
+            if !app.continue_on_start(&files) {
+                app.open_paths(files, false);
+            }
             dbg_t("open_paths returned");
         }
         if let Ok(z) = std::env::var("SP_DEBUG_ZOOM") {

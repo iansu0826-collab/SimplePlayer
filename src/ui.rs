@@ -757,6 +757,7 @@ impl eframe::App for App {
         if self.tabs.iter().any(|t| t.saved) || self.tabs_dirty.is_some() {
             self.save_tabs();
         }
+        self.save_last_list_on_exit();
         // 預先解析的結果檔含有綁定本機 IP 的串流網址,不留下來
         self.cancel_prefetch();
         if let Some(c) = self.yt_cancel.take() {
@@ -812,10 +813,13 @@ impl App {
             self.osd(t!("無法重新啟動", "Can't restart"));
             return false;
         };
+        // 所有分頁(含沒保存的)交給新程式;檔案路徑仍放在命令列,交接檔讀不到時至少能接著播這個檔案
+        self.save_restart_tabs();
         let mut cmd = std::process::Command::new(exe);
         if let Some(p) = &self.cur_path {
             cmd.arg(p);
         }
+        cmd.env("SP_RESTORE_TABS", "1");
         cmd.env("SP_NO_FORWARD", "1");
         // 沿用同一個號碼(等舊程式結束後接手);原本就是獨立視窗的,重新啟動後也維持獨立
         cmd.env("SP_SLOT", crate::instance_slot().to_string());
@@ -1330,6 +1334,20 @@ impl App {
                         self.sleep_set(Some(crate::sleep::SleepMode::At { deadline: Instant::now() + Duration::from_secs(n), minutes: 1 }));
                     } else if *act == "sleepeof" {
                         self.sleep_set(Some(crate::sleep::SleepMode::EndOfFile));
+                    } else if let Some(v) = act.strip_prefix("fssim:") {
+                        // fssim:enter|exit:寬比例:高比例:秒數 — 不切換全螢幕,只在目前視窗裡播放轉場動畫(背景測試用)
+                        let p: Vec<&str> = v.split(':').collect();
+                        if let [dir, w, h, secs] = p[..] {
+                            let f = |s: &str| s.parse::<f32>().unwrap_or(0.5);
+                            let small = Rect::from_center_size(self.vrect.center(), self.vrect.size() * Vec2::new(f(w), f(h)));
+                            let (from, to) = if dir == "exit" { (None, Some(small)) } else { (Some(small), None) };
+                            self.fs_anim = Some(crate::fsanim::FsAnim { start: Instant::now(), dur: f(secs), from, to, exit: false });
+                        }
+                    } else if *act == "restart" {
+                        self.restart_app(ctx);
+                    } else if let Some(p) = act.strip_prefix("continue:") {
+                        // 等同在首頁 / 播放記錄點這個檔案
+                        self.continue_path(PathBuf::from(p));
                     } else if *act == "audioonly" {
                         self.toggle_audio_only();
                     } else if *act == "lyrics_online" {

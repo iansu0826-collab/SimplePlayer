@@ -546,6 +546,11 @@ impl App {
         }
     }
 
+    /// 正在顯示音樂畫面(封面 / 歌曲資訊 / 歌詞)
+    pub(crate) fn audio_view_active(&self) -> bool {
+        self.settings.audio_view && self.audio_mode().is_some()
+    }
+
     pub(crate) fn toggle_audio_only(&mut self) {
         self.audio.forced = !self.audio.forced;
         self.mpv.set_str("vid", if self.audio.forced { "no" } else { "auto" });
@@ -1295,11 +1300,14 @@ impl App {
         // 歌詞畫在這裡:mpv 不要再把同一個 .lrc 當字幕疊在封面上
         self.set_subs_hidden(matches!(self.audio.lyrics, Some((LyricSrc::File(_), _))));
         let mini = self.is_mini();
-        let (cover, text) = if mini {
-            audio_layout_mini(rect)
-        } else {
-            audio_layout(rect, (!self.settings.audio_margin_auto).then_some(self.settings.audio_margin_pct))
-        };
+        let margin_pct = (!self.settings.audio_margin_auto).then_some(self.settings.audio_margin_pct);
+        let layout = |r: Rect| if mini { audio_layout_mini(r) } else { audio_layout(r, margin_pct) };
+        let (cover, text) = layout(rect);
+        // mpv 一律把封面畫在整個視訊區域的版面位置;全螢幕轉場時再從貼圖的這一塊搬到動畫中的位置
+        let cover_uv = Rect::from_min_max(
+            Pos2::new((cover.min.x - rect.min.x) / rect.width().max(1.0), (cover.min.y - rect.min.y) / rect.height().max(1.0)),
+            Pos2::new((cover.max.x - rect.min.x) / rect.width().max(1.0), (cover.max.y - rect.min.y) / rect.height().max(1.0)),
+        );
         if has_cover {
             let (w, h) = (rect.width().max(1.0) as f64, rect.height().max(1.0) as f64);
             self.set_margins([
@@ -1311,8 +1319,18 @@ impl App {
         } else {
             self.set_margins([0.0; 4]);
         }
+        // 全螢幕轉場中:整個音樂畫面畫在放大 / 縮小中的方框裡,封面與文字從一種版面平順移到另一種
+        // (兩端的版面各自算好再內插,直的視窗切到橫的螢幕時才不會中途跳一下)
+        let fs = self.fs_view(rect);
+        let (rect, cover, (text, text_alpha)) = match &fs {
+            Some(v) => {
+                let (a, b) = (layout(v.from), layout(v.to));
+                (v.win(), v.lerp(a.0, b.0), move_text(a, b, v))
+            }
+            None => (rect, cover, (text, 1.0)),
+        };
         // 背景(動態效果;有封面時把封面重畫在上面)
-        let animate = self.music_bg(ui, rect, has_cover.then_some(cover));
+        let animate = self.music_bg(ui, rect, has_cover.then_some((cover, cover_uv)), fs.is_some());
         let p = ui.painter_at(rect);
         if !has_cover {
             draw_note(&p, cover, crate::theme::palette(ui).surface_alt);
@@ -1322,7 +1340,9 @@ impl App {
         } else if !self.st.paused {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        // 文字
+        // 文字(這個 ui 之後不再畫別的東西,不必還原透明度)
+        ui.multiply_opacity(text_alpha);
+        let p = ui.painter_at(rect);
         let m = &self.audio.meta;
         // YouTube 的 MV(只有影片標題與頻道):顯示整理過的歌名與演出者
         let yt_guess = (m.artist.is_empty() && m.icy.is_empty() && !m.title.is_empty() && !m.uploader.is_empty())
@@ -1641,6 +1661,19 @@ pub fn is_ytmusic(p: &Path) -> bool {
     l.strip_prefix("https://").or_else(|| l.strip_prefix("http://")).is_some_and(|r| r.split(['/', '?', '#']).next() == Some("music.youtube.com"))
 }
 
+/// 全螢幕轉場中的文字區與不透明度。兩端都是左右並排(或都是上下排)時直接移過去;
+/// 一種換成另一種時,直接移會壓到封面,所以在原位淡出、到新位置淡入
+fn move_text(a: (Rect, Rect), b: (Rect, Rect), v: &crate::fsanim::FsView) -> (Rect, f32) {
+    let beside = |l: (Rect, Rect)| l.0.max.x <= l.1.min.x;
+    if beside(a) == beside(b) {
+        (v.lerp(a.1, b.1), 1.0)
+    } else if v.t < 0.5 {
+        (a.1, 1.0 - 2.0 * v.t)
+    } else {
+        (b.1, 2.0 * v.t - 1.0)
+    }
+}
+
 /// 封面方框與文字區(寬的視窗左右並排,窄的上下排)
 pub fn audio_layout(r: Rect, margin_pct: Option<f32>) -> (Rect, Rect) {
     let (w, h) = (r.width(), r.height());
@@ -1847,6 +1880,28 @@ mod tests {
         assert!(!is_ytmusic(Path::new("https://www.youtube.com/watch?v=lYBUbBu4W08")));
         assert!(!is_ytmusic(Path::new("https://music.youtube.com.evil.example/x")));
         assert!(!is_ytmusic(Path::new(r"C:\music.youtube.com\a.mp3")));
+    }
+
+    #[test]
+    fn fullscreen_text_never_covers_art() {
+        let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+        let screen = r(0.0, 0.0, 1920.0, 1080.0);
+        for win in [r(300.0, 200.0, 1100.0, 640.0), r(700.0, 100.0, 480.0, 860.0)] {
+            let (a, b) = (audio_layout(win, None), audio_layout(screen, None));
+            for i in 0..=20 {
+                let v = crate::fsanim::FsView { from: win, to: screen, t: i as f32 / 20.0, dark: 0.0 };
+                let (text, alpha) = move_text(a, b, &v);
+                let cover = v.lerp(a.0, b.0);
+                // 並排版面直接移動時,文字一直在封面右邊
+                if alpha == 1.0 && i > 0 && i < 20 {
+                    assert!(text.min.x > cover.max.x, "{win:?} {i}");
+                }
+                // 兩端和一般的版面完全相同
+                if i == 0 || i == 20 {
+                    assert_eq!((cover, text, alpha), if i == 0 { (a.0, a.1, 1.0) } else { (b.0, b.1, 1.0) });
+                }
+            }
+        }
     }
 
     #[test]

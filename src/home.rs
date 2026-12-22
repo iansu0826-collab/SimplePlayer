@@ -217,7 +217,7 @@ impl App {
         match act {
             Some(HomeAct::Open) => self.open_dialog(),
             Some(HomeAct::Url) => self.show_url = true,
-            Some(HomeAct::Play(p)) => self.open_paths(vec![p], false),
+            Some(HomeAct::Play(p)) => self.continue_path(p),
             Some(HomeAct::Remove(p)) => self.history_apply(history::Op::Remove(p)),
             None => {}
         }

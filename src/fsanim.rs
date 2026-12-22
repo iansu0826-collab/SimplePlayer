@@ -6,6 +6,9 @@
 //! - 離開:先在全螢幕中把影像縮回「原本視窗中的位置」,再切回視窗模式。
 //!
 //! 兩個階段都用同一張即時更新的影片紋理,所以動畫中影片持續播放。
+//!
+//! 音樂畫面(封面 / 歌曲資訊 / 歌詞)不是一張影片紋理:這裡只畫背景,內容由 audioview.rs 依同一份進度
+//! (`fs_view`)畫在放大 / 縮小中的方框裡,封面與文字從原本視窗中的位置移到全螢幕的位置。
 
 use super::*;
 
@@ -21,6 +24,27 @@ pub struct FsAnim {
 impl FsAnim {
     fn progress(&self) -> f32 {
         (self.start.elapsed().as_secs_f32() / self.dur.max(0.001)).clamp(0.0, 1.0)
+    }
+}
+
+/// 轉場目前的狀態:內容方框從 `from` 移到 `to`,已經走了 t(0..1,含緩動)
+#[derive(Clone, Copy)]
+pub struct FsView {
+    pub from: Rect,
+    pub to: Rect,
+    pub t: f32,
+    /// 背景蓋上多少黑色(0 = 完全是桌面截圖,1 = 全黑)
+    pub dark: f32,
+}
+
+impl FsView {
+    pub fn lerp(&self, a: Rect, b: Rect) -> Rect {
+        lerp_rect(a, b, self.t)
+    }
+
+    /// 內容方框目前的位置
+    pub fn win(&self) -> Rect {
+        self.lerp(self.from, self.to)
     }
 }
 
@@ -238,22 +262,24 @@ impl App {
         }
     }
 
-    /// 動畫中由這裡畫影片;回傳 false 表示沒有動畫,照常繪製。
-    pub(crate) fn fs_draw(&self, painter: &egui::Painter, rect: Rect, tex: TextureId) -> bool {
-        // 等待視窗切換的期間:進入時停在起點(原本視窗中的位置),離開時停在終點
-        // dark:背景蓋上多少黑色(0 = 完全是桌面截圖,1 = 全黑)
-        let (from, to, t, dark) = if let Some(a) = &self.fs_anim {
+    /// 轉場進行到哪裡(`rect` = 目前的視訊區域);沒有轉場時為 None。
+    /// 等待視窗切換的期間:進入時停在起點(原本視窗中的位置),離開時停在終點
+    pub(crate) fn fs_view(&self, rect: Rect) -> Option<FsView> {
+        if let Some(a) = &self.fs_anim {
             let t = ease_out_cubic(a.progress());
-            (a.from.unwrap_or(rect), a.to.unwrap_or(rect), t, if a.exit { 1.0 - t } else { t })
+            Some(FsView { from: a.from.unwrap_or(rect), to: a.to.unwrap_or(rect), t, dark: if a.exit { 1.0 - t } else { t } })
         } else if let (Some(_), Some(saved), Some(inner)) = (self.fs_pending, self.fs_saved, self.fs_inner_now) {
             let r = saved.translate(-inner.min.to_vec2());
-            (r, r, 0.0, 0.0)
-        } else if let Some((_, r)) = self.fs_exiting.filter(|(_, r)| r.is_positive()) {
-            (r, r, 0.0, 0.0)
+            Some(FsView { from: r, to: r, t: 0.0, dark: 0.0 })
         } else {
-            return false;
-        };
-        let win = lerp_rect(from, to, t);
+            self.fs_exiting.filter(|(_, r)| r.is_positive()).map(|(_, r)| FsView { from: r, to: r, t: 0.0, dark: 0.0 })
+        }
+    }
+
+    /// 動畫中由這裡畫影片;回傳 false 表示沒有動畫,照常繪製。
+    pub(crate) fn fs_draw(&self, painter: &egui::Painter, rect: Rect, tex: TextureId) -> bool {
+        let Some(view) = self.fs_view(rect) else { return false };
+        let (win, dark) = (view.win(), view.dark);
         // 只搬移「真正有影像的部分」,避免黑邊參與縮放造成變形
         let (src, dst) = if self.zoom <= 1.0001 && self.st.shown().0 > 0 && self.st.shown().1 > 0 {
             let aspect = self.st.shown().0 as f32 / self.st.shown().1 as f32;
@@ -276,7 +302,10 @@ impl App {
         } else {
             painter.rect_filled(rect, 0.0, Color32::BLACK);
         }
-        painter.image(tex, dst, uv, Color32::WHITE);
+        // 音樂畫面:內容由 audio_view_ui 畫在 win 裡
+        if !self.audio_view_active() {
+            painter.image(tex, dst, uv, Color32::WHITE);
+        }
         true
     }
 }

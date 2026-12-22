@@ -281,13 +281,18 @@ fn ring(mesh: &mut Mesh, c: Pos2, r: f32, w: f32, col: Color32) {
 
 impl App {
     /// 畫背景。回傳 true = 需要動畫(呼叫端安排重繪)
-    pub(crate) fn music_bg(&mut self, ui: &egui::Ui, rect: Rect, cover: Option<Rect>) -> bool {
+    ///
+    /// `cover`:封面畫在哪裡、在影片貼圖中的哪一塊。`moving`:全螢幕轉場中,影片貼圖沒有另外畫,封面一定要由這裡畫
+    pub(crate) fn music_bg(&mut self, ui: &egui::Ui, rect: Rect, cover: Option<(Rect, Rect)>, moving: bool) -> bool {
         let effect = self.settings.mbg_effect.clone();
         let p = ui.painter_at(rect);
         if effect == "off" {
             self.audio.bg.stop_spectrum();
             if cover.is_none() {
                 p.rect_filled(rect, 0.0, Color32::from_rgb(14, 15, 19));
+            } else if moving {
+                p.rect_filled(rect, 0.0, Color32::BLACK);
+                self.paint_cover(&p, cover);
             }
             return false;
         }
@@ -319,7 +324,7 @@ impl App {
         let mut mesh = Mesh::default();
         let (w, h) = (rect.width(), rect.height());
         let big = w.max(h);
-        let center = cover.map(|c| c.center()).unwrap_or(rect.center());
+        let center = cover.map(|(c, _)| c.center()).unwrap_or(rect.center());
         match effect.as_str() {
             "pulse" => {
                 radial(&mut mesh, center, big * (0.45 + 0.15 * lv + 0.1 * beat), with_alpha(pal[0], 0.55 + 0.3 * beat));
@@ -427,14 +432,14 @@ impl App {
         // 文字要看得清楚:整體再壓暗一點
         p.rect_filled(rect, 0.0, Color32::from_black_alpha((90.0 * (1.0 - s.mbg_brightness * 0.6)) as u8));
         // 封面(mpv 畫在影片貼圖裡)重畫在背景上面
-        if let (Some(c), Some(id)) = (cover, self.tex_id) {
-            let uv = Rect::from_min_max(
-                Pos2::new((c.min.x - rect.min.x) / w.max(1.0), (c.min.y - rect.min.y) / h.max(1.0)),
-                Pos2::new((c.max.x - rect.min.x) / w.max(1.0), (c.max.y - rect.min.y) / h.max(1.0)),
-            );
+        self.paint_cover(&p, cover);
+        playing
+    }
+
+    fn paint_cover(&self, p: &egui::Painter, cover: Option<(Rect, Rect)>) {
+        if let (Some((c, uv)), Some(id)) = (cover, self.tex_id) {
             p.image(id, c, uv, Color32::WHITE);
         }
-        playing
     }
 
     /// 音量:每 50 ms 非同步讀一次 af-metadata/viz;平滑成 level 與 beat

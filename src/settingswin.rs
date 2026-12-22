@@ -1731,6 +1731,7 @@ impl App {
                 }
                 if ui_kit::secondary_button(ui, t!("清除續播記錄", "Clear resume history")).clicked() {
                     self.resume.clear();
+                    self.forget_last_list();
                     self.osd(t!("已清除續播記錄", "Resume history cleared"));
                 }
             });
