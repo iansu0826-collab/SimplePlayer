@@ -366,13 +366,16 @@ pub const AGC_UD: u64 = 7001;
 pub const VIZ_UD: u64 = 7003;
 /// 讀取 AV1 影片實際解碼方式的非同步請求代號
 pub const AV1_UD: u64 = 7002;
+/// 換片後讀取影片寬 / 高的非同步請求代號
+pub const DW_UD: u64 = 7004;
+pub const DH_UD: u64 = 7005;
 
 #[cfg(test)]
 mod ud_tests {
     /// 非同步讀取的 userdata 不能重複(回覆會交錯處理)
     #[test]
     fn userdata_ids_are_unique() {
-        let ids = [super::AGC_UD, super::VIZ_UD, super::AV1_UD];
+        let ids = [super::AGC_UD, super::VIZ_UD, super::AV1_UD, super::DW_UD, super::DH_UD];
         for (i, a) in ids.iter().enumerate() {
             assert!(!ids[i + 1..].contains(a), "duplicate userdata {a}");
         }

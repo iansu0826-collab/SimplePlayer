@@ -3,6 +3,16 @@
 use super::*;
 
 impl App {
+    fn set_video_height(&mut self, h: i64) {
+        if h != self.st.dh {
+            self.st.dh = h;
+            // 「標準」畫質的濾鏡依影片高度自動挑選
+            if self.settings.render_quality == "standard" {
+                self.apply_quality();
+            }
+        }
+    }
+
     pub(crate) fn poll_events(&mut self, ctx: &egui::Context) {
         for _ in 0..200 {
             let (id, data, err, ud) = {
@@ -52,6 +62,11 @@ impl App {
                 }
                 mpv::EV_PLAYBACK_RESTART => {
                     self.reload_target_pos = None;
+                    // 和上一部尺寸相同時 mpv 不會再送 dwidth / dheight 的變更事件(換片時已歸零):自己問一次
+                    if self.st.dw <= 0 || self.st.dh <= 0 {
+                        self.mpv.get_string_async("dwidth", features::DW_UD);
+                        self.mpv.get_string_async("dheight", features::DH_UD);
+                    }
                     if self.cur_path.as_deref().is_some_and(is_url_path) {
                         self.net.stalls.on_playback_restart_at(Instant::now(), self.st.pos);
                     }
@@ -75,6 +90,20 @@ impl App {
                             if !p.is_null() {
                                 let v = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
                                 self.learn_av1_hw(&v);
+                            }
+                        }
+                    }
+                }
+                mpv::EV_GET_PROPERTY_REPLY if ud == features::DW_UD || ud == features::DH_UD => {
+                    if err >= 0 && !data.is_null() {
+                        let ev = unsafe { &*(data as *const mpv::EventProperty) };
+                        if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
+                            let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
+                            let v = (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().parse::<i64>().ok()).flatten();
+                            match v {
+                                Some(w) if ud == features::DW_UD => self.st.dw = w,
+                                Some(h) => self.set_video_height(h),
+                                None => {}
                             }
                         }
                     }
@@ -217,16 +246,7 @@ impl App {
                             ("mute", mpv::FMT_FLAG) => self.st.mute = *(ev.data as *const i32) != 0,
                             ("speed", mpv::FMT_DOUBLE) => self.st.speed = *(ev.data as *const f64),
                             ("dwidth", mpv::FMT_INT64) => self.st.dw = *(ev.data as *const i64),
-                            ("dheight", mpv::FMT_INT64) => {
-                                let h = *(ev.data as *const i64);
-                                if h != self.st.dh {
-                                    self.st.dh = h;
-                                    // 「標準」畫質的濾鏡依影片高度自動挑選
-                                    if self.settings.render_quality == "standard" {
-                                        self.apply_quality();
-                                    }
-                                }
-                            }
+                            ("dheight", mpv::FMT_INT64) => self.set_video_height(*(ev.data as *const i64)),
                             ("video-params/rotate", mpv::FMT_INT64) => self.st.rot = *(ev.data as *const i64),
                             ("paused-for-cache", mpv::FMT_FLAG) => {
                                 let b = *(ev.data as *const i32) != 0;
