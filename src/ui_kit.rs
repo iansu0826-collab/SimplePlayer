@@ -6,9 +6,11 @@
 
 use crate::theme::{self, Theme};
 use eframe::egui::{
-    self, Align2, Button, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Margin, Order, Painter, Pos2, Rect,
-    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
+    self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Order, Painter, Pos2, Rect,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
 };
+use eframe::egui::containers::menu::{MenuState, SubMenu};
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use std::time::{Duration, Instant};
 
 #[allow(dead_code)]
@@ -29,6 +31,14 @@ pub enum Icon {
     ExitFullscreen,
     List,
     Settings,
+    Appearance,
+    Keyboard,
+    Tools,
+    Command,
+    NewWindow,
+    Cut,
+    Copy,
+    Mic,
     Subtitles,
     AudioTrack,
     Video,
@@ -164,6 +174,50 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, col: Color32) {
                 let a = i as f32 * (PI * 0.25);
                 seg(12.0 + 5.8 * a.cos(), 12.0 + 5.8 * a.sin(), 12.0 + 8.6 * a.cos(), 12.0 + 8.6 * a.sin());
             }
+        }
+        Icon::Appearance => {
+            p.circle_stroke(pt(12.0, 12.0), 8.0 * scale, stroke);
+            let half: Vec<(f32, f32)> = (0..=12).map(|i| -FRAC_PI_2 + PI * i as f32 / 12.0).map(|a| (12.0 + 8.0 * a.cos(), 12.0 + 8.0 * a.sin())).collect();
+            poly_fill(&half);
+        }
+        Icon::Keyboard => {
+            box_stroke(2.5, 6.0, 21.5, 18.5, 2.5);
+            for x in [6.5, 10.2, 13.8, 17.5] {
+                p.circle_filled(pt(x, 10.2), 1.1 * scale, col);
+            }
+            seg(7.5, 14.5, 16.5, 14.5);
+        }
+        Icon::Tools => {
+            box_stroke(3.0, 8.0, 21.0, 19.5, 2.0);
+            poly_line(&[(8.5, 8.0), (8.5, 4.8), (15.5, 4.8), (15.5, 8.0)]);
+            seg(3.5, 13.0, 9.5, 13.0);
+            seg(14.5, 13.0, 20.5, 13.0);
+            box_stroke(9.5, 11.2, 14.5, 15.2, 1.0);
+        }
+        Icon::Command => {
+            poly_line(&[(4.5, 6.5), (10.0, 12.0), (4.5, 17.5)]);
+            seg(12.5, 17.5, 19.5, 17.5);
+        }
+        Icon::NewWindow => {
+            box_stroke(3.0, 8.5, 16.0, 20.0, 1.8);
+            poly_line(&[(8.0, 5.0), (21.0, 5.0), (21.0, 15.5), (18.8, 15.5)]);
+            seg(9.5, 11.5, 9.5, 17.0);
+            seg(6.7, 14.2, 12.3, 14.2);
+        }
+        Icon::Cut => {
+            p.circle_stroke(pt(6.2, 6.8), 2.6 * scale, stroke);
+            p.circle_stroke(pt(6.2, 17.2), 2.6 * scale, stroke);
+            seg(8.4, 8.2, 20.0, 17.0);
+            seg(8.4, 15.8, 20.0, 7.0);
+        }
+        Icon::Copy => {
+            box_stroke(8.5, 8.5, 20.5, 20.5, 2.0);
+            poly_line(&[(15.5, 5.0), (15.5, 3.8), (3.8, 3.8), (3.8, 15.5), (5.0, 15.5)]);
+        }
+        Icon::Mic => {
+            box_stroke(9.0, 3.0, 15.0, 14.0, 3.0);
+            arc(12.0, 11.0, 6.5, 0.0, PI, 12);
+            seg(12.0, 17.5, 12.0, 21.0);
         }
         Icon::Subtitles => {
             box_stroke(3.0, 5.0, 21.0, 19.0, 2.5);
@@ -556,7 +610,55 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, id_salt: &str, current: &mut 
     changed
 }
 
-/// 統一設定列:`標題` + `一行說明` + 右側控制項;當 `modified == true` 時顯示「↺ 重設」按鈕並於點擊時回傳 `true`
+/// 設定列左右並排時,說明與控制項之間的距離
+const ROW_GAP: f32 = 16.0;
+
+/// 左右並排時說明欄至少要有的寬度
+fn row_min_text(total: f32) -> f32 {
+    (total * 0.36).max(160.0)
+}
+
+/// 設定列放得下時左右並排(純計算):`ctrl` 是控制項實際的大小、`line` 是單行控制項的高度。
+/// 太寬或超過一行的控制項(等化器、清單、換行的選項)回傳 `false` = 上下排列
+fn row_side_by_side(total: f32, ctrl: Vec2, line: f32) -> bool {
+    ctrl.x > 0.0 && ctrl.y <= line * 1.6 && total - ctrl.x - ROW_GAP >= row_min_text(total)
+}
+
+/// 設定列的標題、說明與「重設」。標題固定留出「重設」的位置,按鈕出現或消失時版面都不會移動
+fn row_text(ui: &mut Ui, title: &str, desc: &str, modified: bool) -> bool {
+    let th = theme::theme(ui.ctx());
+    let p = th.palette;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().button_padding = Vec2::new(6.0, 1.0);
+    ui.spacing_mut().interact_size.y = 0.0;
+    let small = th.type_scale[0];
+    let reset_size = ui.painter().layout_no_wrap(t!("重設", "Reset").into(), FontId::proportional(small), p.text_weak).size() + Vec2::new(12.0, 2.0);
+    let title_w = (ui.available_width() - reset_size.x - ui.spacing().item_spacing.x).max(60.0);
+    let title = ui.painter().layout(title.into(), egui::TextStyle::Body.resolve(ui.style()), p.text, title_w);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), title.size().y.max(reset_size.y)), Sense::hover());
+    let mut line = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+    line.add(egui::Label::new(title));
+    let mut reset = false;
+    if modified {
+        let btn = Button::new(RichText::new(t!("重設", "Reset")).size(small).color(p.text_weak))
+            .fill(p.surface_alt)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(4));
+        let r = line.add(btn);
+        draw_focus_ring(&line, r.rect, 4, &r);
+        reset = r.on_hover_text(t!("恢復此項目的預設值", "Restore default for this setting")).clicked();
+    }
+    if !desc.is_empty() {
+        ui.add(egui::Label::new(RichText::new(desc).size(th.type_scale[1]).color(p.text_weak)).wrap());
+    }
+    reset
+}
+
+/// 統一設定列:`標題` + `說明` 在左、控制項在右且垂直置中;放不下或控制項超過一行時改為上下排列。
+/// 當 `modified == true` 時顯示「重設」按鈕並於點擊時回傳 `true`。
+///
+/// 控制項的大小要畫過才知道:依設定列記住上次量到的大小,第一次(或大小改變時)用 `request_discard`
+/// 在同一幀重排,畫面上看不到跳動。
 pub fn setting_row(
     ui: &mut Ui,
     title: &str,
@@ -564,28 +666,46 @@ pub fn setting_row(
     modified: bool,
     add_ctrl: impl FnOnce(&mut Ui),
 ) -> bool {
-    let th = theme::theme(ui.ctx());
-    let p = th.palette;
-    let mut reset = false;
-    ui.vertical(|ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).strong().color(p.text));
-            if modified {
-                let btn = Button::new(RichText::new(t!("重設", "Reset")).size(th.type_scale[0]).color(p.text_weak))
-                    .fill(p.surface_alt)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(4));
-                if ui.add(btn).on_hover_text(t!("恢復此項目的預設值", "Restore default for this setting")).clicked() {
-                    reset = true;
-                }
-            }
-        });
-        if !desc.is_empty() {
-            ui.add(egui::Label::new(RichText::new(desc).size(th.type_scale[1]).color(p.text_weak)).wrap());
+    let id = ui.make_persistent_id(("sp_setting_row", title));
+    let total = ui.available_width();
+    let line = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body) + 10.0);
+    // (控制項大小, 說明文字高度)
+    let prev = ui.data(|d| d.get_temp::<(Vec2, f32)>(id));
+    // 兩種排列用同一個 id,切換時下拉選單等狀態不會遺失
+    let ctrl_ui = UiBuilder::new().scope_id(id.with("ctrl")).accessibility_role(Role::Group).accessibility_label(title);
+    let (reset, now) = match prev {
+        Some((c, text_h)) if row_side_by_side(total, c, line) => {
+            let top = ui.cursor().min;
+            let h = c.y.max(text_h).max(line);
+            let text_rect = Rect::from_min_size(top + Vec2::new(0.0, (h - text_h) * 0.5), Vec2::new(total - c.x - ROW_GAP, text_h));
+            let mut left = ui.new_child(UiBuilder::new().scope_id(id.with("text")).max_rect(text_rect).layout(Layout::top_down(Align::Min)));
+            let reset = row_text(&mut left, title, desc, modified);
+            // 可用寬度給到上限:控制項變寬時照樣排成一行,才量得到新的寬度
+            let room = Vec2::new(total - ROW_GAP - row_min_text(total), c.y);
+            let ctrl_rect = Rect::from_min_size(top + Vec2::new(total - c.x, (h - c.y) * 0.5), room);
+            let mut right = ui.new_child(ctrl_ui.max_rect(ctrl_rect).layout(Layout::top_down(Align::Min)));
+            add_ctrl(&mut right);
+            ui.advance_cursor_after_rect(Rect::from_min_size(top, Vec2::new(total, h)));
+            (reset, (right.min_rect().size(), left.min_rect().height()))
         }
-        ui.add_space(4.0);
-        add_ctrl(ui);
-    });
+        _ => {
+            let mut now = (Vec2::ZERO, 0.0);
+            let reset = ui
+                .vertical(|ui| {
+                    let text = ui.scope(|ui| row_text(ui, title, desc, modified));
+                    let ctrl = ui.scope_builder(ctrl_ui, add_ctrl);
+                    now = (ctrl.response.rect.size(), text.response.rect.height());
+                    text.inner
+                })
+                .inner;
+            (reset, now)
+        }
+    };
+    let same = prev.is_some_and(|(c, t)| (c - now.0).abs().max_elem() < 0.5 && (t - now.1).abs() < 0.5);
+    if !same {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("setting_row size changed");
+    }
     reset
 }
 
@@ -877,4 +997,180 @@ pub fn warn(ui: &mut Ui, text: impl Into<String>) {
         paint_icon(ui.painter(), ir, Icon::Warning, p.warning);
         ui.add(egui::Label::new(RichText::new(text.into()).size(th.type_scale[1]).color(p.warning)).wrap());
     });
+}
+
+/// 選單的一列:固定寬度的圖示欄、文字、靠右的狀態與快捷鍵、最右側的勾選 / 子選單箭頭。
+/// 沒有圖示的項目文字仍然對齊。
+pub struct MenuItem {
+    icon: Option<Icon>,
+    label: String,
+    key: String,
+    status: String,
+    checked: Option<bool>,
+    enabled: bool,
+}
+
+impl MenuItem {
+    /// 圖示欄、最右側勾選 / 箭頭欄的寬度
+    const ICON_W: f32 = 18.0;
+    const MARK_W: f32 = 14.0;
+    const PAD: f32 = 8.0;
+
+    pub fn new(icon: impl Into<Option<Icon>>, label: impl Into<String>) -> Self {
+        Self { icon: icon.into(), label: label.into(), key: String::new(), status: String::new(), checked: None, enabled: true }
+    }
+
+    /// 靠右顯示的快捷鍵(空字串 = 沒有)
+    pub fn key(mut self, key: String) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// 靠右以強調色顯示的目前狀態,例如「已開啟」(空字串 = 沒有)
+    pub fn status(mut self, status: impl Into<String>) -> Self {
+        self.status = status.into();
+        self
+    }
+
+    /// 可勾選的項目
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = Some(on);
+        self
+    }
+
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled = on;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> Response {
+        if self.enabled {
+            self.row(ui, false)
+        } else {
+            ui.add_enabled_ui(false, |ui| self.row(ui, false)).inner
+        }
+    }
+
+    /// 滑過或按下後在旁邊展開子選單
+    pub fn submenu<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let resp = self.row(ui, true);
+        SubMenu::new().show(ui, &resp, content).map(|r| r.inner)
+    }
+
+    fn row(self, ui: &mut Ui, sub: bool) -> Response {
+        let th = theme::theme(ui.ctx());
+        let p = th.palette;
+        let gap = 8.0;
+        let icon_w = crate::hires::scaled(Self::ICON_W, th.scale);
+        let small = FontId::proportional(th.type_scale[0]);
+        let key = ui.painter().layout_no_wrap(self.key.clone(), small.clone(), p.text_weak);
+        let status = ui.painter().layout_no_wrap(self.status.clone(), small, p.accent);
+        // 文字以外需要的寬度;文字超出視窗時截斷
+        let mut fixed = Self::PAD * 2.0 + icon_w + gap + Self::MARK_W + gap;
+        for g in [&key, &status] {
+            if !g.is_empty() {
+                fixed += g.size().x + gap * 2.0;
+            }
+        }
+        let max_label = (ui.ctx().content_rect().width() - fixed - 48.0).max(80.0);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let mut job = LayoutJob::simple_singleline(self.label.clone(), font, p.text);
+        job.wrap = TextWrapping::truncate_at_width(max_label);
+        let label = ui.painter().layout_job(job);
+        let h = ui.spacing().interact_size.y.max(label.size().y + 8.0);
+        let (rect, resp) = ui.allocate_at_least(Vec2::new(fixed + label.size().x, h), Sense::click());
+
+        let open = sub && MenuState::from_ui(ui, |s, _| s.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
+        let mut name = self.label.clone();
+        if !self.status.is_empty() {
+            name += &format!(", {}", self.status);
+        }
+        if !self.key.is_empty() {
+            name += &format!(" ({})", self.key);
+        }
+        resp.widget_info(|| match self.checked {
+            Some(on) => WidgetInfo::selected(Role::MenuItemCheckBox, ui.is_enabled(), on, &name),
+            None => WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), &name),
+        });
+
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            if open || resp.hovered() || resp.has_focus() {
+                painter.rect_filled(rect, CornerRadius::same(th.radius.sm), ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let y = rect.center().y;
+            let mut x = rect.left() + Self::PAD;
+            if let Some(icon) = self.icon {
+                let col = if self.checked == Some(true) { p.accent } else { p.text_weak };
+                paint_icon(painter, Rect::from_center_size(Pos2::new(x + icon_w * 0.5, y), Vec2::splat(icon_w)), icon, col);
+            }
+            x += icon_w + gap;
+            painter.galley(Pos2::new(x, y - label.size().y * 0.5), label, p.text);
+            let mark = Rect::from_center_size(Pos2::new(rect.right() - Self::PAD - Self::MARK_W * 0.5, y), Vec2::splat(Self::MARK_W));
+            if sub {
+                let (c, s) = (mark.center(), Stroke::new(1.5, p.text_weak));
+                painter.line_segment([c + Vec2::new(-2.0, -4.0), c + Vec2::new(2.0, 0.0)], s);
+                painter.line_segment([c + Vec2::new(2.0, 0.0), c + Vec2::new(-2.0, 4.0)], s);
+            } else if self.checked == Some(true) {
+                paint_icon(painter, mark, Icon::Check, p.accent);
+            }
+            let mut right = mark.left() - gap;
+            for (g, col) in [(key, p.text_weak), (status, p.accent)] {
+                if !g.is_empty() {
+                    let sz = g.size();
+                    painter.galley(Pos2::new(right - sz.x, y - sz.y * 0.5), g, col);
+                    right -= sz.x + gap * 2.0;
+                }
+            }
+            // 外框畫在列的範圍內,不會被捲動區裁掉
+            draw_focus_ring(ui, rect.shrink(3.5), th.radius.sm, &resp);
+        }
+        resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_layout_depends_on_width_and_lines() {
+        let line = 30.0;
+        // 開關:一般寬度左右並排,很窄時上下排列
+        assert!(row_side_by_side(486.0, Vec2::new(40.0, 22.0), line));
+        assert!(!row_side_by_side(200.0, Vec2::new(40.0, 22.0), line));
+        // 太寬、超過一行、沒有控制項
+        assert!(!row_side_by_side(486.0, Vec2::new(320.0, 32.0), line));
+        assert!(row_side_by_side(606.0, Vec2::new(320.0, 32.0), line));
+        assert!(!row_side_by_side(486.0, Vec2::new(120.0, 62.0), line));
+        assert!(!row_side_by_side(486.0, Vec2::ZERO, line));
+    }
+
+    /// 在假的視窗裡畫設定列:回傳每一幀(可見的那次)控制項的位置
+    fn run_rows(ctx: &egui::Context, width: f32, modified: bool, ctrl: Vec2) -> (Rect, usize) {
+        let (mut rect, mut passes) = (Rect::NOTHING, 0);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            passes += 1;
+            setting_row(ui, "Title", "Description", modified, |ui| rect = ui.allocate_exact_size(ctrl, Sense::click()).0);
+        });
+        out.textures_delta.clear();
+        (rect, passes)
+    }
+
+    #[test]
+    fn row_is_final_on_the_first_visible_frame() {
+        let ctx = egui::Context::default();
+        let (first, passes) = run_rows(&ctx, 500.0, false, Vec2::new(40.0, 22.0));
+        assert_eq!(passes, 2, "measured, then laid out in the same frame");
+        let (next, passes) = run_rows(&ctx, 500.0, false, Vec2::new(40.0, 22.0));
+        assert_eq!((next, passes), (first, 1), "stable afterwards");
+        // 「重設」出現時控制項不動
+        assert_eq!(run_rows(&ctx, 500.0, true, Vec2::new(40.0, 22.0)).0, first);
+        // 控制項變寬:同一幀就靠右對齊;變成多行:改為上下排列
+        let wide = run_rows(&ctx, 500.0, true, Vec2::new(90.0, 22.0)).0;
+        assert_eq!(wide.right(), first.right());
+        let tall = run_rows(&ctx, 500.0, true, Vec2::new(90.0, 80.0)).0;
+        assert!(tall.left() < 100.0 && tall.top() > first.top());
+    }
 }

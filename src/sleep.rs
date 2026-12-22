@@ -158,11 +158,8 @@ impl App {
 
     /// 「設定」選單裡的睡眠定時子選單
     pub(crate) fn sleep_menu(&mut self, ui: &mut egui::Ui) {
-        let title = match self.sleep.badge() {
-            Some(b) => tf!("睡眠定時({b})", "Sleep timer ({b})"),
-            None => t!("睡眠定時", "Sleep timer").to_string(),
-        };
-        ui.menu_button(title, |ui| {
+        let item = crate::ui_kit::MenuItem::new(crate::ui_kit::Icon::Sleep, t!("睡眠定時", "Sleep timer")).status(self.sleep.badge().unwrap_or_default());
+        item.submenu(ui, |ui| {
             ui.set_min_width(180.0);
             if ui.selectable_label(self.sleep.mode.is_none(), t!("關閉", "Off")).clicked() {
                 self.sleep_set(None);

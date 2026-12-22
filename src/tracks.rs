@@ -173,7 +173,7 @@ impl App {
     }
 
     pub(crate) fn tracks_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t!("音軌 / 字幕", "Audio / Subtitles"), |ui| {
+        crate::ui_kit::MenuItem::new(crate::ui_kit::Icon::Subtitles, t!("音軌 / 字幕", "Audio / Subtitles")).submenu(ui, |ui| {
             self.tracks_popup_ui(ui);
         });
     }

@@ -220,22 +220,32 @@ impl App {
 
     /// 「設定 → 畫面」裡的截圖選項
     pub(crate) fn screenshot_settings_ui(&mut self, ui: &mut egui::Ui) {
-        crate::settingswin::section(ui, t!("截圖", "Screenshot"));
+        use crate::settingswin::toggle_row;
+        use crate::ui_kit::{segmented, setting_row};
+        let def = Settings::default();
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.label(t!("格式", "Format"));
-            for (v, label) in SHOT_FORMATS {
-                let label = if v == "png" { t!("PNG(無損)", "PNG (lossless)") } else { label };
-                changed |= ui.radio_value(&mut self.settings.shot_format, v.to_string(), label).changed();
+        let mut idx = SHOT_FORMATS.iter().position(|(v, _)| *v == self.settings.shot_format).unwrap_or(0);
+        if setting_row(ui, t!("截圖格式", "Screenshot format"), t!("按 S 截圖;Ctrl+C 複製畫面到剪貼簿", "Press S for a screenshot; Ctrl+C copies the frame"), self.settings.shot_format != def.shot_format, |ui| {
+            if segmented(ui, "seg_shot_fmt", &mut idx, &[(0, t!("PNG(無損)", "PNG (lossless)")), (1, SHOT_FORMATS[1].1), (2, SHOT_FORMATS[2].1)]) {
+                self.settings.shot_format = SHOT_FORMATS[idx].0.into();
+                changed = true;
             }
-        });
-        if self.settings.shot_format != "png" {
-            ui.horizontal(|ui| {
-                ui.label(t!("品質", "Quality"));
-                changed |= ui.add(egui::Slider::new(&mut self.settings.shot_quality, 50..=100)).changed();
-            });
+        }) {
+            self.settings.shot_format = def.shot_format.clone();
+            changed = true;
         }
-        changed |= ui.checkbox(&mut self.settings.shot_subs, t!("包含字幕", "Include subtitles")).on_hover_text(t!("截圖裡也畫上目前顯示的字幕", "Also draw the subtitles currently shown into the screenshot")).changed();
+        ui.separator();
+        if self.settings.shot_format != "png" {
+            if setting_row(ui, t!("截圖品質", "Screenshot quality"), "", self.settings.shot_quality != def.shot_quality, |ui| {
+                changed |= ui.add(egui::Slider::new(&mut self.settings.shot_quality, 50..=100)).changed();
+            }) {
+                self.settings.shot_quality = def.shot_quality;
+                changed = true;
+            }
+            ui.separator();
+        }
+        changed |= toggle_row(ui, t!("截圖包含字幕", "Include subtitles"), t!("也畫上目前顯示的字幕", "Also draws the subtitles currently shown"), &mut self.settings.shot_subs, def.shot_subs);
+        ui.separator();
         let dir = self.shot_dir();
         ui.horizontal_wrapped(|ui| {
             ui.label(t!("存放位置", "Save to"));
@@ -258,7 +268,6 @@ impl App {
                 let _ = std::process::Command::new("explorer").arg(&dir).spawn();
             }
         });
-        crate::settingswin::note(ui, t!("按 S 截圖;Ctrl+C 複製畫面到剪貼簿。", "Press S for a screenshot; Ctrl+C copies the frame to the clipboard."));
         if changed {
             self.settings.save();
         }

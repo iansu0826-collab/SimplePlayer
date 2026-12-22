@@ -67,47 +67,83 @@ impl SettingsTab {
             SettingsTab::Audio => Icon::AudioTrack,
             SettingsTab::Subtitles => Icon::Subtitles,
             SettingsTab::Network => Icon::Link,
-            SettingsTab::Appearance => Icon::Settings,
-            SettingsTab::Keys => Icon::Chapters,
+            SettingsTab::Appearance => Icon::Appearance,
+            SettingsTab::Keys => Icon::Keyboard,
             SettingsTab::Advanced => Icon::Info,
         }
     }
 }
 
-/// 登入狀態的選項(不使用 / 瀏覽器 / cookies.txt);有改變時回傳 true
-fn cookie_choice(ui: &mut egui::Ui, id: &str, off_label: &str, mode: &mut String, file: &mut String) -> bool {
+/// 開關設定列;切換或重設時更新 `val` 並回傳 `true`
+pub(crate) fn toggle_row(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut bool, def: bool) -> bool {
+    let mut changed = false;
+    if setting_row(ui, title, desc, *val != def, |ui| changed = toggle(ui, val, title).changed()) {
+        *val = def;
+        changed = true;
+    }
+    changed
+}
+
+/// 滑桿設定列;拖曳或重設時更新 `val` 並回傳 `true`
+#[allow(clippy::too_many_arguments)]
+fn slider_row(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut f32, def: f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> bool {
+    let mut changed = false;
+    if setting_row(ui, title, desc, (*val - def).abs() > 1e-4, |ui| {
+        let mut slider = Slider::new(val, range).step_by(step).suffix(suffix);
+        if step >= 1.0 {
+            slider = slider.fixed_decimals(0);
+        }
+        changed = ui.add(slider).changed();
+    }) {
+        *val = def;
+        changed = true;
+    }
+    changed
+}
+
+/// 登入狀態的設定列(不使用 / 瀏覽器 / cookies.txt);有改變時回傳 true
+fn cookie_row(ui: &mut egui::Ui, id: &str, title: &str, desc: &str, off_label: &str, mode: &mut String, file: &mut String) -> bool {
     let before = (mode.clone(), file.clone());
-    ui.push_id(id, |ui| {
-        ui.radio_value(mode, "off".to_string(), off_label);
-        ui.radio_value(mode, "firefox".to_string(), t!("讀取 Firefox 的登入狀態", "Read Firefox's sign-in state"));
-        ui.radio_value(mode, "edge".to_string(), t!("讀取 Edge 的登入狀態", "Read Edge's sign-in state"));
-        ui.radio_value(mode, "chrome".to_string(), t!("讀取 Chrome 的登入狀態", "Read Chrome's sign-in state"));
-        ui.radio_value(mode, "file".to_string(), t!("使用 cookies.txt 檔案", "Use a cookies.txt file"));
-        if mode == "file" {
-            ui.horizontal(|ui| {
-                let shown = if file.is_empty() { t!("(尚未選擇)", "(not selected)").to_string() } else { clip_text(file, 40) };
-                ui.label(RichText::new(shown).small());
-                #[cfg(windows)]
-                if ui.button(t!("選擇…", "Choose…")).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("cookies", &["txt"]).pick_file() {
-                        *file = f.to_string_lossy().into_owned();
-                    }
-                }
-            });
-            if !file.is_empty() && !Path::new(file.as_str()).is_file() {
-                warn(ui, t!("找不到這個檔案。", "File not found."));
+    let label = |m: &str| match m {
+        "firefox" => t!("Firefox 的登入狀態", "Firefox sign-in"),
+        "edge" => t!("Edge 的登入狀態", "Edge sign-in"),
+        "chrome" => t!("Chrome 的登入狀態", "Chrome sign-in"),
+        "file" => t!("cookies.txt 檔案", "cookies.txt file"),
+        _ => off_label,
+    };
+    if setting_row(ui, title, desc, mode != "off", |ui| {
+        ComboBox::from_id_salt(("cookies", id)).selected_text(label(mode)).width(190.0).show_ui(ui, |ui| {
+            for m in ["off", "firefox", "edge", "chrome", "file"] {
+                ui.selectable_value(mode, m.to_string(), label(m));
             }
+        });
+    }) {
+        *mode = "off".into();
+    }
+    if mode == "file" {
+        ui.horizontal_wrapped(|ui| {
+            let shown = if file.is_empty() { t!("(尚未選擇)", "(not selected)").to_string() } else { clip_text(file, 40) };
+            ui.label(RichText::new(shown).small());
+            #[cfg(windows)]
+            if ui.button(t!("選擇…", "Choose…")).clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("cookies", &["txt"]).pick_file() {
+                    *file = f.to_string_lossy().into_owned();
+                }
+            }
+        });
+        if !file.is_empty() && !Path::new(file.as_str()).is_file() {
+            warn(ui, t!("找不到這個檔案。", "File not found."));
         }
-        if matches!(mode.as_str(), "chrome" | "edge") {
-            note(
-                ui,
-                t!(
-                    "新版 Chrome / Edge 會加密登入資料,常常讀不到;讀不到時請改用 Firefox,或用瀏覽器擴充功能匯出 cookies.txt。讀取時瀏覽器最好先關閉。",
-                    "New Chrome / Edge versions encrypt sign-in data and often can't be read; use Firefox instead, or export cookies.txt with a browser extension. Close the browser before reading."
-                ),
-            );
-        }
-    });
+    }
+    if matches!(mode.as_str(), "chrome" | "edge") {
+        note(
+            ui,
+            t!(
+                "新版 Chrome / Edge 會加密登入資料,常常讀不到;讀不到時請改用 Firefox,或用瀏覽器擴充功能匯出 cookies.txt。讀取時瀏覽器最好先關閉。",
+                "New Chrome / Edge versions encrypt sign-in data and often can't be read; use Firefox instead, or export cookies.txt with a browser extension. Close the browser before reading."
+            ),
+        );
+    }
     (mode.clone(), file.clone()) != before
 }
 
@@ -228,7 +264,7 @@ impl App {
         let max_w = (screen.width() - 28.0).clamp(320.0, 820.0);
         let max_h = (screen.height() - 40.0).max(240.0);
         let def_w = 780.0_f32.min(max_w);
-        let def_h = 540.0_f32.min(max_h);
+        let def_h = (screen.height() * 0.86).clamp(540.0, 760.0).min(max_h);
 
         egui::Window::new(t!("偏好設定", "Preferences"))
             .id(Id::unique("sp_preferences_win"))
@@ -256,7 +292,9 @@ impl App {
                 ui.add_space(8.0);
 
                 let narrow = total_w < 560.0;
-                let nav_outer_w = if narrow { 136.0 } else { 180.0 };
+                // 很窄時導覽列只留圖示,把寬度讓給設定內容
+                let compact = total_w < 480.0;
+                let nav_outer_w = if compact { 50.0 } else if narrow { 136.0 } else { 180.0 };
                 let right_outer_w = (total_w - nav_outer_w - 12.0).max(160.0);
                 let body_h = (ui.available_height() - 4.0).clamp(180.0, max_h - 84.0);
 
@@ -271,7 +309,7 @@ impl App {
                             .corner_radius(CornerRadius::same(th.radius.md))
                             .inner_margin(Margin::same(6))
                             .show(ui, |ui| {
-                                let nav_inner_w = (nav_outer_w - 14.0).max(100.0);
+                                let nav_inner_w = nav_outer_w - 14.0;
                                 ui.set_width(nav_inner_w);
                                 ui.set_min_height((body_h - 14.0).max(120.0));
                                 ScrollArea::vertical()
@@ -295,15 +333,21 @@ impl App {
                                                             ui.spacing_mut().item_spacing.x = 8.0;
                                                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
                                                             ui_kit::paint_icon(ui.painter(), ir, tab.icon(), if selected { pal.accent } else { fg });
-                                                            let txt = if selected { RichText::new(tab.label()).strong().color(fg) } else { RichText::new(tab.label()).color(fg) };
-                                                            ui.add(egui::Label::new(txt).truncate());
+                                                            if !compact {
+                                                                let txt = if selected { RichText::new(tab.label()).strong().color(fg) } else { RichText::new(tab.label()).color(fg) };
+                                                                ui.add(egui::Label::new(txt).truncate());
+                                                            }
                                                         });
                                                     });
                                                 if selected {
                                                     let bar = Rect::from_min_size(row.response.rect.left_top() + Vec2::new(0.0, 5.0), Vec2::new(3.0, row.response.rect.height() - 10.0));
                                                     ui.painter().rect_filled(bar, 1.5, pal.accent);
                                                 }
-                                                let ir = ui.interact(row.response.rect, Id::unique(("nav_tab", tab as u8)), Sense::click());
+                                                let mut ir = ui.interact(row.response.rect, Id::unique(("nav_tab", tab as u8)), Sense::click());
+                                                ir.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, tab.label()));
+                                                if compact {
+                                                    ir = ir.on_hover_text(tab.label());
+                                                }
                                                 ui_kit::draw_focus_ring(ui, row.response.rect, th.radius.sm, &ir);
                                                 if ir.hovered() {
                                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -330,16 +374,22 @@ impl App {
                                 let scroll_h = (body_h - 26.0).max(120.0);
                                 ui.set_width(scroll_w);
                                 ui.set_height(scroll_h);
-                                ScrollArea::vertical()
+                                let mut area = ScrollArea::both()
                                     .id_salt("settings_main_scroll")
                                     .max_width(scroll_w)
                                     .max_height(scroll_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
+                                    .auto_shrink([false, false]);
+                                // SP_DEBUG_SETTINGS_Y=600:固定捲動位置(截圖測試用)
+                                if let Some(y) = std::env::var("SP_DEBUG_SETTINGS_Y").ok().and_then(|v| v.parse().ok()) {
+                                    area = area.scroll_offset(Vec2::new(0.0, y));
+                                }
+                                area.show(ui, |ui| {
                                         let content_w = (scroll_w - 10.0).clamp(130.0, 640.0);
-                                        ui.vertical(|ui| {
-                                            ui.set_width(content_w);
-                                            ui.set_max_width(content_w);
+                                        // 頁面畫在固定寬度的範圍:很窄時放不下的內容(等化器)改為左右捲動,不會把整個設定視窗撐出畫面
+                                        let page = Rect::from_min_size(ui.cursor().min, Vec2::new(content_w, scroll_h));
+                                        let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(Layout::top_down(Align::Min)));
+                                        {
+                                            let ui = &mut page;
                                             let q = self.settings_search.trim().to_string();
                                             if !q.is_empty() {
                                                 self.settings_search_results_ui(ui, &q);
@@ -357,7 +407,8 @@ impl App {
                                                 }
                                             }
                                             ui.add_space(8.0);
-                                        });
+                                        }
+                                        ui.advance_cursor_after_rect(Rect::from_min_size(page.min_rect().min, page.min_rect().size().max(Vec2::new(content_w, 0.0))));
                                     });
                             });
                     });
@@ -420,9 +471,11 @@ impl App {
             ui.add_space(4.0);
             let ids: Vec<&str> = hits.iter().filter(|h| h.tab == tab).map(|h| h.id).collect();
             card(ui, None, |ui| {
-                for id in ids {
+                for (i, id) in ids.into_iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
                     self.render_searchable_item(ui, id, &def);
-                    ui.add_space(8.0);
                 }
             });
             ui.add_space(12.0);
@@ -480,7 +533,7 @@ impl App {
             "theme" => self.row_theme_mode(ui),
             "accent" => {
                 self.row_accent(ui);
-                ui.add_space(6.0);
+                ui.separator();
                 self.row_radius(ui);
             }
             "bar_editor" => {
@@ -570,7 +623,7 @@ impl App {
         if setting_row(ui, t!("硬體加速解碼", "Hardware decoding"), &tf!("目前使用:{}", "Currently using: {}", hwdec_label(&self.hwdec_cur)), modified, |ui| {
             ComboBox::from_id_salt("cb_hwdec")
                 .selected_text(hwdec_label(&hw))
-                .width(220.0)
+                .width(ui.available_width().min(220.0))
                 .show_ui(ui, |ui| {
                     for (v, label) in [
                         ("auto", t!("自動", "Auto")),
@@ -602,22 +655,20 @@ impl App {
             "high" => 2,
             _ => 1,
         };
-        let modified = self.settings.render_quality != def.render_quality || self.settings.deband != def.deband;
-        if setting_row(ui, t!("渲染品質與去色帶", "Rendering quality & deband"), t!("調整縮放演算法與漸層去色帶效果", "Scaling quality and gradient debanding"), modified, |ui| {
+        let modified = self.settings.render_quality != def.render_quality;
+        if setting_row(ui, t!("渲染品質", "Rendering quality"), t!("畫面縮放的演算法,品質越高越耗顯示卡", "Scaling quality; higher uses more GPU"), modified, |ui| {
             if segmented(ui, "seg_rq", &mut idx, &[(0, t!("流暢(省電)", "Smooth")), (1, t!("標準", "Standard")), (2, t!("高品質", "High"))]) {
                 self.settings.render_quality = ["fast", "standard", "high"][idx].into();
                 self.apply_quality();
                 self.settings.save();
             }
-            let mut db = self.settings.deband;
-            if ui.checkbox(&mut db, t!("去色帶(改善天空/暗部漸層條紋)", "Deband gradients")).changed() {
-                self.settings.deband = db;
-                self.apply_quality();
-                self.settings.save();
-            }
         }) {
             self.settings.render_quality = def.render_quality.clone();
-            self.settings.deband = def.deband;
+            self.apply_quality();
+            self.settings.save();
+        }
+        ui.separator();
+        if toggle_row(ui, t!("去色帶", "Deband"), t!("改善天空、暗部等漸層的條紋", "Reduces banding in skies and dark gradients"), &mut self.settings.deband, def.deband) {
             self.apply_quality();
             self.settings.save();
         }
@@ -625,7 +676,7 @@ impl App {
 
     fn row_interpolation(&mut self, ui: &mut egui::Ui, def: &Settings) {
         let mut ip = self.settings.interpolation;
-        let modified = ip != def.interpolation || (self.settings.display_hz - def.display_hz).abs() > 1e-4;
+        let modified = ip != def.interpolation;
         if setting_row(ui, t!("畫面插幀(實驗性)", "Frame interpolation (experimental)"), t!("混合相鄰畫格以減少高更新率螢幕上的頓挫感", "Blend frames to reduce judder on high-refresh displays"), modified, |ui| {
             if toggle(ui, &mut ip, t!("開啟插幀", "Enable interpolation")).changed() {
                 self.settings.interpolation = ip;
@@ -634,7 +685,6 @@ impl App {
             }
         }) {
             self.settings.interpolation = def.interpolation;
-            self.settings.display_hz = def.display_hz;
             self.apply_interpolation();
             self.settings.save();
         }
@@ -644,8 +694,9 @@ impl App {
                 Some(d) => tf!("自動({d:.2} Hz)", "Auto ({d:.2} Hz)"),
                 None => t!("自動(60 Hz)", "Auto (60 Hz)").to_string(),
             };
-            ui.horizontal(|ui| {
-                ui.label(t!("螢幕更新率", "Refresh rate"));
+            ui.separator();
+            let modified = (hz - def.display_hz).abs() > 1e-4;
+            if setting_row(ui, t!("螢幕更新率", "Refresh rate"), t!("自動偵測不正確時可以手動指定", "Set it manually if the detected value is wrong"), modified, |ui| {
                 let shown = if hz == 0.0 { auto_label.clone() } else { format!("{hz} Hz") };
                 ComboBox::from_id_salt("display_hz").selected_text(shown).width(170.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut hz, 0.0, auto_label);
@@ -653,7 +704,9 @@ impl App {
                         ui.selectable_value(&mut hz, v, format!("{v} Hz"));
                     }
                 });
-            });
+            }) {
+                hz = def.display_hz;
+            }
             if (hz - self.settings.display_hz).abs() > 1e-6 {
                 self.settings.display_hz = hz;
                 self.apply_interpolation();
@@ -683,22 +736,23 @@ impl App {
     }
 
     fn row_sub_basic(&mut self, ui: &mut egui::Ui, def: &Settings) {
-        let mut s2t = self.settings.sub_s2twp;
-        let mut bil = self.settings.sub_style.bilingual;
-        let modified = s2t != def.sub_s2twp || bil != def.sub_style.bilingual;
-        if setting_row(ui, t!("簡轉繁與雙語字幕", "Traditional conversion & bilingual"), t!("簡體字幕自動轉為台灣繁體用語;有原文時上下雙排對照", "Auto-convert Simplified Chinese and show dual-language subtitles"), modified, |ui| {
-            if ui.checkbox(&mut s2t, t!("簡體字幕自動轉成繁體(台灣用語)", "Convert Simplified Chinese to Traditional")).changed() {
-                self.settings.sub_s2twp = s2t;
-                self.settings.save();
-            }
-            if ui.checkbox(&mut bil, t!("啟用雙語字幕(上排繁中、下排原文)", "Bilingual subtitles (Chinese above, original below)")).changed() {
-                self.settings.sub_style.bilingual = bil;
-                self.settings.save();
-                self.update_bilingual();
-            }
-        }) {
-            self.settings.sub_s2twp = def.sub_s2twp;
-            self.settings.sub_style.bilingual = def.sub_style.bilingual;
+        if toggle_row(
+            ui,
+            t!("簡體字幕自動轉成繁體", "Convert Simplified Chinese to Traditional"),
+            t!("轉為台灣用語", "Uses Taiwanese vocabulary"),
+            &mut self.settings.sub_s2twp,
+            def.sub_s2twp,
+        ) {
+            self.settings.save();
+        }
+        ui.separator();
+        if toggle_row(
+            ui,
+            t!("雙語字幕", "Bilingual subtitles"),
+            t!("有原文時上排繁中、下排原文", "Chinese above, original below, when both exist"),
+            &mut self.settings.sub_style.bilingual,
+            def.sub_style.bilingual,
+        ) {
             self.settings.save();
             self.update_bilingual();
         }
@@ -897,91 +951,86 @@ impl App {
         let def = theme::Appearance::default();
         let codes = ["sharp", "sm", "md", "lg"];
         let mut idx = codes.iter().position(|&c| c == self.settings.appearance.radius).unwrap_or(2);
-        let modified = self.settings.appearance.radius != def.radius || (self.settings.appearance.bar_opacity - def.bar_opacity).abs() > 0.01;
-        if setting_row(ui, t!("圓角與覆蓋層不透明度", "Corner radius & overlay opacity"), t!("統一調整全介面圓角與全螢幕/疊加面板的背景濃度", "Adjust widget corner rounding and video overlay opacity"), modified, |ui| {
+        let modified = self.settings.appearance.radius != def.radius;
+        if setting_row(ui, t!("圓角", "Corner radius"), t!("按鈕、卡片與視窗的圓角大小", "Rounding of buttons, cards and windows"), modified, |ui| {
             if segmented(ui, "seg_radius", &mut idx, &[(0, t!("無", "Sharp")), (1, t!("小", "Small")), (2, t!("中(預設)", "Medium")), (3, t!("大", "Large"))]) {
                 self.settings.appearance.radius = codes[idx].into();
                 self.settings.save();
             }
-            ui.add_space(4.0);
-            let mut op = (self.settings.appearance.bar_opacity * 100.0).round();
-            if ui.add(Slider::new(&mut op, 60.0..=96.0).step_by(2.0).suffix("%").text(t!("覆蓋層不透明度", "Overlay opacity"))).changed() {
-                self.settings.appearance.bar_opacity = op / 100.0;
-                self.settings_dirty = Some(Instant::now());
-            }
         }) {
             self.settings.appearance.radius = def.radius;
-            self.settings.appearance.bar_opacity = def.bar_opacity;
             self.settings.save();
+        }
+        ui.separator();
+        let mut op = (self.settings.appearance.bar_opacity * 100.0).round();
+        if slider_row(
+            ui,
+            t!("覆蓋層不透明度", "Overlay opacity"),
+            t!("疊在影片上的控制列與資訊列的背景濃度", "Background strength of bars shown over the video"),
+            &mut op,
+            (def.bar_opacity * 100.0).round(),
+            60.0..=96.0,
+            1.0,
+            "%",
+        ) {
+            self.settings.appearance.bar_opacity = op / 100.0;
+            self.settings_dirty = Some(Instant::now());
         }
     }
 
     fn row_font_and_scale(&mut self, ui: &mut egui::Ui, def_s: &Settings) {
         let def = theme::Appearance::default();
+        if setting_row(ui, t!("介面字型", "UI font"), t!("選單、設定與播放清單使用的字型", "Used in menus, settings and the playlist"), !self.settings.appearance.ui_font.is_empty(), |ui| {
+            let cur_f = if self.settings.appearance.ui_font.is_empty() {
+                t!("(系統預設)", "(System default)").to_string()
+            } else {
+                self.settings.appearance.ui_font.clone()
+            };
+            let mut f_sel = self.settings.appearance.ui_font.clone();
+            ComboBox::from_id_salt("cb_ui_font").selected_text(cur_f).width(ui.available_width().min(210.0)).height(300.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut f_sel, String::new(), t!("(系統預設)", "(System default)"));
+                for f in crate::substyle::font_families() {
+                    ui.selectable_value(&mut f_sel, f.clone(), f.as_str());
+                }
+            });
+            if f_sel != self.settings.appearance.ui_font {
+                self.settings.appearance.ui_font = f_sel;
+                self.settings.save();
+            }
+        }) {
+            self.settings.appearance.ui_font.clear();
+            self.settings.save();
+        }
+        ui.separator();
         let sizes = ["sm", "md", "lg", "xl"];
         let mut s_idx = sizes.iter().position(|&c| c == self.settings.appearance.text_size).unwrap_or(1);
-        let modified = !self.settings.appearance.ui_font.is_empty()
-            || self.settings.appearance.text_size != def.text_size
-            || (self.settings.ui_scale - def_s.ui_scale).abs() > 1e-3
-            || !self.settings.ui_scale_is_auto();
-
-        if setting_row(
-            ui,
-            t!("介面字型、字級與整體縮放", "Font, text size & UI scale"),
-            t!("字級僅使用離散階梯值,確保字型快取圖集穩定不膨脹", "Discrete type scale keeps font atlas memory stable"),
-            modified,
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t!("介面字型", "UI font"));
-                    let cur_f = if self.settings.appearance.ui_font.is_empty() {
-                        t!("(系統預設)", "(System default)").to_string()
-                    } else {
-                        self.settings.appearance.ui_font.clone()
-                    };
-                    let mut f_sel = self.settings.appearance.ui_font.clone();
-                    ComboBox::from_id_salt("cb_ui_font").selected_text(cur_f).width(210.0).height(300.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut f_sel, String::new(), t!("(系統預設)", "(System default)"));
-                        for f in crate::substyle::font_families() {
-                            ui.selectable_value(&mut f_sel, f.clone(), f.as_str());
-                        }
-                    });
-                    if f_sel != self.settings.appearance.ui_font {
-                        self.settings.appearance.ui_font = f_sel;
-                        self.settings.save();
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t!("文字大小", "Text size"));
-                    if segmented(ui, "seg_text_sz", &mut s_idx, &[(0, t!("小", "Small")), (1, t!("標準", "Standard")), (2, t!("大", "Large")), (3, t!("特大", "Extra large"))]) {
-                        self.settings.appearance.text_size = sizes[s_idx].into();
-                        self.settings.save();
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t!("整體縮放", "UI scale"));
-                    if ui
-                        .selectable_label(self.settings.ui_scale_is_auto(), t!("自動", "Auto"))
-                        .on_hover_text(t!("依螢幕大小與系統 DPI 自動決定", "Chosen from the screen size and system DPI"))
-                        .clicked()
-                    {
-                        self.settings.ui_scale_auto = Some(true);
-                        self.settings.save();
-                    }
-                    let auto = self.settings.ui_scale_is_auto();
-                    for v in [0.75f32, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
-                        let on = !auto && (self.settings.ui_scale - v).abs() < 1e-3;
-                        if ui.selectable_label(on, format!("{:.0}%", v * 100.0)).clicked() {
-                            self.settings.set_manual_ui_scale(v);
-                            self.settings.save();
-                        }
-                    }
-                });
-            },
-        ) {
-            self.settings.appearance.ui_font.clear();
+        if setting_row(ui, t!("文字大小", "Text size"), t!("只改變文字,按鈕大小不變", "Changes text only, not buttons"), self.settings.appearance.text_size != def.text_size, |ui| {
+            if segmented(ui, "seg_text_sz", &mut s_idx, &[(0, t!("小", "Small")), (1, t!("標準", "Standard")), (2, t!("大", "Large")), (3, t!("特大", "Extra large"))]) {
+                self.settings.appearance.text_size = sizes[s_idx].into();
+                self.settings.save();
+            }
+        }) {
             self.settings.appearance.text_size = def.text_size;
+            self.settings.save();
+        }
+        ui.separator();
+        let modified = (self.settings.ui_scale - def_s.ui_scale).abs() > 1e-3 || !self.settings.ui_scale_is_auto();
+        if setting_row(ui, t!("整體縮放", "UI scale"), t!("自動:依螢幕大小與系統 DPI 決定", "Auto: chosen from the screen size and system DPI"), modified, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let auto = self.settings.ui_scale_is_auto();
+                if ui.selectable_label(auto, t!("自動", "Auto")).clicked() {
+                    self.settings.ui_scale_auto = Some(true);
+                    self.settings.save();
+                }
+                for v in [0.75f32, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+                    let on = !auto && (self.settings.ui_scale - v).abs() < 1e-3;
+                    if ui.selectable_label(on, format!("{:.0}%", v * 100.0)).clicked() {
+                        self.settings.set_manual_ui_scale(v);
+                        self.settings.save();
+                    }
+                }
+            });
+        }) {
             self.settings.ui_scale = def_s.ui_scale;
             self.settings.ui_scale_auto = None;
             self.settings.save();
@@ -1090,23 +1139,24 @@ impl App {
             ui.separator();
             self.row_keep_awake(ui, &def);
             ui.separator();
-            let mut ph = self.settings.pl_history;
-            if ui
-                .checkbox(&mut ph, t!("記憶播放清單的播放紀錄(已播放標記、上次播到的位置)", "Remember playlist play history (played marks, last position)"))
-                .on_hover_text(t!("保存的播放清單重新開啟後,會標示播過的項目,並從上次的位置接著播", "Saved playlists keep their played marks and resume from the last position"))
-                .changed()
-            {
-                self.settings.pl_history = ph;
+            if toggle_row(
+                ui,
+                t!("記憶播放清單的播放紀錄", "Remember playlist play history"),
+                t!("保存的清單重新開啟後,標示播過的項目,並從上次的位置接著播", "Saved playlists keep their played marks and resume from the last position"),
+                &mut self.settings.pl_history,
+                def.pl_history,
+            ) {
                 self.settings.save();
                 self.tabs_dirty = Some(Instant::now());
             }
-            let mut ys = self.settings.yt_sync_default;
-            if ui
-                .checkbox(&mut ys, t!("新匯入的 YouTube / YouTube Music 清單預設自動同步最新內容", "Sync newly imported YouTube / YouTube Music playlists automatically"))
-                .on_hover_text(t!("每個清單也可以在播放清單視窗上方單獨開關", "Each playlist can also be switched in the playlist window"))
-                .changed()
-            {
-                self.settings.yt_sync_default = ys;
+            ui.separator();
+            if toggle_row(
+                ui,
+                t!("新匯入的 YouTube 清單自動同步", "Auto-sync newly imported YouTube playlists"),
+                t!("包含 YouTube Music;每個清單也可以在播放清單視窗上方單獨開關", "Includes YouTube Music; each playlist can also be switched in the playlist window"),
+                &mut self.settings.yt_sync_default,
+                def.yt_sync_default,
+            ) {
                 self.settings.save();
             }
         });
@@ -1114,39 +1164,52 @@ impl App {
         card(ui, Some(t!("滑鼠操作", "Mouse")), |ui| self.settings_mouse(ui, &def));
         ui.add_space(12.0);
         card(ui, Some(t!("音樂畫面與同步歌詞", "Music view & synced lyrics")), |ui| {
-            let mut av = self.settings.audio_view;
-            if ui.checkbox(&mut av, t!("播放音樂時顯示封面、歌曲資訊與歌詞", "Show cover, song info and lyrics when playing music")).changed() {
-                self.settings.audio_view = av;
+            if toggle_row(
+                ui,
+                t!("播放音樂時使用音樂畫面", "Music view for music files"),
+                t!("顯示封面、歌曲資訊與歌詞", "Shows the cover, song info and lyrics"),
+                &mut self.settings.audio_view,
+                def.audio_view,
+            ) {
                 self.settings.save();
             }
-            let mut ym = self.settings.ytmusic_view;
-            if ui.checkbox(&mut ym, t!("YouTube Music 的網址也使用音樂畫面", "Use the music view for YouTube Music links")).changed() {
-                self.settings.ytmusic_view = ym;
+            ui.separator();
+            if toggle_row(
+                ui,
+                t!("YouTube Music 使用音樂畫面", "Music view for YouTube Music"),
+                t!("YouTube Music 的網址也顯示封面與歌詞", "YouTube Music links also show the cover and lyrics"),
+                &mut self.settings.ytmusic_view,
+                def.ytmusic_view,
+            ) {
                 self.settings.save();
                 self.redraw.store(true, Ordering::Release);
             }
             ui.separator();
-            let mut ma = self.settings.audio_margin_auto;
-            if ui
-                .checkbox(&mut ma, t!("左右邊距自動調整(歌詞右邊距 = 封面左邊距,隨視窗大小縮放)", "Automatic side margins (lyrics' right margin = cover's left margin, scales with the window)"))
-                .changed()
-            {
-                self.settings.audio_margin_auto = ma;
+            if toggle_row(
+                ui,
+                t!("左右邊距自動調整", "Automatic side margins"),
+                t!("歌詞右邊距和封面左邊距相同,隨視窗大小縮放;關閉後可以自己設定", "The lyrics' right margin matches the cover's left margin and scales with the window; turn off to set it yourself"),
+                &mut self.settings.audio_margin_auto,
+                def.audio_margin_auto,
+            ) {
                 self.settings.save();
                 self.redraw.store(true, Ordering::Release);
             }
-            ui.add_enabled_ui(!self.settings.audio_margin_auto, |ui| {
-                let mut pct = self.settings.audio_margin_pct;
-                let r = ui.add(egui::Slider::new(&mut pct, 2.0..=25.0).suffix("%").text(t!("左右邊距(佔畫面寬度)", "Side margin (of window width)")));
-                if r.changed() {
-                    self.settings.audio_margin_pct = pct;
+            if !self.settings.audio_margin_auto {
+                ui.separator();
+                if slider_row(ui, t!("左右邊距", "Side margin"), t!("佔畫面寬度的比例", "Share of the window width"), &mut self.settings.audio_margin_pct, def.audio_margin_pct, 2.0..=25.0, 0.0, "%") {
                     self.settings.save();
                     self.redraw.store(true, Ordering::Release);
                 }
-            });
-            let mut la = self.settings.lrclib_auto;
-            if ui.checkbox(&mut la, t!("沒有 .lrc 時,自動線上找歌詞", "Find lyrics online automatically when there's no .lrc file")).changed() {
-                self.settings.lrclib_auto = la;
+            }
+            ui.separator();
+            if toggle_row(
+                ui,
+                t!("自動線上找歌詞", "Find lyrics online automatically"),
+                t!("沒有 .lrc 檔案時從下面的來源尋找", "Uses the sources below when there's no .lrc file"),
+                &mut self.settings.lrclib_auto,
+                def.lrclib_auto,
+            ) {
                 self.settings.save();
             }
             self.settings_lyric_sources(ui);
@@ -1234,7 +1297,7 @@ impl App {
 
     fn settings_network(&mut self, ui: &mut egui::Ui) {
         let def = Settings::default();
-        card(ui, Some(t!("串流畫質與弱網保護 (v1.4)", "Stream quality & network resilience")), |ui| {
+        card(ui, Some(t!("串流畫質與弱網保護", "Stream quality & network resilience")), |ui| {
             self.row_stream_quality(ui, &def);
             ui.separator();
             self.row_stream_auto_lower(ui, &def);
@@ -1295,18 +1358,16 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, Some(t!("網站登入狀態 (Cookies)", "Site sign-in (Cookies)")), |ui| {
-            ui.label(RichText::new(t!("Bilibili 登入(1080p+ 與 CC 字幕)", "Bilibili sign-in")).strong());
             let (mut bm, mut bf) = (self.settings.bili_cookies.clone(), self.settings.bili_cookies_file.clone());
-            if cookie_choice(ui, "bili", t!("不使用(最高 720p)", "Don't use"), &mut bm, &mut bf) {
+            if cookie_row(ui, "bili", t!("Bilibili 登入", "Bilibili sign-in"), t!("1080p 以上畫質與 CC 字幕需要登入", "Needed for 1080p+ and CC subtitles"), t!("不使用(最高 720p)", "Don't use (720p max)"), &mut bm, &mut bf) {
                 self.settings.bili_cookies = bm;
                 self.settings.bili_cookies_file = bf;
                 self.bili_cookie_failed = false;
                 self.settings.save();
             }
             ui.separator();
-            ui.label(RichText::new(t!("YouTube 登入(遇到機器人驗證時使用)", "YouTube sign-in")).strong());
             let (mut ym, mut yf) = (self.settings.yt_cookies.clone(), self.settings.yt_cookies_file.clone());
-            if cookie_choice(ui, "yt", t!("不使用", "Don't use"), &mut ym, &mut yf) {
+            if cookie_row(ui, "yt", t!("YouTube 登入", "YouTube sign-in"), t!("遇到機器人驗證時使用", "Use it when YouTube asks to confirm you're not a bot"), t!("不使用", "Don't use"), &mut ym, &mut yf) {
                 self.settings.yt_cookies = ym;
                 self.settings.yt_cookies_file = yf;
                 self.yt_cookie_failed = false;
@@ -1368,51 +1429,47 @@ impl App {
             let mut pr_idx = presets.iter().position(|&p| p == self.settings.appearance.bar_preset).unwrap_or(99);
             if setting_row(
                 ui,
-                t!("面板預設組合與按鈕大小", "Bar preset & button size"),
-                t!("切換精簡/標準/完整配置,或於下方逐項勾選與拖曳排序(底部控制列即時同步)", "Pick a preset or drag items below to reorder"),
-                self.settings.appearance.bar_preset != def.bar_preset || self.settings.appearance.button_size != def.button_size || (self.settings.appearance.autohide_secs - def.autohide_secs).abs() > 0.1,
+                t!("預設組合", "Preset"),
+                t!("也可以在下方逐項勾選與拖曳排序,控制列即時更新", "Or pick and drag items below; the bar updates live"),
+                self.settings.appearance.bar_preset != def.bar_preset,
                 |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(t!("預設組合", "Preset"));
-                        if segmented(ui, "seg_bar_preset", &mut pr_idx, &[(0, t!("精簡", "Minimal")), (1, t!("標準", "Standard")), (2, t!("完整", "Full"))]) {
-                            let code = presets[pr_idx];
-                            self.settings.appearance.bar_preset = code.into();
-                            self.settings.appearance.bar_items = theme::bar_preset_entries(code);
-                            self.settings.save();
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(t!("按鈕尺寸", "Button size"));
-                        let szs = ["sm", "md", "lg"];
-                        let mut b_idx = szs.iter().position(|&s| s == self.settings.appearance.button_size).unwrap_or(1);
-                        if segmented(ui, "seg_btn_sz", &mut b_idx, &[(0, t!("小 (32px)", "Small")), (1, t!("中 (36/40px)", "Medium")), (2, t!("大 (44/48px)", "Large"))]) {
-                            self.settings.appearance.button_size = szs[b_idx].into();
-                            self.settings.save();
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let mut no_hide = self.settings.appearance.autohide_secs == 0.0;
-                        if ui.checkbox(&mut no_hide, t!("疊加模式不自動隱藏", "Never autohide overlay bar")).changed() {
-                            self.settings.appearance.autohide_secs = if no_hide { 0.0 } else { 2.5 };
-                            self.settings.save();
-                        }
-                        if !no_hide {
-                            let mut secs = self.settings.appearance.autohide_secs;
-                            if ui.add(Slider::new(&mut secs, 1.0..=10.0).step_by(0.5).suffix(" s").text(t!("自動隱藏延遲", "Autohide delay"))).changed() {
-                                self.settings.appearance.autohide_secs = secs;
-                                self.settings_dirty = Some(Instant::now());
-                            }
-                        }
-                    });
+                    if segmented(ui, "seg_bar_preset", &mut pr_idx, &[(0, t!("精簡", "Minimal")), (1, t!("標準", "Standard")), (2, t!("完整", "Full"))]) {
+                        let code = presets[pr_idx];
+                        self.settings.appearance.bar_preset = code.into();
+                        self.settings.appearance.bar_items = theme::bar_preset_entries(code);
+                        self.settings.save();
+                    }
                 },
             ) {
                 self.settings.appearance.bar_preset = def.bar_preset;
                 self.settings.appearance.bar_items = def.bar_items;
-                self.settings.appearance.button_size = def.button_size;
-                self.settings.appearance.autohide_secs = def.autohide_secs;
                 self.settings.save();
+            }
+            ui.separator();
+            let szs = ["sm", "md", "lg"];
+            let mut b_idx = szs.iter().position(|&s| s == self.settings.appearance.button_size).unwrap_or(1);
+            if setting_row(ui, t!("按鈕大小", "Button size"), t!("控制列按鈕:32 / 36 / 44 px", "Control bar buttons: 32 / 36 / 44 px"), self.settings.appearance.button_size != def.button_size, |ui| {
+                if segmented(ui, "seg_btn_sz", &mut b_idx, &[(0, t!("小", "Small")), (1, t!("中", "Medium")), (2, t!("大", "Large"))]) {
+                    self.settings.appearance.button_size = szs[b_idx].into();
+                    self.settings.save();
+                }
+            }) {
+                self.settings.appearance.button_size = def.button_size;
+                self.settings.save();
+            }
+            ui.separator();
+            let mut hide = self.settings.appearance.autohide_secs != 0.0;
+            if toggle_row(ui, t!("自動隱藏疊加的控制列", "Autohide the overlay bar"), t!("滑鼠不動時收起疊在影片上的控制列", "Hides the bar over the video when the mouse is idle"), &mut hide, true) {
+                self.settings.appearance.autohide_secs = if hide { def.autohide_secs } else { 0.0 };
+                self.settings.save();
+            }
+            if hide {
+                ui.separator();
+                let mut secs = self.settings.appearance.autohide_secs;
+                if slider_row(ui, t!("自動隱藏延遲", "Autohide delay"), "", &mut secs, def.autohide_secs, 1.0..=10.0, 0.5, " s") {
+                    self.settings.appearance.autohide_secs = secs;
+                    self.settings_dirty = Some(Instant::now());
+                }
             }
 
             ui.separator();
@@ -1557,11 +1614,10 @@ impl App {
         card(ui, Some(t!("視窗與系統整合", "Window & system integration")), |ui| {
             let mut lang = self.settings.lang.clone();
             if setting_row(ui, "語言 / Language", t!("介面顯示語言(切換後立即生效)", "Display language"), lang != def.lang, |ui| {
-                ui.horizontal(|ui| {
-                    for (v, label) in crate::i18n::LANGS {
-                        ui.radio_value(&mut lang, v.to_string(), label);
-                    }
-                });
+                let mut idx = crate::i18n::LANGS.iter().position(|(v, _)| *v == lang).unwrap_or(0);
+                if segmented(ui, "seg_lang", &mut idx, &[0, 1, 2].map(|i| (i, crate::i18n::LANGS[i].1))) {
+                    lang = crate::i18n::LANGS[idx].0.to_string();
+                }
             }) {
                 lang = def.lang.clone();
             }
@@ -1573,19 +1629,15 @@ impl App {
             ui.separator();
             self.row_on_top(ui, &def);
             ui.separator();
-            let mut fa = self.settings.fs_animation;
-            if ui.checkbox(&mut fa, t!("全螢幕切換轉場動畫", "Fullscreen transition animation")).changed() {
-                self.settings.fs_animation = fa;
+            if toggle_row(ui, t!("全螢幕轉場動畫", "Fullscreen transition"), t!("進入與離開全螢幕時平滑縮放", "Smoothly resizes when entering or leaving fullscreen"), &mut self.settings.fs_animation, def.fs_animation) {
                 self.settings.save();
             }
-            let mut mc = self.settings.media_controls;
-            if ui.checkbox(&mut mc, t!("Windows 系統媒體控制 (SMTC 與媒體鍵)", "System media controls (SMTC)")).changed() {
-                self.settings.media_controls = mc;
+            ui.separator();
+            if toggle_row(ui, t!("Windows 系統媒體控制", "System media controls"), t!("媒體鍵、音量浮動視窗與鎖定畫面可以控制播放", "Control playback from media keys, the volume flyout and the lock screen"), &mut self.settings.media_controls, def.media_controls) {
                 self.settings.save();
             }
-            let mut tp = self.settings.taskbar_progress;
-            if ui.checkbox(&mut tp, t!("工作列圖示顯示播放進度", "Show playback progress on taskbar")).changed() {
-                self.settings.taskbar_progress = tp;
+            ui.separator();
+            if toggle_row(ui, t!("工作列圖示顯示播放進度", "Playback progress on the taskbar"), "", &mut self.settings.taskbar_progress, def.taskbar_progress) {
                 self.settings.save();
             }
         });
@@ -1593,8 +1645,14 @@ impl App {
         ui.add_space(12.0);
         card(ui, Some(t!("繪圖後端(需重新啟動生效)", "Rendering backend (restart required)")), |ui| {
             let mut rb = self.settings.render_backend.clone();
-            ui.radio_value(&mut rb, "d3d11".to_string(), t!("Direct3D 11(ANGLE,建議)", "Direct3D 11 (ANGLE, recommended)"));
-            ui.radio_value(&mut rb, "opengl".to_string(), "OpenGL");
+            let mut gl = rb == "opengl";
+            if setting_row(ui, t!("繪圖後端", "Rendering backend"), t!("建議使用 Direct3D 11(ANGLE)", "Direct3D 11 (ANGLE) is recommended"), rb != def.render_backend, |ui| {
+                if segmented(ui, "seg_backend", &mut gl, &[(false, "Direct3D 11"), (true, "OpenGL")]) {
+                    rb = if gl { "opengl" } else { "d3d11" }.into();
+                }
+            }) {
+                rb = def.render_backend.clone();
+            }
             if rb != self.settings.render_backend {
                 self.settings.render_backend = rb;
                 self.settings.save();
@@ -1670,7 +1728,7 @@ impl App {
     /// 歌詞來源:勾選與順序(排在前面的優先)
     fn settings_lyric_sources(&mut self, ui: &mut egui::Ui) {
         use crate::lyrics::Source;
-        ui.add_space(4.0);
+        ui.separator();
         ui.label(t!("歌詞來源(排在前面的優先):", "Lyrics sources (first = preferred):"));
         let enabled = crate::lyrics::sources_from(&self.settings.lyr_sources);
         let mut order = enabled.clone();
@@ -1678,7 +1736,7 @@ impl App {
         let mut new_enabled = enabled.clone();
         let mut changed = false;
         for src in &order {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut on = enabled.contains(src);
                 let label = match src {
                     Source::BetterLyrics => format!("{}  {}", src.name(), t!("(TTML 逐字同步 / Unison)", "(TTML word-synced / Unison)")),
@@ -1706,9 +1764,8 @@ impl App {
             self.settings.lyr_sources = new_enabled.iter().map(|s| s.id().to_string()).collect();
             self.settings.save();
         }
-        let mut tt = self.settings.lyr_to_trad;
-        if ui.checkbox(&mut tt, t!("簡體歌詞轉成繁體顯示", "Show Simplified Chinese lyrics in Traditional")).changed() {
-            self.settings.lyr_to_trad = tt;
+        ui.separator();
+        if toggle_row(ui, t!("簡體歌詞轉成繁體顯示", "Show Simplified Chinese lyrics in Traditional"), "", &mut self.settings.lyr_to_trad, Settings::default().lyr_to_trad) {
             self.settings.save();
         }
         // Better Lyrics 進階設定(選填:自訂 API 位址與 API 金鑰)
@@ -1770,61 +1827,55 @@ impl App {
     /// 歌詞外觀
     fn settings_lyric_style(&mut self, ui: &mut egui::Ui) {
         let pal = theme::palette(ui);
-        ui.add_space(6.0);
-        ui.label(RichText::new(t!("歌詞外觀", "Lyrics appearance")).strong());
+        let def = Settings::default();
+        ui.add_space(8.0);
+        section(ui, t!("歌詞外觀", "Lyrics appearance"));
         let mut dirty = false;
-        egui::Grid::new("lyr_style").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(t!("字級", "Size"));
-            dirty |= ui.add(egui::Slider::new(&mut self.settings.lyr_size, 10.0..=48.0).step_by(1.0).suffix(" px")).changed();
-            ui.end_row();
-            ui.label(t!("目前這句放大", "Current line scale"));
-            dirty |= ui.add(egui::Slider::new(&mut self.settings.lyr_scale, 1.0..=2.0).step_by(0.05).suffix("×")).changed();
-            ui.end_row();
-            ui.label(t!("動畫", "Animation"));
-            ComboBox::from_id_salt("lyr_anim")
-                .selected_text(lyr_anim_label(&self.settings.lyr_anim))
-                .show_ui(ui, |ui| {
-                    for v in ["none", "smooth", "fade", "zoom", "glow"] {
-                        dirty |= ui.selectable_value(&mut self.settings.lyr_anim, v.to_string(), lyr_anim_label(v)).changed();
-                    }
-                });
-            ui.end_row();
-            ui.label(t!("對齊", "Alignment"));
-            ui.horizontal(|ui| {
-                dirty |= ui.radio_value(&mut self.settings.lyr_align, "left".to_string(), t!("靠左", "Left")).changed();
-                dirty |= ui.radio_value(&mut self.settings.lyr_align, "center".to_string(), t!("置中", "Center")).changed();
+        let s = &mut self.settings;
+        dirty |= slider_row(ui, t!("字級", "Size"), "", &mut s.lyr_size, def.lyr_size, 10.0..=48.0, 1.0, " px");
+        dirty |= slider_row(ui, t!("目前這句放大", "Current line scale"), "", &mut s.lyr_scale, def.lyr_scale, 1.0..=2.0, 0.05, "×");
+        if setting_row(ui, t!("動畫", "Animation"), "", s.lyr_anim != def.lyr_anim, |ui| {
+            ComboBox::from_id_salt("lyr_anim").selected_text(lyr_anim_label(&s.lyr_anim)).width(150.0).show_ui(ui, |ui| {
+                for v in ["none", "smooth", "fade", "zoom", "glow"] {
+                    dirty |= ui.selectable_value(&mut s.lyr_anim, v.to_string(), lyr_anim_label(v)).changed();
+                }
             });
-            ui.end_row();
-            ui.label(t!("字型", "Font"));
-            let cur = if self.settings.lyr_font.is_empty() { t!("(預設)", "(default)").to_string() } else { self.settings.lyr_font.clone() };
-            ComboBox::from_id_salt("lyr_font").selected_text(cur).width(220.0).height(320.0).show_ui(ui, |ui| {
-                dirty |= ui.selectable_value(&mut self.settings.lyr_font, String::new(), t!("(預設)", "(default)")).changed();
+        }) {
+            s.lyr_anim = def.lyr_anim.clone();
+            dirty = true;
+        }
+        let mut center = s.lyr_align == "center";
+        if setting_row(ui, t!("對齊", "Alignment"), "", s.lyr_align != def.lyr_align, |ui| {
+            if segmented(ui, "seg_lyr_align", &mut center, &[(false, t!("靠左", "Left")), (true, t!("置中", "Center"))]) {
+                s.lyr_align = if center { "center" } else { "left" }.into();
+                dirty = true;
+            }
+        }) {
+            s.lyr_align = def.lyr_align.clone();
+            dirty = true;
+        }
+        if setting_row(ui, t!("歌詞字型", "Lyrics font"), "", s.lyr_font != def.lyr_font, |ui| {
+            let cur = if s.lyr_font.is_empty() { t!("(預設)", "(default)").to_string() } else { s.lyr_font.clone() };
+            ComboBox::from_id_salt("lyr_font").selected_text(cur).width(ui.available_width().min(210.0)).height(320.0).show_ui(ui, |ui| {
+                dirty |= ui.selectable_value(&mut s.lyr_font, String::new(), t!("(預設)", "(default)")).changed();
                 for f in crate::substyle::font_families() {
-                    dirty |= ui.selectable_value(&mut self.settings.lyr_font, f.clone(), f.as_str()).changed();
+                    dirty |= ui.selectable_value(&mut s.lyr_font, f.clone(), f.as_str()).changed();
                 }
             });
-            ui.end_row();
-            ui.label(t!("目前這句的顏色", "Current line color"));
-            ui.horizontal(|ui| {
-                dirty |= ui.color_edit_button_srgb(&mut self.settings.lyr_color).changed();
-                if ui.small_button(t!("預設", "Default")).clicked() {
-                    self.settings.lyr_color = [0xff, 0x45, 0x45];
-                    dirty = true;
-                }
-            });
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            dirty |= ui.checkbox(&mut self.settings.lyr_translation, t!("顯示翻譯(有的話)", "Show translation (when available)")).changed();
-            dirty |= ui.checkbox(&mut self.settings.lyr_romanize, t!("顯示羅馬拼音(日 / 韓文或 TTML)", "Show romanization (JA / KO or TTML)")).changed();
-            dirty |= ui.checkbox(&mut self.settings.lyr_wrap, t!("長句換行", "Wrap long lines")).changed();
-        });
-        dirty |= ui
-            .checkbox(
-                &mut self.settings.lyr_auto_translate,
-                t!("外語歌詞沒有附翻譯時自動翻譯成繁體中文", "Auto-translate foreign lyrics when no translation is included"),
-            )
-            .changed();
+        }) {
+            s.lyr_font = def.lyr_font.clone();
+            dirty = true;
+        }
+        if setting_row(ui, t!("目前這句的顏色", "Current line color"), "", s.lyr_color != def.lyr_color, |ui| {
+            dirty |= ui.color_edit_button_srgb(&mut s.lyr_color).changed();
+        }) {
+            s.lyr_color = def.lyr_color;
+            dirty = true;
+        }
+        dirty |= toggle_row(ui, t!("顯示翻譯", "Show translation"), t!("歌詞有附翻譯時顯示", "When the lyrics include one"), &mut s.lyr_translation, def.lyr_translation);
+        dirty |= toggle_row(ui, t!("自動翻譯外語歌詞", "Auto-translate foreign lyrics"), t!("沒有附翻譯時翻譯成繁體中文", "Into Traditional Chinese when no translation is included"), &mut s.lyr_auto_translate, def.lyr_auto_translate);
+        dirty |= toggle_row(ui, t!("顯示羅馬拼音", "Show romanization"), t!("日文、韓文或 TTML 歌詞", "Japanese, Korean or TTML lyrics"), &mut s.lyr_romanize, def.lyr_romanize);
+        dirty |= toggle_row(ui, t!("長句換行", "Wrap long lines"), "", &mut s.lyr_wrap, def.lyr_wrap);
         let family = if self.lyr_font_loaded.is_some() { egui::FontFamily::Name("lyrics".into()) } else { egui::FontFamily::Proportional };
         let [r, g, b] = self.settings.lyr_color;
         let (desired, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width().min(420.0), self.settings.lyr_size * self.settings.lyr_scale * 2.6 + 16.0), egui::Sense::hover());
@@ -1844,52 +1895,50 @@ impl App {
 
     /// 音樂畫面的動態背景
     fn settings_music_bg(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.label(RichText::new(t!("音樂畫面的背景", "Music view background")).strong());
+        let def = Settings::default();
+        ui.add_space(8.0);
+        section(ui, t!("音樂畫面的背景", "Music view background"));
         let mut dirty = false;
         let old_meter = crate::musicbg::wants_meter(&self.settings);
-        egui::Grid::new("mbg").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(t!("效果", "Effect"));
+        let s = &mut self.settings;
+        if setting_row(ui, t!("效果", "Effect"), "", s.mbg_effect != def.mbg_effect, |ui| {
             let label = |v: &str| crate::musicbg::EFFECTS.iter().find(|e| e.0 == v).map(|e| if crate::i18n::en() { e.2 } else { e.1 }).unwrap_or("?");
-            ComboBox::from_id_salt("mbg_effect").selected_text(label(&self.settings.mbg_effect)).show_ui(ui, |ui| {
+            ComboBox::from_id_salt("mbg_effect").selected_text(label(&s.mbg_effect)).width(170.0).show_ui(ui, |ui| {
                 for (v, _, _) in crate::musicbg::EFFECTS {
-                    dirty |= ui.selectable_value(&mut self.settings.mbg_effect, v.to_string(), label(v)).changed();
+                    dirty |= ui.selectable_value(&mut s.mbg_effect, v.to_string(), label(v)).changed();
                 }
             });
-            ui.end_row();
-            let on = self.settings.mbg_effect != "off";
-            ui.label(t!("顏色", "Colors"));
-            ui.add_enabled_ui(on, |ui| {
+        }) {
+            s.mbg_effect = def.mbg_effect.clone();
+            dirty = true;
+        }
+        ui.add_enabled_ui(s.mbg_effect != "off", |ui| {
+            let codes = ["cover", "accent", "custom"];
+            let mut idx = codes.iter().position(|c| *c == s.mbg_color).unwrap_or(0);
+            if setting_row(ui, t!("顏色", "Colors"), "", s.mbg_color != def.mbg_color, |ui| {
                 ui.horizontal(|ui| {
-                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "cover".to_string(), t!("取自封面", "From cover")).changed();
-                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "accent".to_string(), t!("歌詞顏色", "Lyrics color")).changed();
-                    dirty |= ui.radio_value(&mut self.settings.mbg_color, "custom".to_string(), t!("自訂", "Custom")).changed();
-                    if self.settings.mbg_color == "custom" {
-                        dirty |= ui.color_edit_button_srgb(&mut self.settings.mbg_custom).changed();
+                    if s.mbg_color == "custom" {
+                        dirty |= ui.color_edit_button_srgb(&mut s.mbg_custom).changed();
+                    }
+                    if segmented(ui, "seg_mbg_color", &mut idx, &[(0, t!("取自封面", "From cover")), (1, t!("歌詞顏色", "Lyrics color")), (2, t!("自訂", "Custom"))]) {
+                        s.mbg_color = codes[idx].into();
+                        dirty = true;
                     }
                 });
-            });
-            ui.end_row();
-            for (label, v, lo, hi) in [
-                (t!("亮度", "Brightness"), 0usize, 0.0f32, 1.0f32),
-                (t!("飽和度", "Saturation"), 1, 0.0, 1.5),
-                (t!("模糊 / 柔和", "Blur / softness"), 2, 0.0, 1.0),
-                (t!("速度", "Speed"), 3, 0.1, 3.0),
-            ] {
-                ui.label(label);
-                let val = match v {
-                    0 => &mut self.settings.mbg_brightness,
-                    1 => &mut self.settings.mbg_saturation,
-                    2 => &mut self.settings.mbg_blur,
-                    _ => &mut self.settings.mbg_speed,
-                };
-                dirty |= ui.add_enabled(on, egui::Slider::new(val, lo..=hi).step_by(0.05)).changed();
-                ui.end_row();
+            }) {
+                s.mbg_color = def.mbg_color.clone();
+                dirty = true;
             }
+            for (label, v, d, lo, hi) in [
+                (t!("亮度", "Brightness"), &mut s.mbg_brightness, def.mbg_brightness, 0.0, 1.0),
+                (t!("飽和度", "Saturation"), &mut s.mbg_saturation, def.mbg_saturation, 0.0, 1.5),
+                (t!("模糊 / 柔和", "Blur / softness"), &mut s.mbg_blur, def.mbg_blur, 0.0, 1.0),
+                (t!("速度", "Speed"), &mut s.mbg_speed, def.mbg_speed, 0.1, 3.0),
+            ] {
+                dirty |= slider_row(ui, label, "", v, d, lo..=hi, 0.05, "");
+            }
+            dirty |= toggle_row(ui, t!("隨音樂律動", "React to the music"), "", &mut s.mbg_reactive, def.mbg_reactive);
         });
-        dirty |= ui
-            .add_enabled(self.settings.mbg_effect != "off", egui::Checkbox::new(&mut self.settings.mbg_reactive, t!("隨音樂律動", "React to the music")))
-            .changed();
         if dirty {
             self.settings_dirty = Some(Instant::now());
             self.redraw.store(true, Ordering::Release);

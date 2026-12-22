@@ -455,6 +455,7 @@ impl App {
         if !overflow.is_empty() {
             ui.painter().circle_filled(Pos2::new(r.rect.right() - 6.0, r.rect.top() + 6.0), 3.0, pal.accent);
         }
+        crate::menus::debug_open_menu(&r, "more");
         Popup::menu(&r).show(|ui| {
             self.more_popup_ui(ui, overflow, vol_slider_hidden);
         });
@@ -489,7 +490,7 @@ impl App {
     }
 
     pub(crate) fn chapters_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(t!("章節", "Chapters"), |ui| {
+        ui_kit::MenuItem::new(Icon::Chapters, t!("章節", "Chapters")).submenu(ui, |ui| {
             self.chapters_popup_ui(ui);
         });
     }
