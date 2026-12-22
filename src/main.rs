@@ -588,6 +588,7 @@ struct App {
     export: export::ExportState,
     /// libmpv 更新
     upd: mpvupdate::UpdState,
+    appupd: appupdate::AppUpd,
     last_activity: Instant,
     ctrl_rect: Rect,
     show_playlist: bool,
@@ -1144,6 +1145,7 @@ impl App {
             sync: Default::default(),
             export: Default::default(),
             upd: Default::default(),
+            appupd: Default::default(),
             last_activity: Instant::now(),
             ctrl_rect: Rect::NOTHING,
             show_playlist: false,
@@ -1524,6 +1526,10 @@ fn main() {
         let _ = native_host::unregister();
         return;
     }
+    // 更新播放器時,替換檔案之前先執行解開的新版做自我檢查
+    if raw_args.first().and_then(|a| a.to_str()) == Some(appupdate::SELFTEST_ARG) {
+        std::process::exit(appupdate::run_selftest());
+    }
     // 手機遙控視窗的「允許連線」以系統管理員身分執行:只加防火牆規則就結束
     #[cfg(windows)]
     if raw_args.first().and_then(|a| a.to_str()) == Some(firewall::ARG) {
@@ -1558,6 +1564,10 @@ fn main() {
     // 所以不能讓工作目錄停在來路不明的下載資料夾。相對路徑已在上一行轉成絕對路徑。
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         let _ = std::env::set_current_dir(dir);
+    }
+    // 上次更新中斷或新版無法正常執行:還原(要在載入任何 DLL 之前)
+    if appupdate::swap::on_start() {
+        return;
     }
     let settings = Settings::load();
     i18n::apply(&settings.lang);
@@ -1629,7 +1639,9 @@ fn main() {
     let api = match mpv::load_api() {
         Ok(a) => a,
         Err(e) => {
-            fatal(&e);
+            if !appupdate::swap::trial_failed() {
+                fatal(&e);
+            }
             return;
         }
     };
@@ -1661,9 +1673,15 @@ fn main() {
         }),
     );
     if let Err(e) = res {
+        if appupdate::swap::trial_failed() {
+            return;
+        }
         fatal(&tf!(
             "程式啟動失敗:\n{e}\n\n如果是顯示卡或 OpenGL 的錯誤,請先重新開機,再更新顯示卡驅動程式。",
             "The program failed to start:\n{e}\n\nIf this is a graphics or OpenGL error, restart the computer first, then update the graphics driver."
         ));
+    } else {
+        // 更新後第一次執行,在確認之前就正常關閉:也算能正常執行
+        appupdate::swap::confirm();
     }
 }

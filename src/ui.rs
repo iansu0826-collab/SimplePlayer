@@ -780,7 +780,8 @@ impl App {
     }
 
     /// 重新啟動程式(切換繪圖後端用),會從目前位置繼續播放。
-    pub(crate) fn restart_app(&mut self, ctx: &egui::Context) {
+    /// 傳回 false = 新程式沒有啟動,本程式繼續執行。
+    pub(crate) fn restart_app(&mut self, ctx: &egui::Context) -> bool {
         // 先寫入續播位置與設定,新程式啟動時才讀得到
         let pos = self.st.pos;
         if let Some(p) = self.cur_path.clone() {
@@ -792,7 +793,7 @@ impl App {
         self.settings.save();
         let Ok(exe) = std::env::current_exe() else {
             self.osd(t!("無法重新啟動", "Can't restart"));
-            return;
+            return false;
         };
         let mut cmd = std::process::Command::new(exe);
         if let Some(p) = &self.cur_path {
@@ -808,9 +809,13 @@ impl App {
             Ok(_) => {
                 // 關閉時不要再寫入續播記錄(避免蓋掉剛存的位置)
                 self.cur_path = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                true
             }
-            Err(e) => self.osd(tf!("無法重新啟動: {e}", "Can't restart: {e}")),
+            Err(e) => {
+                self.osd(tf!("無法重新啟動: {e}", "Can't restart: {e}"));
+                false
+            }
         }
     }
 
@@ -1268,6 +1273,8 @@ impl App {
                     } else if *act == "list" {
                         self.toggle_playlist();
                         eprintln!("playlist idx={} items={:?}", self.idx, self.playlist);
+                    } else if let Some(a) = act.strip_prefix("appupd:") {
+                        self.app_update_debug(a);
                     } else if *act == "updstatus" {
                         eprintln!("mpvupdate status: {} ready={} version={:?}", self.upd.status, self.upd.ready, self.mpv.get_string("mpv-version"));
                     } else if *act == "info" {

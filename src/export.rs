@@ -141,6 +141,12 @@ pub struct ExportState {
     job: Option<Job>,
 }
 
+impl ExportState {
+    pub(crate) fn running(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl Default for ExportState {
     fn default() -> Self {
         Self { open: false, fmt: ClipFmt::Mp4, a: 0.0, b: 10.0, encoders: None, status: String::new(), last_out: None, job: None }

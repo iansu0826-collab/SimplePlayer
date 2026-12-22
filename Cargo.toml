@@ -24,6 +24,8 @@ ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
 # 解開 mpv-winbuild 的 .7z(程式內更新 libmpv;只需要 LZMA / LZMA2 解碼)
 sevenz-rust2 = { version = "0.27", default-features = false }
+# 解開播放器新版的 .zip(程式內更新播放器;只需要 deflate,壓縮引擎和 ureq 共用 flate2 的 zlib-rs)
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # 手機遙控的 QR code
 qrcodegen = "1.8"
 
