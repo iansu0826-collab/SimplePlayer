@@ -468,7 +468,7 @@ impl crate::App {
         if !self.settings.sponsor_enabled {
             return;
         }
-        if let Some(t) = self.playlist.get(self.idx + 1).and_then(|p| target(p)) {
+        if let Some(t) = self.next_index().and_then(|i| self.playlist.get(i)).and_then(|p| target(p)) {
             self.sb.request(&t, self.wake.clone());
         }
     }

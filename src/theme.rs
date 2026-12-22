@@ -363,10 +363,24 @@ impl Appearance {
         // 確保 `bar_items` 每個 `ControlItem` 恰好出現一次,且必留項目 `PlayPause` 不會完全消失
         let mut seen = std::collections::HashSet::new();
         self.bar_items.retain(|e| seen.insert(e.item));
-        for def_entry in bar_preset_entries("standard") {
-            if !seen.contains(&def_entry.item) {
-                self.bar_items.push(def_entry);
+        // 舊版設定沒有的項目:照目前預設組合的位置插在前一項後面(前一項被移到別區時跟著它),不是全部堆在最後
+        let preset = bar_preset_entries(&self.bar_preset);
+        for (i, def) in preset.iter().enumerate() {
+            if seen.contains(&def.item) {
+                continue;
             }
+            let mut entry = def.clone();
+            let prev = i.checked_sub(1).map(|p| &preset[p]);
+            let at = match prev.and_then(|p| self.bar_items.iter().position(|e| e.item == p.item)) {
+                Some(p) => {
+                    if prev.is_some_and(|p| p.zone == def.zone) {
+                        entry.zone = self.bar_items[p].zone;
+                    }
+                    p + 1
+                }
+                None => 0,
+            };
+            self.bar_items.insert(at, entry);
         }
         for e in &mut self.bar_items {
             if e.item == ControlItem::PlayPause {
@@ -828,6 +842,26 @@ mod tests {
         assert_eq!(a.window_bar, "fixed");
         assert_eq!(a.bar_items.len(), ControlItem::ALL.len());
         assert!(a.bar_items.iter().find(|e| e.item == ControlItem::PlayPause).unwrap().visible);
+    }
+
+    #[test]
+    fn old_saved_bars_get_repeat_after_ab_loop() {
+        for (preset, visible) in [("minimal", false), ("standard", true), ("full", true), ("custom", true)] {
+            let mut a = Appearance { bar_preset: preset.into(), bar_items: bar_preset_entries(preset), ..Appearance::default() };
+            a.bar_items.retain(|e| e.item != ControlItem::Repeat); // v1.8 存的設定
+            a.normalize();
+            assert_eq!(a.bar_items, bar_preset_entries(preset), "{preset}");
+            assert_eq!(a.bar_items.iter().find(|e| e.item == ControlItem::Repeat).unwrap().visible, visible, "{preset}");
+        }
+        // 使用者把 A-B 移到左區並改了順序:重複按鈕跟著 A-B,其他項目不動
+        let mut a = Appearance { bar_preset: "custom".into(), ..Appearance::default() };
+        a.bar_items.retain(|e| !matches!(e.item, ControlItem::Repeat | ControlItem::AbLoop));
+        a.bar_items.insert(1, BarEntry { item: ControlItem::AbLoop, zone: BarZone::Left, visible: true });
+        let before = a.bar_items.clone();
+        a.normalize();
+        assert_eq!(a.bar_items[2], BarEntry { item: ControlItem::Repeat, zone: BarZone::Left, visible: true });
+        a.bar_items.remove(2);
+        assert_eq!(a.bar_items, before);
     }
 
     #[test]

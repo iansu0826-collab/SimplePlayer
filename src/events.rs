@@ -33,7 +33,6 @@ impl App {
                         dbg_t("FILE_LOADED: clearing stale mpv pause");
                         self.mpv.set_flag("pause", false);
                     }
-                    self.yt_fail_streak = 0;
                     self.stream_thumb_pending = self.cur_path.as_deref().is_some_and(is_url_path);
                     self.add_cached_subs();
                     // 若 track-list 在 FILE_LOADED 之前就已送達,這時才補跑自動選字幕與背景轉換

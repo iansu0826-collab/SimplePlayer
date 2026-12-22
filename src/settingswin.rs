@@ -511,13 +511,14 @@ impl App {
     fn row_end_action(&mut self, ui: &mut egui::Ui, def: &Settings) {
         let mut cur = match self.settings.end_action.as_str() {
             "stop" => 0,
-            "loop" => 2,
+            "loop_all" => 2,
+            "loop" => 3,
             _ => 1,
         };
         let modified = self.settings.end_action != def.end_action;
         if setting_row(ui, t!("播放完畢後", "When playback ends"), t!("目前檔案播到結尾時的動作", "Action when the current file finishes"), modified, |ui| {
-            if segmented(ui, "seg_end_act", &mut cur, &[(0, t!("停止", "Stop")), (1, t!("播放下一個", "Play next")), (2, t!("單檔循環", "Loop file"))]) {
-                self.settings.end_action = ["stop", "next", "loop"][cur].into();
+            if segmented(ui, "seg_end_act", &mut cur, &[(0, t!("停止", "Stop")), (1, t!("播放下一個", "Play next")), (2, t!("清單循環", "Loop playlist")), (3, t!("單檔循環", "Loop file"))]) {
+                self.settings.end_action = ["stop", "next", "loop_all", "loop"][cur].into();
                 self.apply_loop();
                 self.settings.save();
             }
@@ -995,6 +996,7 @@ impl App {
         let mut is_ov = self.settings.appearance.window_bar == "overlay";
         let modified = self.settings.appearance.playlist_pos != def.playlist_pos
             || self.settings.appearance.window_bar != def.window_bar
+            || self.settings.appearance.overlay_style != def.overlay_style
             || self.settings.appearance.top_bar != def.top_bar
             || self.settings.appearance.seekbar_style != def.seekbar_style
             || self.settings.appearance.seekbar_chapters != def.seekbar_chapters
@@ -1039,6 +1041,15 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t!("全螢幕 / 疊加控制列樣式", "Fullscreen / overlay bar style"));
+                    let mut fl = self.settings.appearance.overlay_style == "float";
+                    if segmented(ui, "seg_overlay_style", &mut fl, &[(false, t!("漸層(預設)", "Gradient")), (true, t!("懸浮面板", "Floating panel"))]) {
+                        self.settings.appearance.overlay_style = if fl { "float" } else { "gradient" }.into();
+                        self.settings.save();
+                    }
+                });
+                ui.add_space(4.0);
                 let mut tb = self.settings.appearance.top_bar;
                 if ui.checkbox(&mut tb, t!("顯示頂部媒體資訊列(疊在影片上方,隨滑鼠閒置隱藏)", "Show top media info bar")).changed() {
                     self.settings.appearance.top_bar = tb;
@@ -1069,6 +1080,7 @@ impl App {
         ) {
             self.settings.appearance.playlist_pos = def.playlist_pos;
             self.settings.appearance.window_bar = def.window_bar;
+            self.settings.appearance.overlay_style = def.overlay_style;
             self.settings.appearance.top_bar = def.top_bar;
             self.settings.appearance.seekbar_style = def.seekbar_style;
             self.settings.appearance.seekbar_chapters = def.seekbar_chapters;

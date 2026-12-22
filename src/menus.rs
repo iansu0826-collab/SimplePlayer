@@ -33,6 +33,9 @@ impl App {
                                 ui.close();
                             }
                         }
+                        ControlItem::Repeat => {
+                            ui.menu_button(tf!("重複播放:{}", "Repeat: {}", crate::playback::repeat_label(&self.settings.end_action)), |ui| self.repeat_menu_ui(ui));
+                        }
                         ControlItem::SeekStep => {
                             ui.horizontal(|ui| {
                                 if ui.button("-10s").clicked() { self.seek_rel(-10.0); }

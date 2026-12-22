@@ -178,7 +178,7 @@ impl App {
 
     /// 上一個 / 下一個能不能按(和「上一個」的行為一致:播放超過 3 秒時是回到開頭)
     fn nav_enabled(&self) -> (bool, bool) {
-        (!self.playlist.is_empty() && (self.idx > 0 || self.st.pos > 3.0), self.idx + 1 < self.playlist.len())
+        (!self.playlist.is_empty() && (self.idx > 0 || self.st.pos > 3.0), self.next_index().is_some())
     }
 
     fn taskbar_sync(&mut self) {

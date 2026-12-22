@@ -595,6 +595,7 @@ struct App {
     error: Option<String>,
     osd: Option<(String, Instant)>,
     chap_osd: Option<(String, Instant)>,
+    osd_fx: osd::OsdFx,
     last_title: String,
 
     // 進度條
@@ -742,6 +743,8 @@ struct App {
     yt_sync_job: Option<(u64, String)>,
     /// 清單中連續無法播放的次數(避免整份清單都失敗時無限跳過)
     yt_fail_streak: u32,
+    /// 上次跳過之後實際播了幾秒
+    yt_ok_secs: u32,
     /// 預先解析的下一部
     /// 預先解析的結果(目前、上一部、下一部)
     yt_prefetch: Vec<features::Prefetch>,
@@ -1143,6 +1146,7 @@ impl App {
             error: None,
             osd: None,
             chap_osd: None,
+            osd_fx: Default::default(),
             last_title: String::new(),
             drag_t: None,
             last_drag_seek: Instant::now(),
@@ -1246,6 +1250,7 @@ impl App {
             whisper: Default::default(),
             yt_sync_job: None,
             yt_fail_streak: 0,
+            yt_ok_secs: 0,
             yt_prefetch: Vec::new(),
             prefetch_dir_cleaned: false,
             prefetch_tick: Instant::now(),

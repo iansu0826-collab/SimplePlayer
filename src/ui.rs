@@ -30,7 +30,11 @@ impl App {
         let np = !self.st.paused;
         self.mpv.set_flag("pause", np);
         self.st.paused = np;
-        self.osd(if np { t!("暫停", "Pause") } else { t!("播放", "Play") });
+        if self.st.loaded {
+            self.osd_flash(!np);
+        } else {
+            self.osd(if np { t!("暫停", "Pause") } else { t!("播放", "Play") });
+        }
     }
 
     pub(crate) fn seek_rel(&mut self, secs: f64) {
@@ -39,7 +43,7 @@ impl App {
         }
         self.net.stalls.on_seek(Instant::now());
         self.mpv.command_async(&["seek", &format!("{secs}"), "relative+exact"]);
-        self.osd(tf!("{}{} 秒", "{}{} s", if secs > 0.0 { "+" } else { "" }, secs));
+        self.osd_seek(secs);
     }
 
     pub(crate) fn seek_abs(&mut self, t: f64, exact: bool) {
@@ -66,7 +70,7 @@ impl App {
             self.mpv.set_flag("mute", false);
             self.st.mute = false;
         }
-        self.osd(tf!("音量 {}%", "Volume {}%", v.round() as i32));
+        self.osd_volume();
     }
 
     pub(crate) fn toggle_mute(&mut self) {
@@ -74,14 +78,14 @@ impl App {
         self.mpv.set_flag("mute", m);
         self.st.mute = m;
         self.settings.mute = m;
-        self.osd(if m { t!("靜音", "Muted") } else { t!("取消靜音", "Unmuted") });
+        self.osd_volume();
     }
 
     pub(crate) fn set_speed(&mut self, s: f64) {
         let s = s.clamp(0.1, 8.0);
         self.mpv.set_f64("speed", s);
         self.st.speed = s;
-        self.osd(tf!("速度 {:.2}x", "Speed {:.2}x", s));
+        self.osd_speed();
     }
 
     pub(crate) fn step_speed(&mut self, dir: i32) {
@@ -472,7 +476,17 @@ impl App {
     }
 }
 
+/// `SP_DEBUG_NAV` 的 ptr / click 動作排入的滑鼠事件(每格送一個;不碰系統的滑鼠)
+static DBG_PTR: std::sync::Mutex<std::collections::VecDeque<egui::Event>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(e) = DBG_PTR.lock().ok().and_then(|mut q| q.pop_front()) {
+            raw.events.push(e);
+            ctx.request_repaint();
+        }
+    }
+
     /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
     /// eframe 在視窗最小化 / 被遮住時不會呼叫 `ui`,只呼叫 `logic`;放在這裡最小化時才會繼續換下一個檔案。
     /// 視窗看得到時,每一格都會在 `ui` 之前先呼叫這裡。
@@ -568,7 +582,7 @@ impl eframe::App for App {
         self.handle_keys(&ctx);
         self.mini_edge_press = self.mini_edges(&ctx);
         let fs = self.fs_layout();
-        let overlay_bar = fs || self.settings.appearance.window_bar == "overlay";
+        let overlay_bar = self.overlay_bar();
 
         // 控制列與頂部資訊列在全螢幕 / 疊加模式下自動淡出
         let now = Instant::now();
@@ -646,30 +660,11 @@ impl eframe::App for App {
             }
         }
 
-        // 5. 全螢幕 / 視窗疊加自動隱藏控制列(一律使用深色半透明 overlay_scrim)
+        // 5. 全螢幕 / 視窗疊加自動隱藏控制列(樣式見 controls.rs 的 OverlayLook)
         if overlay_bar && !self.is_mini() {
             let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, crate::motion::secs(crate::motion::NORMAL));
             if a > 0.01 {
-                let target_r = if fs { ctx.content_rect() } else { self.vrect };
-                let pad_x = if fs { 0.0 } else { 10.0 };
-                let pad_y = if fs { 0.0 } else { 10.0 };
-                let corner = if fs { 0 } else { active_theme.radius.lg };
-                let r = egui::Area::new(Id::unique("fs_controls"))
-                    .order(Order::Foreground)
-                    .fixed_pos(Pos2::new(target_r.left() + pad_x, target_r.bottom() - pad_y))
-                    .pivot(Align2::LEFT_BOTTOM)
-                    .show(&ctx, |ui| {
-                        ui.set_opacity(a);
-                        Frame::new()
-                            .fill(pal.overlay_scrim)
-                            .corner_radius(egui::CornerRadius::same(corner))
-                            .inner_margin(Margin::symmetric(12, 4))
-                            .show(ui, |ui| {
-                                ui.set_width((target_r.width() - pad_x * 2.0 - 24.0).max(160.0));
-                                self.controls_ui_mode(ui, true);
-                            });
-                    });
-                self.ctrl_rect = r.response.rect;
+                self.ctrl_rect = self.overlay_controls_ui(&ctx, a, fs);
             } else {
                 self.ctrl_rect = Rect::NOTHING;
                 if fs && self.vrect.contains(hover.unwrap_or(Pos2::ZERO)) {
@@ -997,6 +992,34 @@ impl App {
                         self.select_track("sub", None);
                     } else if *act == "subvis" {
                         self.toggle_sub_visibility();
+                    } else if let Some((kind, x, y)) = act.split_once(':').and_then(|(k, p)| {
+                        let (x, y) = p.split_once(':')?;
+                        matches!(k, "ptr" | "press" | "click" | "rclick").then_some((k, x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
+                    }) {
+                        // ptr:X:Y = 移動、press:X:Y = 按住、click / rclick:X:Y = 按一下(邏輯座標,負數從右 / 下緣算起)
+                        let r = ctx.content_rect();
+                        let pos = Pos2::new(if x < 0.0 { r.right() + x } else { x }, if y < 0.0 { r.bottom() + y } else { y });
+                        let button = if kind == "rclick" { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                        let ev = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+                        if let Ok(mut q) = DBG_PTR.lock() {
+                            q.push_back(egui::Event::PointerMoved(pos));
+                            if kind != "ptr" {
+                                q.push_back(ev(true));
+                            }
+                            if kind.ends_with("click") {
+                                q.push_back(ev(false));
+                            }
+                        }
+                        ctx.request_repaint();
+                    } else if let Some(n) = act.strip_prefix("chapters:").and_then(|v| v.parse::<usize>().ok()) {
+                        // 測試進度條分段:平均放 N 個假章節
+                        self.chapters = (0..n).map(|i| Chapter { time: self.st.dur * i as f64 / n as f64, title: format!("Chapter {}", i + 1) }).collect();
+                    } else if let Some(v) = act.strip_prefix("ovstyle:") {
+                        self.settings.appearance.overlay_style = v.into();
+                    } else if let Some(v) = act.strip_prefix("vol:").and_then(|v| v.parse::<f64>().ok()) {
+                        self.set_volume(v);
+                    } else if let Some(v) = act.strip_prefix("skip:").and_then(|v| v.parse::<f64>().ok()) {
+                        self.seek_rel(v);
                     } else if *act == "mini" {
                         self.toggle_mini(ctx);
                     } else if let Some((band, db)) = act.strip_prefix("eq:").and_then(|v| v.split_once(':')) {
@@ -1237,7 +1260,8 @@ impl App {
                     } else if *act == "uistate" {
                         let atlas_sz = ctx.fonts_mut(|f| f.font_image_size());
                         eprintln!(
-                            "UISTATE theme={} accent={} radius={} scale={} text={} plpos={} winbar={} vrect={:.0}x{:.0} ctrl={:.0}x{:.0} atlas={:?}",
+                            "UISTATE ctrl_rect={:?} theme={} accent={} radius={} scale={} text={} plpos={} winbar={} vrect={:.0}x{:.0} ctrl={:.0}x{:.0} atlas={:?}",
+                            self.ctrl_rect,
                             self.settings.appearance.theme,
                             self.settings.appearance.accent,
                             self.settings.appearance.radius,

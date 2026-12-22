@@ -3,6 +3,46 @@
 use super::*;
 use eframe::egui::{CornerRadius, Frame, Margin};
 
+/// 分段之間的縫隙,以及每段最少看得到的寬度(太密的章節合併成一段)
+const SEG_GAP: f32 = 2.0;
+const SEG_MIN: f32 = 3.0;
+
+/// 把 `x0..x1` 在每個章節位置(由小到大)切開;會切出小於 `SEG_MIN` 的段就不切
+fn split_segments(cuts: impl Iterator<Item = f32>, x0: f32, x1: f32, gap: f32) -> Vec<(f32, f32)> {
+    let half = gap / 2.0;
+    let mut out = Vec::new();
+    let mut left = x0;
+    for x in cuts {
+        if x - half - left >= SEG_MIN && x1 - x - half >= SEG_MIN {
+            out.push((left, x - half));
+            left = x + half;
+        }
+    }
+    out.push((left, x1));
+    out
+}
+
+/// 進度條的一段
+struct Seg {
+    l: f32,
+    r: f32,
+    /// 目前的粗細
+    h: f32,
+}
+
+/// `a..b` 落在各段裡的部分:(矩形, 左端圓角, 右端圓角)。段和段相接的那一端只留 1px 圓角
+fn clip_to_segments(segs: &[Seg], cy: f32, a: f32, b: f32) -> impl Iterator<Item = (Rect, u8, u8)> + '_ {
+    let last = segs.len() - 1;
+    let from = segs.partition_point(|s| s.r <= a);
+    segs.iter().enumerate().skip(from).take_while(move |(_, s)| s.l < b).filter_map(move |(i, s)| {
+        let (l, r) = (a.max(s.l), b.min(s.r));
+        let round = (s.h / 2.0).round() as u8;
+        let left = if i > 0 && l == s.l { 1 } else { round };
+        let right = if i < last && r == s.r { 1 } else { round };
+        (r > l).then(|| (Rect::from_min_max(Pos2::new(l, cy - s.h / 2.0), Pos2::new(r, cy + s.h / 2.0)), left, right))
+    })
+}
+
 impl App {
     pub(crate) fn seekbar(&mut self, ui: &mut egui::Ui) {
         let th_cfg = crate::theme::theme(ui.ctx());
@@ -25,21 +65,40 @@ impl App {
         let x_of = |t: f64| -> f32 { x0 + (x1 - x0) * ((t / dur.max(0.001)).clamp(0.0, 1.0) as f32) };
         let t_of = |x: f32| -> f64 { (((x - x0) / (x1 - x0)).clamp(0.0, 1.0) as f64) * dur };
 
-        let bold = self.settings.appearance.seekbar_style == "bold";
-        let th = th_cfg.scale
-            * match (bold, hovered) {
-                (false, false) => 4.0,
-                (false, true) => 6.0,
-                (true, false) => 6.0,
-                (true, true) => 8.0,
-            };
-        let track = Rect::from_min_max(Pos2::new(x0, cy - th / 2.0), Pos2::new(x1, cy + th / 2.0));
+        // 粗細:平常 / 滑過 / 滑過的那一章(有章節時)
+        let (rest, over, focus) = if self.settings.appearance.seekbar_style == "bold" { (6.0, 8.0, 11.0) } else { (4.0, 6.0, 9.0) };
+        let hv = ui.ctx().animate_bool_with_time(resp.id.with("thick"), hovered, crate::motion::secs(crate::motion::NORMAL));
+        let th = th_cfg.scale * egui::lerp(rest..=over, hv);
+
+        // 有章節時分段顯示(可於外觀設定關閉);沒有章節就是一整段
+        let split = dur > 0.0 && self.settings.appearance.seekbar_chapters;
+        let cuts = self.chapters.iter().filter(|c| split && c.time > 0.01).map(|c| x_of(c.time));
+        let spans = split_segments(cuts, x0, x1, SEG_GAP * th_cfg.scale);
+        let ptr_x = resp.hover_pos().or_else(|| resp.interact_pointer_pos()).filter(|_| hovered).map(|p| p.x.clamp(x0, x1));
+        let animate = spans.len() > 1 && hv > 0.0;
+        let hot = ptr_x.map(|x| spans.partition_point(|s| s.1 < x));
+        let segs: Vec<Seg> = spans
+            .iter()
+            .enumerate()
+            .map(|(i, &(l, r))| {
+                let k = if animate { ui.ctx().animate_bool_with_time(resp.id.with(("seg", i)), hot == Some(i), crate::motion::secs(crate::motion::FAST)) } else { 0.0 };
+                Seg { l, r, h: th + (focus - over) * th_cfg.scale * k.min(hv) }
+            })
+            .collect();
+        // x 所在那一段的半高(標記畫在軌道外緣)
+        let half_at = |x: f32| segs[segs.partition_point(|s| s.r < x).min(segs.len() - 1)].h / 2.0;
+
         let shown = self.drag_t.unwrap_or(self.st.pos);
         let px = x_of(shown);
         let p = ui.painter();
+        let fill = |a: f32, b: f32, col: Color32| {
+            for (r, left, right) in clip_to_segments(&segs, cy, a, b) {
+                p.rect_filled(r, CornerRadius { nw: left, sw: left, ne: right, se: right }, col);
+            }
+        };
 
         // 1. 軌道底色
-        p.rect_filled(track, th / 2.0, Color32::from_rgba_unmultiplied(132, 140, 156, 82));
+        fill(x0, x1, Color32::from_rgba_unmultiplied(132, 140, 156, 82));
 
         // 2. 已緩衝區段(v1.4/v1.5 快取秒數視覺化)
         if dur > 0.0 && self.net.cache_duration > 0.15 {
@@ -47,27 +106,26 @@ impl App {
             let bx0 = x_of(self.st.pos.clamp(0.0, dur));
             let bx1 = x_of(buf_end);
             if bx1 > bx0 + 0.5 {
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(bx0, track.min.y), Pos2::new(bx1, track.max.y)),
-                    th / 2.0,
-                    Color32::from_rgba_unmultiplied(195, 206, 224, 115),
-                );
+                fill(bx0, bx1, Color32::from_rgba_unmultiplied(195, 206, 224, 115));
             }
         }
 
         // 3. 已播放進度(強調色)
-        p.rect_filled(Rect::from_min_max(track.min, Pos2::new(px, track.max.y)), th / 2.0, pal.accent);
+        fill(x0, px, pal.accent);
 
         // 4. 略過片段(SponsorBlock):片段畫成色塊,精華時間點畫成較高的刻度
         if dur > 0.0 {
             for (a, b, color, poi) in self.sponsor_marks() {
                 let xa = x_of(a);
-                let r = if poi {
-                    Rect::from_min_max(Pos2::new(xa - 1.5, track.min.y - 3.0), Pos2::new(xa + 1.5, track.max.y + 3.0))
+                let col = color.gamma_multiply(0.85);
+                if poi {
+                    let h = half_at(xa) + 3.0;
+                    p.rect_filled(Rect::from_min_max(Pos2::new(xa - 1.5, cy - h), Pos2::new(xa + 1.5, cy + h)), 1.0, col);
                 } else {
-                    Rect::from_min_max(Pos2::new(xa, track.min.y), Pos2::new(x_of(b).max(xa + 2.0), track.max.y))
-                };
-                p.rect_filled(r, 1.0, color.gamma_multiply(0.85));
+                    for (r, ..) in clip_to_segments(&segs, cy, xa, x_of(b).max(xa + 2.0)) {
+                        p.rect_filled(r, 1.0, col);
+                    }
+                }
             }
         }
 
@@ -76,32 +134,20 @@ impl App {
             let xa = x_of(a);
             let xb = self.ab.1.map(&x_of).unwrap_or(xa + 2.0);
             let w_col = pal.warning;
+            let h = th / 2.0 + 3.0;
             p.rect_filled(
-                Rect::from_min_max(Pos2::new(xa, track.min.y - 3.0), Pos2::new(xb.max(xa + 2.0), track.max.y + 3.0)),
+                Rect::from_min_max(Pos2::new(xa, cy - h), Pos2::new(xb.max(xa + 2.0), cy + h)),
                 2.0,
                 Color32::from_rgba_unmultiplied(w_col.r(), w_col.g(), w_col.b(), 105),
             );
         }
 
-        // 6. 章節刻度:在軌道上切出細縫(可於外觀設定開關)
-        if self.settings.appearance.seekbar_chapters {
-            let cut_col = pal.surface;
-            for c in self.chapters.iter().skip_while(|c| c.time <= 0.01) {
-                let x = x_of(c.time);
-                p.rect_filled(
-                    Rect::from_min_max(Pos2::new(x - 1.0, track.min.y - 1.0), Pos2::new(x + 1.0, track.max.y + 1.0)),
-                    0.0,
-                    cut_col,
-                );
-            }
-        }
-
-        // 7. 書籤:軌道上方的小倒三角標記
+        // 6. 書籤:軌道上方的小倒三角標記
         if dur > 0.0 {
             let bm_col = pal.focus;
             for m in self.bookmarks_here() {
                 let x = x_of(m.t);
-                let y = track.min.y - 2.0;
+                let y = cy - half_at(x) - 2.0;
                 p.add(egui::Shape::convex_polygon(
                     vec![Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y - 5.0), Pos2::new(x, y)],
                     bm_col,
@@ -110,9 +156,12 @@ impl App {
             }
         }
 
+        if hv > 0.0 {
+            let r = (over * th_cfg.scale + 1.0) * hv;
+            p.circle_filled(Pos2::new(px, cy), r, pal.accent);
+            p.circle_stroke(Pos2::new(px, cy), r, Stroke::new(1.8 * hv, Color32::WHITE));
+        }
         if hovered {
-            p.circle_filled(Pos2::new(px, cy), th + 1.0, pal.accent);
-            p.circle_stroke(Pos2::new(px, cy), th + 1.0, Stroke::new(1.8, Color32::WHITE));
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         crate::ui_kit::draw_focus_ring(ui, rect.shrink2(Vec2::new(4.0, 2.0)), 4, &resp);
@@ -251,5 +300,49 @@ impl App {
                         ui.label(RichText::new(fmt_time(t)).monospace().color(p.overlay_text).size(th.type_scale[1]));
                     });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_chapters_is_one_segment() {
+        assert_eq!(split_segments(std::iter::empty(), 8.0, 500.0, 2.0), vec![(8.0, 500.0)]);
+    }
+
+    #[test]
+    fn chapters_split_with_gaps() {
+        let s = split_segments([100.0, 300.0].into_iter(), 0.0, 500.0, 2.0);
+        assert_eq!(s, vec![(0.0, 99.0), (101.0, 299.0), (301.0, 500.0)]);
+        // 靠近頭尾、或彼此太近的章節不另外切
+        let s = split_segments([2.0, 100.0, 102.0, 499.0].into_iter(), 0.0, 500.0, 2.0);
+        assert_eq!(s, vec![(0.0, 99.0), (101.0, 500.0)]);
+    }
+
+    #[test]
+    fn many_chapters_stay_readable() {
+        for (n, w) in [(200, 900.0), (1000, 900.0), (5000, 450.0)] {
+            let s = split_segments((1..n).map(|i| w * i as f32 / n as f32), 0.0, w, 2.0);
+            assert!(s.len() > 1 && s.len() as f32 <= w / (SEG_MIN + 2.0) + 1.0, "{n}: {}", s.len());
+            assert!(s.iter().all(|(l, r)| r - l >= SEG_MIN - 0.01));
+            assert!(s.windows(2).all(|p| (p[1].0 - p[0].1 - 2.0).abs() < 0.01), "gaps are even");
+            assert_eq!((s[0].0, s.last().unwrap().1), (0.0, w));
+        }
+    }
+
+    #[test]
+    fn marks_follow_the_segments() {
+        let segs: Vec<Seg> = [(0.0, 99.0), (101.0, 299.0), (301.0, 500.0)].map(|(l, r)| Seg { l, r, h: 4.0 }).into();
+        let parts = |a, b| clip_to_segments(&segs, 10.0, a, b).map(|(r, x, y)| (r.left(), r.right(), x, y)).collect::<Vec<_>>();
+        // 進度停在第二段中間:跨過縫隙,只有外側和目前位置是圓的
+        assert_eq!(parts(0.0, 200.0), vec![(0.0, 99.0, 2, 1), (101.0, 200.0, 1, 2)]);
+        assert_eq!(parts(0.0, 500.0).len(), 3);
+        // 目前位置剛好在縫隙裡 / 完全在縫隙裡的範圍
+        assert_eq!(parts(0.0, 100.0), vec![(0.0, 99.0, 2, 1)]);
+        assert!(parts(99.5, 100.5).is_empty());
+        assert!(parts(0.0, 0.0).is_empty());
+        assert_eq!(parts(350.0, 400.0), vec![(350.0, 400.0, 2, 2)]);
     }
 }
