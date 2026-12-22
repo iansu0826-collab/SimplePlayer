@@ -272,8 +272,10 @@ impl Drop for Server {
 pub fn start(port: u16, token: String, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Server, String> {
     let mut last_err = String::new();
     let mut found = None;
+    // 自動測試只開在本機:不接受區網連線,也不會跳出防火牆詢問
+    let host = if std::env::var_os("SP_DEBUG_OFFSCREEN").is_some() { "127.0.0.1" } else { "0.0.0.0" };
     for p in port..port.saturating_add(10) {
-        match TcpListener::bind(("0.0.0.0", p)) {
+        match TcpListener::bind((host, p)) {
             Ok(l) => {
                 found = Some((l, p));
                 break;
