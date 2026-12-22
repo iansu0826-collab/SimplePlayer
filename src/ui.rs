@@ -328,40 +328,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn windows_ui(&mut self, ctx: &egui::Context) {
-        if self.show_help {
-            let mut open = true;
-            let rows = help(&self.keymap);
-            let mut edit = false;
-            crate::ui_kit::dialog(
-                ctx,
-                t!("快捷鍵說明", "Keyboard shortcuts"),
-                &mut open,
-                460.0,
-                Some(460.0),
-                crate::ui_kit::DialogPos::Center,
-                false,
-                |ui| {
-                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 160.0).max(160.0)).show(ui, |ui| {
-                        egui::Grid::new("help").num_columns(2).spacing([24.0, 4.0]).striped(true).show(ui, |ui| {
-                            for (k, v) in rows {
-                                ui.label(RichText::new(k).monospace());
-                                ui.label(v);
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                    if crate::ui_kit::secondary_button(ui, t!("自訂快捷鍵…", "Customize shortcuts…")).clicked() {
-                        edit = true;
-                    }
-                },
-            );
-            if edit {
-                self.show_settings = true;
-                self.settings_tab = crate::settingswin::SettingsTab::Keys;
-            }
-            self.show_help = open;
-        }
+        self.help_window(ctx);
         if let Some(msg) = self.error.clone() {
             self.guided_error_dialog(ctx, &msg);
         }
@@ -505,31 +472,6 @@ impl App {
     }
 }
 
-/// 快捷鍵說明:目前設定的按鍵(含自訂),加上滑鼠操作等固定的項目
-pub(crate) fn help(km: &crate::keymap::Keymap) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = crate::keymap::ACTIONS
-        .iter()
-        .filter_map(|d| {
-            let k = km.label(d.act);
-            (!k.is_empty()).then(|| (k, d.label().to_string()))
-        })
-        .collect();
-    for (k, v) in [
-        (t!("單擊畫面", "Click the video"), t!("播放 / 暫停", "Play / pause")),
-        (t!("雙擊畫面 / Esc", "Double-click / Esc"), t!("全螢幕 / 離開全螢幕或迷你模式", "Fullscreen / leave fullscreen or mini mode")),
-        (t!("滾輪", "Wheel"), t!("音量", "Volume")),
-        (t!("觸控板捏合 / Ctrl+滾輪", "Touchpad pinch / Ctrl+wheel"), t!("縮放 (1x ~ 10x)", "Zoom (1x – 10x)")),
-        (t!("雙指滑動 / 左鍵拖曳", "Two-finger swipe / left-drag"), t!("平移(縮放後)", "Pan (when zoomed)")),
-        (t!("滑鼠中鍵", "Middle click"), t!("重置縮放", "Reset zoom")),
-        ("Ctrl+V", t!("貼上網址或檔案路徑直接開啟", "Paste a URL or file path to open it")),
-        (t!("右鍵點擊畫面", "Right-click the video"), t!("開啟情境選單", "Open context menu")),
-        (t!("拖放", "Drag and drop"), t!("開啟影片或資料夾 (Shift = 加入清單);字幕檔 = 載入字幕", "Open videos or folders (Shift = add to playlist); subtitle file = load subtitles")),
-    ] {
-        out.push((k.to_string(), v.to_string()));
-    }
-    out
-}
-
 impl eframe::App for App {
     /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
     /// eframe 在視窗最小化 / 被遮住時不會呼叫 `ui`,只呼叫 `logic`;放在這裡最小化時才會繼續換下一個檔案。
@@ -558,6 +500,8 @@ impl eframe::App for App {
         self.promote_tick(&ctx);
         self.agc_tick();
         self.sleep_tick(&ctx);
+        self.power_tick();
+        self.app_update_tick(&ctx);
         self.audio_poll_tick();
         self.remote_tick(&ctx);
         self.wt_tick(&ctx);
@@ -681,7 +625,7 @@ impl eframe::App for App {
 
         // 4. 影片頂部資訊列與未開檔空狀態 / 載入取消卡
         let top_vis = (idle < hide_after.unwrap_or(Duration::from_millis(2500)) || self.st.paused) && !self.fs_animating();
-        let top_alpha = ctx.animate_bool_with_time(Id::unique("sp_top_bar_vis"), top_vis, 0.22);
+        let top_alpha = ctx.animate_bool_with_time(Id::unique("sp_top_bar_vis"), top_vis, crate::motion::secs(crate::motion::NORMAL));
         let top_rect = self.top_info_bar_ui(&ctx, top_alpha);
         if hover.is_some_and(|p| top_rect.contains(p)) {
             self.last_activity = now;
@@ -704,7 +648,7 @@ impl eframe::App for App {
 
         // 5. 全螢幕 / 視窗疊加自動隱藏控制列(一律使用深色半透明 overlay_scrim)
         if overlay_bar && !self.is_mini() {
-            let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, 0.22);
+            let a = ctx.animate_bool_with_time(Id::unique("fs_ctrl_vis"), ctrl_visible, crate::motion::secs(crate::motion::NORMAL));
             if a > 0.01 {
                 let target_r = if fs { ctx.content_rect() } else { self.vrect };
                 let pad_x = if fs { 0.0 } else { 10.0 };
@@ -760,6 +704,7 @@ impl eframe::App for App {
         self.trans_settings_window(&ctx);
         self.url_window(&ctx);
         self.default_prompt_ui(&ctx);
+        self.app_update_ui(&ctx);
         self.cmd_palette_ui(&ctx);
 
         // 底部 Toast 回饋(含播放清單 10 秒復原按鈕)

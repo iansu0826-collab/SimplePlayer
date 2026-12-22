@@ -124,7 +124,7 @@ pub fn compute_bands(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; BANDS
     let scale = 2.0 / (FFT_SIZE as f32 * 0.5); // Hann 視窗補償
 
     let mut out = [0.0f32; BANDS];
-    for b in 0..BANDS {
+    for (b, slot) in out.iter_mut().enumerate() {
         let f0 = f_min * ratio.powf(b as f32 / BANDS as f32);
         let f1 = f_min * ratio.powf((b + 1) as f32 / BANDS as f32);
         let k0 = ((f0 / bin_hz).floor() as usize).clamp(1, half - 1);
@@ -143,7 +143,7 @@ pub fn compute_bands(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; BANDS
         let combined = rms * 0.65 + peak * 0.35;
         let db = 20.0 * (combined.max(1e-6)).log10();
         let tilt = (b as f32 / BANDS as f32) * 10.0;
-        out[b] = ((db + 58.0 + tilt) / 52.0).clamp(0.0, 1.0);
+        *slot = ((db + 58.0 + tilt) / 52.0).clamp(0.0, 1.0);
     }
     out
 }
@@ -301,8 +301,8 @@ mod tests {
         let sr = 48000.0;
         // 100 Hz 低音正弦波 → 能量集中在低頻(前段)
         let mut low = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            low[i] = (std::f32::consts::TAU * 100.0 * i as f32 / sr).sin() * 0.8;
+        for (i, v) in low.iter_mut().enumerate() {
+            *v = (std::f32::consts::TAU * 100.0 * i as f32 / sr).sin() * 0.8;
         }
         let b_low = compute_bands(&low, sr);
         let low_peak = b_low.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap().0;
@@ -311,8 +311,8 @@ mod tests {
 
         // 4000 Hz 高音正弦波 → 能量集中在高頻(後段)
         let mut high = [0.0f32; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            high[i] = (std::f32::consts::TAU * 4000.0 * i as f32 / sr).sin() * 0.8;
+        for (i, v) in high.iter_mut().enumerate() {
+            *v = (std::f32::consts::TAU * 4000.0 * i as f32 / sr).sin() * 0.8;
         }
         let b_high = compute_bands(&high, sr);
         let high_peak = b_high.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap().0;

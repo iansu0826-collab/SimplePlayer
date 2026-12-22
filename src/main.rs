@@ -74,6 +74,15 @@ mod together;
 mod theme;
 mod ui_kit;
 mod cmdpalette;
+mod home;
+mod menus;
+mod osd;
+mod motion;
+mod power;
+mod mouse;
+mod upscale;
+mod appupdate;
+mod thumbstore;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Key, LayerId, Layout, Order, Pos2, Rect,

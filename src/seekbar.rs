@@ -1,4 +1,4 @@
-//! 進度條(已緩衝區段、章節刻度、A-B 標記、書籤標記、預覽縮圖)與覆蓋層 OSD(對應 `docs/plan-v1.5-ui.md` U2)。
+//! 進度條(已緩衝區段、章節刻度、A-B 標記、書籤標記、預覽縮圖)(對應 `docs/plan-v1.5-ui.md` U2)。
 
 use super::*;
 use eframe::egui::{CornerRadius, Frame, Margin};
@@ -167,7 +167,7 @@ impl App {
 
         // 預覽(出現 / 消失有淡入淡出)
         let showing = ptr.is_some() && hovered;
-        let alpha = ui.ctx().animate_bool_with_time(Id::unique("seek_preview_vis"), showing, 0.14);
+        let alpha = ui.ctx().animate_bool_with_time(Id::unique("seek_preview_vis"), showing, crate::motion::secs(crate::motion::FAST));
         if let Some(pp) = ptr {
             if hovered {
                 let snapped = if self.drag_t.is_some() { None } else { snap(pp.x, &self.chapters) };
@@ -251,38 +251,5 @@ impl App {
                         ui.label(RichText::new(fmt_time(t)).monospace().color(p.overlay_text).size(th.type_scale[1]));
                     });
             });
-    }
-
-    pub(crate) fn paint_osd(&mut self, ctx: &egui::Context, area: Rect) {
-        let th = crate::theme::theme(ctx);
-        let pal = th.palette;
-        let top_pad = if self.settings.appearance.top_bar && !self.is_mini() && self.st.loaded { 48.0 } else { 14.0 } * th.scale;
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("osd")));
-        let pad = Vec2::new(12.0, 6.0) * th.scale;
-        let draw = |text: &str, pos: Pos2, align_right: bool, size: f32| {
-            let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), pal.overlay_text);
-            let sz = galley.size() + pad * 2.0;
-            let min = if align_right { Pos2::new(pos.x - sz.x, pos.y) } else { pos };
-            let r = Rect::from_min_size(min, sz);
-            painter.rect_filled(r, CornerRadius::same(th.radius.md), pal.overlay_scrim);
-            painter.rect_stroke(r, CornerRadius::same(th.radius.md), Stroke::new(1.0, Color32::from_white_alpha(36)), egui::StrokeKind::Inside);
-            painter.galley(min + pad, galley, pal.overlay_text);
-        };
-        if let Some((txt, t0)) = &self.osd {
-            if t0.elapsed() < Duration::from_millis(1500) {
-                draw(txt, Pos2::new(area.right() - 16.0, area.top() + top_pad), true, th.type_scale[3]);
-                ctx.request_repaint_after(Duration::from_millis(200));
-            } else {
-                self.osd = None;
-            }
-        }
-        if let Some((txt, t0)) = &self.chap_osd {
-            if t0.elapsed() < Duration::from_millis(2600) {
-                draw(txt, Pos2::new(area.left() + 16.0, area.top() + top_pad), false, th.type_scale[4]);
-                ctx.request_repaint_after(Duration::from_millis(200));
-            } else {
-                self.chap_osd = None;
-            }
-        }
     }
 }

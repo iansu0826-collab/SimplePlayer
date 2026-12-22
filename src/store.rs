@@ -50,7 +50,7 @@ pub struct Settings {
     pub mute: bool,
     /// "auto" | "nvdec" | "d3d11va" | "no"
     pub hwdec: String,
-    /// "stop" | "next" | "loop"
+    /// "stop" | "next" | "loop_all"(整份清單循環)| "loop"(單檔循環)
     pub end_action: String,
     pub chapter_osd: bool,
     /// 介面文字 / 按鈕大小(1.0 = 100%)
@@ -294,6 +294,44 @@ pub struct Settings {
     /// 一起看:依檔名尋找本機檔案時另外搜尋的資料夾
     #[serde(default)]
     pub wt_media_dirs: Vec<String>,
+    /// 播放時防止睡眠:"auto"(影片:螢幕與電腦;音樂:只有電腦)| "screen"(一律保持螢幕開啟)| "off"
+    #[serde(default = "default_auto")]
+    pub keep_awake: String,
+    /// 滑鼠滾輪:"volume" | "seek" | "off",以及每格的音量幅度(%)與跳轉秒數
+    #[serde(default = "default_wheel_action")]
+    pub wheel_action: String,
+    #[serde(default = "default_wheel_step")]
+    pub wheel_volume: f64,
+    #[serde(default = "default_wheel_step")]
+    pub wheel_seek: f64,
+    /// 滑鼠中鍵與兩個側鍵:動作 ID(keymap::ACTIONS 的 id),空字串 = 不使用
+    #[serde(default = "default_mouse_middle")]
+    pub mouse_middle: String,
+    #[serde(default)]
+    pub mouse_back: String,
+    #[serde(default)]
+    pub mouse_forward: String,
+    /// 單擊畫面 = 播放 / 暫停
+    #[serde(default = "default_true")]
+    pub click_pause: bool,
+    /// 長按畫面時的暫時速度(0 = 不使用)
+    #[serde(default = "default_hold_speed")]
+    pub hold_speed: f64,
+    /// 放大銳化:"off" | "fsr",銳利度(0 ~ 1)
+    #[serde(default = "default_off")]
+    pub upscaler: String,
+    #[serde(default = "default_upscale_sharp")]
+    pub upscale_sharp: f32,
+    /// 自動檢查播放器新版(每天最多一次)、上次檢查時間(UNIX 秒)、使用者略過的版本
+    #[serde(default = "default_true")]
+    pub app_update_check: bool,
+    #[serde(default)]
+    pub app_update_last: u64,
+    #[serde(default)]
+    pub app_update_skip: String,
+    /// 播放清單檢視:"compact"(精簡)| "thumbs"(縮圖)
+    #[serde(default = "default_pl_view")]
+    pub pl_view: String,
     /// 外觀與自訂介面設定(v1.5)
     #[serde(default)]
     pub appearance: crate::theme::Appearance,
@@ -422,6 +460,21 @@ impl Default for Settings {
             wt_last_host: String::new(),
             wt_auto_open: true,
             wt_media_dirs: Vec::new(),
+            keep_awake: default_auto(),
+            wheel_action: default_wheel_action(),
+            wheel_volume: default_wheel_step(),
+            wheel_seek: default_wheel_step(),
+            mouse_middle: default_mouse_middle(),
+            mouse_back: String::new(),
+            mouse_forward: String::new(),
+            click_pause: true,
+            hold_speed: default_hold_speed(),
+            upscaler: default_off(),
+            upscale_sharp: default_upscale_sharp(),
+            app_update_check: true,
+            app_update_last: 0,
+            app_update_skip: String::new(),
+            pl_view: default_pl_view(),
             appearance: Default::default(),
             base: None,
         }
@@ -580,7 +633,7 @@ impl Settings {
         if !["auto", "nvdec", "intel", "d3d11va", "no"].contains(&s.hwdec.as_str()) {
             s.hwdec = "auto".into();
         }
-        if !["stop", "next", "loop"].contains(&s.end_action.as_str()) {
+        if !["stop", "next", "loop_all", "loop"].contains(&s.end_action.as_str()) {
             s.end_action = "next".into();
         }
         if !["off", "youtube", "night"].contains(&s.audio_norm.as_str()) {
@@ -659,6 +712,42 @@ impl Settings {
         }
         if s.shot_dir.len() > 1024 || s.shot_dir.contains(char::is_control) {
             s.shot_dir.clear();
+        }
+        if !["auto", "screen", "off"].contains(&s.keep_awake.as_str()) {
+            s.keep_awake = default_auto();
+        }
+        if !["volume", "seek", "off"].contains(&s.wheel_action.as_str()) {
+            s.wheel_action = default_wheel_action();
+        }
+        if !(1.0..=20.0).contains(&s.wheel_volume) {
+            s.wheel_volume = default_wheel_step();
+        }
+        if !(1.0..=60.0).contains(&s.wheel_seek) {
+            s.wheel_seek = default_wheel_step();
+        }
+        let act_ok = |id: &str| id.is_empty() || crate::keymap::ACTIONS.iter().any(|d| d.id == id);
+        if !act_ok(&s.mouse_middle) {
+            s.mouse_middle = default_mouse_middle();
+        }
+        for id in [&mut s.mouse_back, &mut s.mouse_forward] {
+            if !act_ok(id) {
+                id.clear();
+            }
+        }
+        if !(s.hold_speed == 0.0 || (1.25..=4.0).contains(&s.hold_speed)) {
+            s.hold_speed = default_hold_speed();
+        }
+        if !["off", "fsr"].contains(&s.upscaler.as_str()) {
+            s.upscaler = default_off();
+        }
+        if !(0.0..=1.0).contains(&s.upscale_sharp) {
+            s.upscale_sharp = default_upscale_sharp();
+        }
+        if s.app_update_skip.len() > 32 || s.app_update_skip.contains(char::is_control) {
+            s.app_update_skip.clear();
+        }
+        if !["compact", "thumbs"].contains(&s.pl_view.as_str()) {
+            s.pl_view = default_pl_view();
         }
         s.appearance.normalize();
         s
@@ -829,6 +918,30 @@ impl ResumeDb {
 
 fn default_lyr_sources() -> Vec<String> {
     ["betterlyrics", "lrclib", "netease", "kugou"].iter().map(|s| s.to_string()).collect()
+}
+
+fn default_wheel_action() -> String {
+    "volume".into()
+}
+
+fn default_wheel_step() -> f64 {
+    5.0
+}
+
+fn default_mouse_middle() -> String {
+    "zoom_reset".into()
+}
+
+fn default_hold_speed() -> f64 {
+    2.0
+}
+
+fn default_upscale_sharp() -> f32 {
+    0.5
+}
+
+fn default_pl_view() -> String {
+    "compact".into()
 }
 
 fn default_pause() -> String {

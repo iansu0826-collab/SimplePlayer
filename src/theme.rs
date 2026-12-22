@@ -119,6 +119,7 @@ pub enum ControlItem {
     Quality,
     Chapters,
     AbLoop,
+    Repeat,
     Screenshot,
     Pin,
     Mini,
@@ -155,6 +156,7 @@ impl ControlItem {
             Self::Quality => t!("畫面與畫質", "Video & quality"),
             Self::Chapters => t!("章節選單", "Chapters"),
             Self::AbLoop => t!("A-B 循環", "A-B loop"),
+            Self::Repeat => t!("重複播放", "Repeat"),
             Self::Screenshot => t!("截圖", "Screenshot"),
             Self::Pin => t!("最上層釘選", "Always on top"),
             Self::Mini => t!("迷你模式", "Mini mode"),
@@ -171,6 +173,7 @@ impl ControlItem {
             Self::Volume => 80,
             Self::Speed => 65,
             Self::Quality => 60,
+            Self::Repeat => 55,
             Self::Pin => 50,
             Self::SeekStep => 45,
             Self::Chapters => 35,
@@ -199,6 +202,7 @@ impl ControlItem {
         ControlItem::Quality,
         ControlItem::Chapters,
         ControlItem::AbLoop,
+        ControlItem::Repeat,
         ControlItem::Screenshot,
         ControlItem::Pin,
         ControlItem::Mini,
@@ -227,6 +231,7 @@ pub fn bar_preset_entries(preset: &str) -> Vec<BarEntry> {
         BarEntry { item: Quality, zone: Right, visible: vis(Quality) },
         BarEntry { item: Chapters, zone: Right, visible: vis(Chapters) },
         BarEntry { item: AbLoop, zone: Right, visible: vis(AbLoop) },
+        BarEntry { item: Repeat, zone: Right, visible: vis(Repeat) },
         BarEntry { item: Screenshot, zone: Right, visible: vis(Screenshot) },
         BarEntry { item: Mini, zone: Right, visible: vis(Mini) },
         BarEntry { item: Pin, zone: Right, visible: vis(Pin) },
@@ -266,6 +271,8 @@ pub struct Appearance {
     pub playlist_width: f32,
     /// 視窗模式操作面板:"fixed"(預設,固定在下方) | "overlay"(疊加自動隱藏)
     pub window_bar: String,
+    /// 全螢幕 / 疊加時的控制列樣式:"gradient"(預設,漸層)| "float"(懸浮圓角面板)
+    pub overlay_style: String,
     /// 顯示頂部資訊列(疊在影片上方)
     pub top_bar: bool,
     /// 進度條粗細:"thin"(4->6px) | "bold"(6->8px)
@@ -295,6 +302,7 @@ impl Default for Appearance {
             playlist_pos: "right".into(),
             playlist_width: 308.0,
             window_bar: "fixed".into(),
+            overlay_style: "gradient".into(),
             top_bar: true,
             seekbar_style: "thin".into(),
             seekbar_chapters: true,
@@ -342,6 +350,9 @@ impl Appearance {
         }
         if !["fixed", "overlay"].contains(&self.window_bar.as_str()) {
             self.window_bar = d.window_bar;
+        }
+        if !["gradient", "float"].contains(&self.overlay_style.as_str()) {
+            self.overlay_style = d.overlay_style;
         }
         if !["thin", "bold"].contains(&self.seekbar_style.as_str()) {
             self.seekbar_style = d.seekbar_style;

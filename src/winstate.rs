@@ -124,7 +124,8 @@ impl App {
         if self.settings.win_maximized && vp.maximized != Some(true) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
-        if display::titlebar_offscreen(display::hwnd_of(frame)) {
+        // SP_DEBUG_OFFSCREEN:自動截圖時把視窗留在螢幕外,不打擾使用者
+        if std::env::var_os("SP_DEBUG_OFFSCREEN").is_none() && display::titlebar_offscreen(display::hwnd_of(frame)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(80.0, 80.0)));
             dbg_t("window: moved back on screen");
         }

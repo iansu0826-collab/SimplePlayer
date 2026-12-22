@@ -505,7 +505,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, label));
 
     if ui.is_rect_visible(rect) {
-        let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.14);
+        let anim = ui.ctx().animate_bool_with_time(resp.id, *on, crate::motion::secs(crate::motion::FAST));
         let bg = if *on { p.accent } else { p.surface_alt };
         let r = rect.height() * 0.5;
         ui.painter().rect(rect, r, bg, Stroke::new(1.0, if *on { p.accent } else { p.border }), StrokeKind::Inside);

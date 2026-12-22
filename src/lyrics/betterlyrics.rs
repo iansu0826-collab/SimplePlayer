@@ -173,7 +173,6 @@ pub fn search(q: &Query) -> Result<Vec<Candidate>, String> {
                     dur: q.dur,
                     synced: Some(found.is_synced()),
                     inline: Some(found),
-                    ..Default::default()
                 });
             }
             Ok(None) => {}

@@ -143,7 +143,7 @@ impl App {
 
     /// 迷你模式的精簡控制列(滑鼠在視窗內時淡入)
     pub(crate) fn mini_overlay(&mut self, ctx: &egui::Context, show: bool) {
-        let a = ctx.animate_bool_with_time(Id::unique("mini_ctrl_vis"), show, 0.2);
+        let a = ctx.animate_bool_with_time(Id::unique("mini_ctrl_vis"), show, crate::motion::secs(crate::motion::NORMAL));
         if a <= 0.01 {
             self.ctrl_rect = Rect::NOTHING;
             return;

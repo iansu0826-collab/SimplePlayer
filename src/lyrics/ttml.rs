@@ -153,8 +153,6 @@ fn lang_priority(lang: &str) -> u8 {
         3
     } else if l.starts_with("zh") {
         2
-    } else if !l.is_empty() {
-        1
     } else {
         1
     }
@@ -278,11 +276,7 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                     }
                 } else if in_p {
                     if let Some(sp) = spans.last_mut() {
-                        if sp.role == SpanRole::Trans || sp.role == SpanRole::Roman {
-                            sp.buf.push_str(&t);
-                        } else if sp.start.is_some() {
-                            sp.buf.push_str(&t);
-                        } else if !t.trim().is_empty() {
+                        if sp.role == SpanRole::Trans || sp.role == SpanRole::Roman || sp.start.is_some() || !t.trim().is_empty() {
                             sp.buf.push_str(&t);
                         } else if t.chars().any(char::is_whitespace) && !p_words.is_empty() {
                             pending_space = true;

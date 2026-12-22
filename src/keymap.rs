@@ -151,6 +151,7 @@ pub enum Act {
     PrevChapter,
     NextChapter,
     AbLoop,
+    Repeat,
     Fullscreen,
     Mini,
     ZoomIn,
@@ -233,6 +234,7 @@ acts! {
     PrevChapter, "prev_chapter", "上一章", "Previous chapter", ["Ctrl+PageUp"];
     NextChapter, "next_chapter", "下一章", "Next chapter", ["Ctrl+PageDown"];
     AbLoop, "ab_loop", "A-B 循環", "A-B loop", ["A"];
+    Repeat, "repeat", "切換重複播放", "Cycle repeat mode", [];
     Fullscreen, "fullscreen", "全螢幕", "Fullscreen", ["F", "F11"];
     Mini, "mini", "迷你模式", "Mini mode", ["Ctrl+M"];
     ZoomIn, "zoom_in", "放大", "Zoom in", ["Plus", "Shift+Plus", "Equals", "Shift+Equals"];
@@ -469,6 +471,7 @@ impl App {
             Act::PrevChapter => self.chapter_step(-1),
             Act::NextChapter => self.chapter_step(1),
             Act::AbLoop => self.ab_cycle(),
+            Act::Repeat => self.cycle_repeat(),
             Act::Fullscreen => self.toggle_fullscreen(ctx),
             Act::Mini => self.toggle_mini(ctx),
             Act::ZoomIn => {

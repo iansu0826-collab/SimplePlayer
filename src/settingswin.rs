@@ -134,6 +134,10 @@ pub const SEARCH_INDEX: &[SearchableSetting] = &[
     SearchableSetting { id: "open_mode", tab: SettingsTab::Play, zh: "播放中再開啟其他檔案 單一視窗 開新視窗", en: "Opening another file single window new window", keywords: "instance replace" },
     SearchableSetting { id: "chapter_osd", tab: SettingsTab::Play, zh: "章節切換提示 OSD", en: "Chapter name OSD", keywords: "chapter" },
     SearchableSetting { id: "music_lyrics", tab: SettingsTab::Play, zh: "音樂畫面 封面 歌詞 背景 動畫", en: "Music view cover lyrics background animation", keywords: "lrc ytmusic" },
+    SearchableSetting { id: "keep_awake", tab: SettingsTab::Play, zh: "防止睡眠 螢幕保持開啟", en: "Keep awake prevent sleep screen on", keywords: "power display" },
+    SearchableSetting { id: "mouse", tab: SettingsTab::Play, zh: "滑鼠 滾輪 中鍵 側鍵 單擊 長按加速", en: "Mouse wheel middle side buttons click hold speed", keywords: "gesture" },
+    SearchableSetting { id: "upscaler", tab: SettingsTab::Video, zh: "放大銳化 FSR", en: "Upscaling sharpening FSR", keywords: "shader" },
+    SearchableSetting { id: "app_update", tab: SettingsTab::Advanced, zh: "播放器更新 檢查新版本", en: "Player update check new version", keywords: "upgrade release" },
     SearchableSetting { id: "hwdec", tab: SettingsTab::Video, zh: "硬體解碼 顯示卡 NVDEC D3D11VA 軟體解碼", en: "Hardware decoding GPU NVDEC D3D11VA software", keywords: "decode" },
     SearchableSetting { id: "render_quality", tab: SettingsTab::Video, zh: "渲染品質 去色帶 流暢 高品質", en: "Rendering quality deband smooth high", keywords: "shader gpu" },
     SearchableSetting { id: "interpolation", tab: SettingsTab::Video, zh: "畫面插幀 螢幕更新率 Hz", en: "Frame interpolation refresh rate Hz", keywords: "smooth motion" },
@@ -488,6 +492,10 @@ impl App {
             "font_scale" => self.row_font_and_scale(ui, def),
             "layout_dock" => self.row_layout_dock(ui),
             "on_top" => self.row_on_top(ui, def),
+            "keep_awake" => self.row_keep_awake(ui, def),
+            "mouse" => self.settings_mouse(ui, def),
+            "upscaler" => self.row_upscaler(ui, def),
+            "app_update" => self.settings_app_update(ui, def),
             "render_backend"
                 if ui_kit::secondary_button(ui, t!("前往「進階」設定繪圖後端與維護", "Open Advanced → Rendering backend")).clicked() =>
             {
@@ -1080,6 +1088,8 @@ impl App {
             ui.separator();
             self.row_chapter_osd(ui, &def);
             ui.separator();
+            self.row_keep_awake(ui, &def);
+            ui.separator();
             let mut ph = self.settings.pl_history;
             if ui
                 .checkbox(&mut ph, t!("記憶播放清單的播放紀錄(已播放標記、上次播到的位置)", "Remember playlist play history (played marks, last position)"))
@@ -1100,6 +1110,8 @@ impl App {
                 self.settings.save();
             }
         });
+        ui.add_space(12.0);
+        card(ui, Some(t!("滑鼠操作", "Mouse")), |ui| self.settings_mouse(ui, &def));
         ui.add_space(12.0);
         card(ui, Some(t!("音樂畫面與同步歌詞", "Music view & synced lyrics")), |ui| {
             let mut av = self.settings.audio_view;
@@ -1149,6 +1161,8 @@ impl App {
             self.row_hwdec(ui, &def);
             ui.separator();
             self.row_render_quality(ui, &def);
+            ui.separator();
+            self.row_upscaler(ui, &def);
             ui.separator();
             let mut cr = self.settings.compat_render;
             if setting_row(ui, t!("相容渲染模式", "Compatibility rendering"), t!("畫面出現破圖、黑畫面或花紋時開啟", "Turn on if the picture shows glitches or black frames"), cr != def.compat_render, |ui| {
@@ -1538,6 +1552,8 @@ impl App {
 
     fn settings_advanced(&mut self, ui: &mut egui::Ui) {
         let def = Settings::default();
+        card(ui, Some(t!("播放器更新", "Player updates")), |ui| self.settings_app_update(ui, &Settings::default()));
+        ui.add_space(12.0);
         card(ui, Some(t!("視窗與系統整合", "Window & system integration")), |ui| {
             let mut lang = self.settings.lang.clone();
             if setting_row(ui, "語言 / Language", t!("介面顯示語言(切換後立即生效)", "Display language"), lang != def.lang, |ui| {

@@ -1,6 +1,8 @@
 # Build output
 /target/
 /dist/
+/.run/
+__pycache__/
 
 # Unpacked release for local use
 /SimplePlayer-v*/

@@ -141,10 +141,15 @@ fn parse_stamp(s: &str) -> Option<f64> {
     Some(m * 60.0 + sec + frac)
 }
 
+/// 時間、整句文字、逐字(時間, 文字)
+type LrcEntry = (f64, String, Vec<(f64, String)>);
+/// 背景翻譯的結果通道
+type TranslateRx = Receiver<Result<Vec<String>, String>>;
+
 /// 解析 LRC 歌詞(支援 Enhanced LRC `<mm:ss.xx>` 逐字時間標記)。沒有任何有時間的句子時回傳 None
 pub fn parse_lrc(text: &str) -> Option<Lyrics> {
     let mut offset = 0.0;
-    let mut entries: Vec<(f64, String, Vec<(f64, String)>)> = Vec::new();
+    let mut entries: Vec<LrcEntry> = Vec::new();
     for raw in text.lines().take(20_000) {
         let mut rest = raw.trim();
         let mut stamps = Vec::new();
@@ -369,7 +374,7 @@ pub struct AudioView {
     /// 歌詞捲動的彈簧動畫
     scroll: LyrScroll,
     /// 背景翻譯歌詞(歌詞 Arc 位址, 是否手動, 結果通道)
-    translating: Option<(usize, bool, Receiver<Result<Vec<String>, String>>)>,
+    translating: Option<(usize, bool, TranslateRx)>,
     /// 已自動翻譯過的歌詞 Arc 位址(避免重複翻譯)
     auto_translated_id: usize,
     /// 設定視窗裡暫存的 Better Lyrics API 金鑰輸入
@@ -1113,10 +1118,8 @@ impl App {
                     if ui.add_enabled(!searching, egui::Button::new(t!("重新搜尋", "Search again"))).clicked() {
                         research = true;
                     }
-                    if self.audio.lyrics.is_some() {
-                        if ui.add_enabled(!translating, egui::Button::new(t!("翻譯歌詞", "Translate"))).clicked() {
-                            do_translate = true;
-                        }
+                    if self.audio.lyrics.is_some() && ui.add_enabled(!translating, egui::Button::new(t!("翻譯歌詞", "Translate"))).clicked() {
+                        do_translate = true;
                     }
                     if searching || translating {
                         ui.spinner();
@@ -1890,7 +1893,7 @@ mod tests {
         let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 140.0));
         // 短句 / 中等句:單行可容納且清晰可讀
         let (b1, big1) = mini_lyric_sizes(small, "告白氣球飄在空中", "下一句", 24.0, 1.3);
-        assert!(big1 >= 13.0 && big1 <= 22.0 && b1 >= 11.5 && b1 <= big1, "b1={b1} big1={big1}");
+        assert!((13.0..=22.0).contains(&big1) && b1 >= 11.5 && b1 <= big1, "b1={b1} big1={big1}");
         // 超長句:不縮到看不見,維持 >= 13.0 px 可讀下限
         let (b2, big2) = mini_lyric_sizes(small, "這是一句非常非常非常非常長到不可能單行塞進迷你視窗的歌詞句子", "", 24.0, 1.3);
         assert!(big2 >= 13.0 && b2 >= 11.5, "b2={b2} big2={big2}");

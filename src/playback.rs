@@ -389,6 +389,22 @@ impl App {
         }
     }
 
+    /// 控制列的重複播放按鈕:不重複 → 整份清單循環 → 單檔循環
+    pub(crate) fn cycle_repeat(&mut self) {
+        let next = match self.settings.end_action.as_str() {
+            "loop_all" => "loop",
+            "loop" => "next",
+            _ => "loop_all",
+        };
+        self.set_end_action(next);
+    }
+
+    pub(crate) fn set_end_action(&mut self, action: &str) {
+        self.settings.end_action = action.into();
+        self.apply_loop();
+        self.settings.save();
+    }
+
     pub(crate) fn apply_loop(&mut self) {
         self.mpv.set_str("loop-file", if self.settings.end_action == "loop" { "inf" } else { "no" });
     }
