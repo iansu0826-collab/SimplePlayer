@@ -28,6 +28,7 @@ pub enum Icon {
     Fullscreen,
     ExitFullscreen,
     List,
+    ListThumbs,
     Settings,
     Subtitles,
     AudioTrack,
@@ -156,6 +157,13 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, col: Color32) {
             for y in [7.0, 12.0, 17.0] {
                 p.circle_filled(pt(5.0, y), 1.3 * scale, col);
                 seg(9.0, y, 20.0, y);
+            }
+        }
+        Icon::ListThumbs => {
+            for y in [4.5, 13.5] {
+                box_stroke(3.5, y, 11.0, y + 6.0, 1.0);
+                seg(14.0, y + 1.2, 20.5, y + 1.2);
+                seg(14.0, y + 4.8, 18.5, y + 4.8);
             }
         }
         Icon::Settings => {

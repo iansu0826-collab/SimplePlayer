@@ -877,6 +877,10 @@ impl ResumeDb {
         }
     }
 
+    pub fn items(&self) -> &[(String, f64)] {
+        &self.items
+    }
+
     pub fn get(&self, path: &str) -> Option<f64> {
         self.items.iter().find(|(p, _)| p == path).map(|(_, s)| *s)
     }

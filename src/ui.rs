@@ -273,10 +273,12 @@ impl App {
         let (pw, ph) = ((rect.width() * ppp).round().max(1.0) as i32, (rect.height() * ppp).round().max(1.0) as i32);
         let gl_state = self.gl.clone();
         let redraw = self.redraw.clone();
+        let thumb = self.thumb_frame(rect);
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             let mut st = gl_state.lock().unwrap();
             st.last_paint = Instant::now();
+            crate::thumbstore::save_pending(gl, &mut st, painter.intermediate_fbo(), Some(&thumb));
             if st.size != (pw, ph) {
                 alloc_texture(gl, st.tex, pw, ph, st.fmt);
                 st.size = (pw, ph);
@@ -305,6 +307,7 @@ impl App {
                 gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
                 gl.color_mask(true, true, true, true);
+                crate::thumbstore::after_render(gl, &mut st, &thumb);
                 gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
                 gl.enable(glow::SCISSOR_TEST);
             }
@@ -473,6 +476,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// 自動測試用:送入 SP_DEBUG_NAV 要求的滑鼠 / 鍵盤事件(home.rs 的 `lib_debug`)
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.lib_debug_input(ctx, raw);
+    }
+
     /// 和畫面無關的工作:mpv 事件(播完換下一個)、背景執行緒的結果、音量平衡、預先解析等。
     /// eframe 在視窗最小化 / 被遮住時不會呼叫 `ui`,只呼叫 `logic`;放在這裡最小化時才會繼續換下一個檔案。
     /// 視窗看得到時,每一格都會在 `ui` 之前先呼叫這裡。
@@ -778,12 +786,14 @@ impl eframe::App for App {
         if let Ok(mut st) = self.gl.lock() {
             st.render = None; // 在 GL context 仍有效時釋放 mpv 的渲染資源
             if let Some(gl) = gl {
+                crate::thumbstore::save_pending(gl, &mut st, None, None);
                 unsafe {
                     gl.delete_framebuffer(st.fbo);
                     gl.delete_texture(st.tex);
                 }
             }
         }
+        self.thumbstore.finish();
     }
 }
 
@@ -1251,6 +1261,8 @@ impl App {
                             self.ctrl_rect.height(),
                             atlas_sz,
                         );
+                    } else if let Some(v) = act.strip_prefix("lib:") {
+                        self.lib_debug(v, ctx);
                     } else if *act == "hist" {
                         self.toggle_history();
                     } else if *act == "bmwin" {

@@ -449,6 +449,8 @@ struct GlState {
     fmt: gfxplan::FboFmt,
     /// 最近一次執行 GL 繪製回呼的時間(用來判斷視窗被遮住或背景沒在畫畫面時,主動抽走 mpv 待顯示的最後一格)
     last_paint: Instant,
+    /// 離開影片時存縮圖(thumbstore.rs)
+    thumb: thumbstore::GlThumb,
 }
 unsafe impl Send for GlState {}
 
@@ -581,6 +583,9 @@ struct App {
     show_history: bool,
     history_filter: String,
     history_missing: Arc<Mutex<std::collections::HashSet<PathBuf>>>,
+    /// 看過的影片的縮圖;首頁與清單共用的觀看進度等狀態
+    thumbstore: thumbstore::Store,
+    lib: home::LibState,
     /// 線上搜尋字幕(OpenSubtitles)
     os: opensubs::OsState,
     /// 字幕時間調整視窗與兩點校正
@@ -1036,6 +1041,7 @@ impl App {
             render.set_update_callback(on_render_update, notifier as *const Notifier as *mut c_void);
             mpv.set_wakeup(on_mpv_wakeup, notifier as *const Notifier as *mut c_void);
         }
+        let thumbstore = thumbstore::Store::new(cc.egui_ctx.clone());
         let gl_state = Arc::new(Mutex::new(GlState {
             render: Some(render),
             tex: tex_raw,
@@ -1044,6 +1050,7 @@ impl App {
             dump: None,
             fmt: fbo_fmt,
             last_paint: Instant::now(),
+            thumb: thumbstore.gl_side(),
         }));
 
         for (id, name, fmt) in [
@@ -1132,6 +1139,8 @@ impl App {
             show_history: false,
             history_filter: String::new(),
             history_missing: Default::default(),
+            thumbstore,
+            lib: Default::default(),
             os: Default::default(),
             sync: Default::default(),
             export: Default::default(),

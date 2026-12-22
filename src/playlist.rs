@@ -741,8 +741,29 @@ impl App {
                 if crate::ui_kit::icon_button_ex(ui, crate::ui_kit::Icon::Mini, 16.0, Vec2::splat(26.0), pos_tip, false, false).clicked() {
                     self.cycle_playlist_pos();
                 }
+                self.playlist_view_button(ui);
             });
         });
+    }
+
+    /// 精簡 / 縮圖檢視切換
+    fn playlist_view_button(&mut self, ui: &mut egui::Ui) {
+        let thumbs = self.settings.pl_view == "thumbs";
+        let (icon, tip) = if thumbs {
+            (crate::ui_kit::Icon::List, t!("切換成精簡檢視", "Switch to compact view"))
+        } else {
+            (crate::ui_kit::Icon::ListThumbs, t!("切換成縮圖檢視", "Switch to thumbnail view"))
+        };
+        if crate::ui_kit::icon_button_ex(ui, icon, 16.0, Vec2::splat(26.0), tip, false, false).clicked() {
+            self.set_playlist_view(if thumbs { "compact" } else { "thumbs" });
+        }
+    }
+
+    pub(crate) fn set_playlist_view(&mut self, v: &str) {
+        self.settings.pl_view = v.into();
+        self.settings.save();
+        // 兩種檢視的列高不同:停在同一個項目
+        self.lib.pl_jump = Some(self.lib.pl_top);
     }
 
     pub(crate) fn cycle_playlist_pos(&mut self) {
@@ -774,6 +795,7 @@ impl App {
                                 self.settings.appearance.playlist_pos = "right".into();
                                 self.settings.save();
                             }
+                            self.playlist_view_button(ui);
                         });
                     });
                     self.playlist_body_ui(ui);
@@ -919,6 +941,9 @@ impl App {
         }
 
         self.refresh_view();
+        self.refresh_seen();
+        let jump = self.lib.pl_jump.take();
+        let mut top_row = self.lib.pl_top;
         let mut open_file_empty = false;
         let mut open_url_empty = false;
         let mut select_op: Option<(usize, bool, bool)> = None;
@@ -952,20 +977,24 @@ impl App {
                     |_| {},
                 );
             } else {
-                let row_h = 34.0f32;
+                let thumbs = self.settings.pl_view == "thumbs";
+                let row_h = if thumbs { thumbstore::row_height(&th) } else { 34.0f32 };
                 let full_h = row_h + ui.spacing().item_spacing.y;
                 let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("pl_rows", self.view_tab));
                 if self.pl_scroll_to_current {
                     let target = cur.unwrap_or_else(|| self.tabs.get(self.view_tab).map(|t| t.idx).unwrap_or(0));
                     if let Some(pos) = self.pl_view.iter().position(|&i| i == target) {
-                        sa = sa.vertical_scroll_offset((pos as f32 * full_h - 4.0 * full_h).max(0.0));
+                        let above = if thumbs { 1.0 } else { 4.0 };
+                        sa = sa.vertical_scroll_offset(((pos as f32 - above) * full_h).max(0.0));
                     }
+                } else if let Some(top) = jump {
+                    sa = sa.vertical_scroll_offset(top * full_h);
                 }
                 let wt_tab = self.tabs.get(self.view_tab).is_some_and(|t| t.wt);
                 let can_dnd = self.pl_filter.trim().is_empty();
                 let filter_q = self.pl_filter.trim().to_string();
 
-                sa.show_rows(ui, row_h, self.pl_view.len(), |ui, range| {
+                let out = sa.show_rows(ui, row_h, self.pl_view.len(), |ui, range| {
                     let w = ui.available_width();
                     for vi in range {
                         let i = self.pl_view[vi];
@@ -1023,32 +1052,62 @@ impl App {
                             }
                         }
 
-                        // 左側拖曳把手 + 播放圖示/序號
+                        // 片長與看過的位置(只用已知的資料,不為了顯示去讀檔案)
+                        let key = p.to_string_lossy();
+                        let seen = if is_cur && self.st.loaded && self.st.dur > 0.0 {
+                            Some(home::Seen { pos: self.st.pos, dur: self.st.dur })
+                        } else {
+                            self.lib.seen.get(&*key).copied()
+                        };
+                        let frac = seen.and_then(|s| home::watched(s.pos, s.dur));
+
+                        // 左側拖曳把手 + 播放圖示/序號 / 縮圖
                         let mut x = row_rect.left() + 6.0;
                         if can_dnd {
                             let hr = Rect::from_center_size(Pos2::new(x + 7.0, row_rect.center().y), Vec2::splat(14.0));
                             crate::ui_kit::paint_icon(ui.painter(), hr, crate::ui_kit::Icon::DragHandle, pal.text_weak.gamma_multiply(if hovered { 0.9 } else { 0.45 }));
                             x += 16.0;
                         }
-                        if is_cur {
-                            let pr = Rect::from_center_size(Pos2::new(x + 12.0, row_rect.center().y), Vec2::splat(14.0));
-                            crate::ui_kit::paint_icon(ui.painter(), pr, crate::ui_kit::Icon::Play, pal.accent);
+                        if thumbs {
+                            let ph = row_h - 10.0;
+                            let pic = Rect::from_min_size(Pos2::new(x + 2.0, row_rect.top() + 5.0), Vec2::new((ph * 16.0 / 9.0).min(w * 0.38), ph));
+                            // 沒有看過的位置就一定沒有縮圖:不必讀檔
+                            let tex = seen.and_then(|_| self.thumbstore.tex(ui.ctx(), &key));
+                            thumbstore::paint_picture(ui.painter(), &th, pic, tex.as_ref(), thumbstore::placeholder_icon(p), missing, frac);
+                            if is_cur {
+                                ui.painter().circle_filled(pic.center(), 14.0, Color32::from_black_alpha(170));
+                                let ir = Rect::from_center_size(pic.center() + Vec2::new(1.0, 0.0), Vec2::splat(16.0));
+                                crate::ui_kit::paint_icon(ui.painter(), ir, crate::ui_kit::Icon::Play, pal.accent);
+                            }
+                            x = pic.right() + 8.0;
                         } else {
-                            ui.painter().text(
-                                Pos2::new(x + 22.0, row_rect.center().y),
-                                Align2::RIGHT_CENTER,
-                                format!("{}", i + 1),
-                                FontId::monospace(th.type_scale[0]),
-                                pal.text_weak,
-                            );
+                            if is_cur {
+                                let pr = Rect::from_center_size(Pos2::new(x + 12.0, row_rect.center().y), Vec2::splat(14.0));
+                                crate::ui_kit::paint_icon(ui.painter(), pr, crate::ui_kit::Icon::Play, pal.accent);
+                            } else {
+                                ui.painter().text(
+                                    Pos2::new(x + 22.0, row_rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    format!("{}", i + 1),
+                                    FontId::monospace(th.type_scale[0]),
+                                    pal.text_weak,
+                                );
+                            }
+                            x += 28.0;
                         }
-                        x += 28.0;
 
                         // 右側來源圖示與滑過顯示「移除 (×)」按鈕
                         let del_rect = Rect::from_center_size(Pos2::new(row_rect.right() - 16.0, row_rect.center().y), Vec2::splat(22.0));
+                        // 縮圖檢視:移除鈕在右上、來源圖示在右下,標題寬度不會因為滑過而改變
+                        let del_rect = if thumbs { Rect::from_center_size(Pos2::new(row_rect.right() - 16.0, row_rect.top() + 17.0), Vec2::splat(22.0)) } else { del_rect };
+                        let low_y = row_rect.bottom() - 7.0 - th.type_scale[0] * 0.7;
                         let over_del = hovered && ui.input(|inp| inp.pointer.hover_pos().is_some_and(|hp| del_rect.contains(hp)));
                         let src_x = if hovered { del_rect.left() - 18.0 } else { row_rect.right() - 18.0 };
-                        let src_rect = Rect::from_center_size(Pos2::new(src_x, row_rect.center().y), Vec2::splat(14.0));
+                        let src_rect = if thumbs {
+                            Rect::from_center_size(Pos2::new(row_rect.right() - 16.0, low_y), Vec2::splat(14.0))
+                        } else {
+                            Rect::from_center_size(Pos2::new(src_x, row_rect.center().y), Vec2::splat(14.0))
+                        };
                         let src_icon = if is_yt {
                             crate::ui_kit::Icon::SourceYoutube
                         } else if is_url {
@@ -1068,7 +1127,7 @@ impl App {
                         // 標題繪製(截斷 + 搜尋命中高亮)
                         let mut max_title_w = (src_rect.left() - 6.0 - x).max(24.0);
                         if played {
-                            let cr = Pos2::new(src_rect.left() - 10.0, row_rect.center().y);
+                            let cr = Pos2::new(src_rect.left() - 10.0, src_rect.center().y);
                             let st = Stroke::new(1.6, pal.success);
                             ui.painter().line_segment([cr + Vec2::new(-4.0, 0.5), cr + Vec2::new(-1.5, 3.5)], st);
                             ui.painter().line_segment([cr + Vec2::new(-1.5, 3.5), cr + Vec2::new(4.0, -3.5)], st);
@@ -1084,14 +1143,39 @@ impl App {
                             pal.text
                         };
                         let mut job = build_highlighted_job(&name, &filter_q, th.type_scale[1], title_col, pal.warning, missing);
-                        job.wrap = egui::text::TextWrapping {
-                            max_width: max_title_w,
-                            max_rows: 1,
-                            break_anywhere: true,
-                            overflow_character: Some('…'),
-                        };
-                        let galley = ui.fonts_mut(|f| f.layout_job(job));
-                        ui.painter().galley(Pos2::new(x, row_rect.center().y - galley.size().y * 0.5), galley, title_col);
+                        if thumbs {
+                            // 兩行標題 + 「序號 · 位置 / 片長」
+                            job.wrap = thumbstore::wrap(row_rect.right() - 32.0 - x, 2);
+                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                            ui.painter().galley(Pos2::new(x, row_rect.top() + 6.0), galley, title_col);
+                            let mut meta = format!("{}", i + 1);
+                            match seen {
+                                Some(s) if s.dur > 0.0 && frac.is_some_and(|f| f < 1.0) => meta.push_str(&format!("  ·  {} / {}", fmt_time(s.pos), fmt_time(s.dur))),
+                                Some(s) if s.dur > 0.0 => meta.push_str(&format!("  ·  {}", fmt_time(s.dur))),
+                                Some(s) => meta.push_str(&tf!("  ·  看到 {}", "  ·  at {}", fmt_time(s.pos))),
+                                None => {}
+                            }
+                            let galley = thumbstore::elided(ui, &meta, th.type_scale[0], pal.text_weak, max_title_w, 1);
+                            ui.painter().galley(Pos2::new(x, low_y - galley.size().y * 0.5), galley, pal.text_weak);
+                        } else {
+                            // 片長在右側,觀看進度是它下面的短橫條;太窄時讓給標題
+                            if let Some(s) = seen.filter(|s| s.dur > 0.0 && w >= 240.0) {
+                                let galley = ui.fonts_mut(|f| f.layout_no_wrap(fmt_time(s.dur), FontId::proportional(th.type_scale[0]), pal.text_weak));
+                                let size = galley.size();
+                                let right = x + max_title_w;
+                                let tr = Rect::from_min_size(Pos2::new(right - size.x, row_rect.center().y - size.y * 0.5 - 1.0), size);
+                                ui.painter().galley(tr.min, galley, pal.text_weak);
+                                if let Some(f) = frac {
+                                    let bar = Rect::from_min_size(Pos2::new(tr.left(), tr.bottom()), Vec2::new(size.x, 2.0));
+                                    ui.painter().rect_filled(bar, 1.0, pal.border);
+                                    ui.painter().rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * f, 2.0)), 1.0, pal.accent);
+                                }
+                                max_title_w = (max_title_w - size.x - 8.0).max(24.0);
+                            }
+                            job.wrap = thumbstore::wrap(max_title_w, 1);
+                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                            ui.painter().galley(Pos2::new(x, row_rect.center().y - galley.size().y * 0.5), galley, title_col);
+                        }
 
                         // 點擊處理(支援移除鈕、Ctrl/Shift 多選、單擊播放)
                         if row_resp.clicked() {
@@ -1146,9 +1230,11 @@ impl App {
                         });
                     }
                 });
+                top_row = out.state.clamped_offset().y / full_h;
             }
         }
 
+        self.lib.pl_top = top_row;
         self.pl_scroll_to_current = false;
         if let Some((i, ctrl, shift)) = select_op {
             toggle_select_pure(&mut self.pl_selected, &mut self.pl_select_anchor, i, ctrl, shift);
