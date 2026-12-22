@@ -35,6 +35,9 @@ pub enum Icon {
     Speed,
     Chapters,
     AbLoop,
+    RepeatOff,
+    RepeatAll,
+    RepeatOne,
     PinOff,
     PinPlaying,
     PinAlways,
@@ -200,6 +203,19 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, col: Color32) {
             seg(8.0, 16.0, 16.0, 16.0);
             poly_line(&[(13.8, 5.8), (16.5, 8.0), (13.8, 10.2)]);
         }
+        // 重複播放:不靠顏色也能分辨 —— 啟用時下方多一條短槓,單檔循環中間再加「1」
+        Icon::RepeatOff | Icon::RepeatAll | Icon::RepeatOne => {
+            poly_line(&[(4.0, 10.0), (4.0, 7.8), (5.0, 5.7), (7.2, 4.8), (19.6, 4.8)]);
+            poly_line(&[(17.2, 2.2), (19.8, 4.8), (17.2, 7.4)]);
+            poly_line(&[(20.0, 11.0), (20.0, 13.2), (19.0, 15.3), (16.8, 16.2), (4.4, 16.2)]);
+            poly_line(&[(6.8, 13.6), (4.2, 16.2), (6.8, 18.8)]);
+            if icon != Icon::RepeatOff {
+                box_fill(9.0, 21.2, 15.0, 23.2, 1.0);
+            }
+            if icon == Icon::RepeatOne {
+                poly_line(&[(10.6, 8.8), (12.4, 7.6), (12.4, 13.4)]);
+            }
+        }
         Icon::PinOff => {
             box_stroke(8.5, 3.8, 15.5, 10.5, 1.2);
             seg(6.0, 11.2, 18.0, 11.2);
@@ -346,6 +362,16 @@ pub fn draw_focus_ring(ui: &Ui, rect: Rect, radius: u8, resp: &Response) {
     }
 }
 
+/// 按下時縮小的比例
+const PRESS_SHRINK: f32 = 0.06;
+
+/// 滑過 / 按下的過渡進度(0..=1);停下來之後不會再要求重繪
+fn press_anim(ui: &Ui, resp: &Response, hovered: bool, down: bool) -> (f32, f32) {
+    let secs = crate::motion::secs(crate::motion::FAST);
+    let run = |salt: &str, on: bool| ui.ctx().animate_bool_with_time(resp.id.with(salt), on, secs);
+    (run("hover", hovered), run("down", down))
+}
+
 /// 標準圖示按鈕(視覺 20px,熱區依主題 `button_hit`,自動提供無障礙標籤與快捷鍵提示)
 #[allow(dead_code)]
 pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
@@ -373,14 +399,14 @@ pub fn icon_button_ex(
     if ui.is_rect_visible(rect) {
         let enabled = ui.is_enabled();
         let hov = enabled && resp.hovered();
-        let down = enabled && resp.is_pointer_button_down_on();
-        if hov || down {
+        let (hv, dn) = press_anim(ui, &resp, hov, enabled && resp.is_pointer_button_down_on());
+        if hv > 0.0 || dn > 0.0 {
             let fill = if on_overlay {
-                Color32::from_white_alpha(if down { 48 } else { 30 })
+                Color32::from_white_alpha((30.0 * hv.max(dn) + 18.0 * dn).round() as u8)
             } else {
-                p.surface_alt
+                p.surface_alt.lerp_to_gamma(p.border, dn * 0.5).gamma_multiply(hv.max(dn))
             };
-            ui.painter().rect_filled(rect, CornerRadius::same(th.radius.sm), fill);
+            ui.painter().rect_filled(rect.shrink(dn * th.scale), CornerRadius::same(th.radius.sm), fill);
         }
         let mut col = if active {
             p.accent
@@ -392,7 +418,7 @@ pub fn icon_button_ex(
         if !enabled {
             col = col.gamma_multiply(0.4);
         }
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_px));
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_px * (1.0 - PRESS_SHRINK * dn)));
         paint_icon(ui.painter(), icon_rect, icon, col);
         draw_focus_ring(ui, rect, th.radius.sm, &resp);
         if hov {
@@ -412,12 +438,18 @@ pub fn play_button(ui: &mut Ui, paused: bool, tip: &str) -> Response {
 
     if ui.is_rect_visible(rect) {
         let hov = resp.hovered();
-        let down = resp.is_pointer_button_down_on();
-        let draw_r = if down { rect.shrink(1.0) } else { rect };
-        let fill = if hov { p.accent_hover } else { p.accent };
-        ui.painter().circle_filled(draw_r.center(), draw_r.width() * 0.5, fill);
-        let icon_rect = Rect::from_center_size(draw_r.center(), Vec2::splat((22.0 * th.scale).min(sz.x - 12.0).max(22.0)));
-        paint_icon(ui.painter(), icon_rect, if paused { Icon::Play } else { Icon::Pause }, p.text_on_accent);
+        let (hv, dn) = press_anim(ui, &resp, hov, resp.is_pointer_button_down_on());
+        let k = 1.0 - PRESS_SHRINK * dn;
+        ui.painter().circle_filled(rect.center(), rect.width() * 0.5 * k, p.accent.lerp_to_gamma(p.accent_hover, hv));
+        // 播放 ⇄ 暫停:兩個圖示交叉淡入淡出
+        let play = ui.ctx().animate_bool_with_time(resp.id.with("play"), paused, crate::motion::secs(crate::motion::NORMAL));
+        let px = (22.0 * th.scale).min(sz.x - 12.0).max(22.0) * k;
+        for (icon, a) in [(Icon::Play, play), (Icon::Pause, 1.0 - play)] {
+            if a > 0.0 {
+                let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(px * (0.7 + 0.3 * a)));
+                paint_icon(ui.painter(), icon_rect, icon, p.text_on_accent.gamma_multiply(a));
+            }
+        }
         draw_focus_ring(ui, rect, 20, &resp);
         if hov {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

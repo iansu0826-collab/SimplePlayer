@@ -130,7 +130,7 @@ pub struct SearchableSetting {
 }
 
 pub const SEARCH_INDEX: &[SearchableSetting] = &[
-    SearchableSetting { id: "end_action", tab: SettingsTab::Play, zh: "播放完畢後 單檔循環 下一部 停止", en: "When playback ends loop next stop", keywords: "repeat eof" },
+    SearchableSetting { id: "end_action", tab: SettingsTab::Play, zh: "播放完畢後 重複播放 清單循環 單檔循環 下一部 停止", en: "When playback ends repeat playlist loop next stop", keywords: "eof" },
     SearchableSetting { id: "open_mode", tab: SettingsTab::Play, zh: "播放中再開啟其他檔案 單一視窗 開新視窗", en: "Opening another file single window new window", keywords: "instance replace" },
     SearchableSetting { id: "chapter_osd", tab: SettingsTab::Play, zh: "章節切換提示 OSD", en: "Chapter name OSD", keywords: "chapter" },
     SearchableSetting { id: "music_lyrics", tab: SettingsTab::Play, zh: "音樂畫面 封面 歌詞 背景 動畫", en: "Music view cover lyrics background animation", keywords: "lrc ytmusic" },
@@ -155,7 +155,7 @@ pub const SEARCH_INDEX: &[SearchableSetting] = &[
     SearchableSetting { id: "accent", tab: SettingsTab::Appearance, zh: "強調色 圓角 面板不透明度", en: "Accent color corner radius bar opacity", keywords: "coral blue emerald" },
     SearchableSetting { id: "bar_editor", tab: SettingsTab::Appearance, zh: "操作面板按鈕編輯器 按鈕大小 自動隱藏", en: "Control bar editor button size autohide", keywords: "toolbar customize" },
     SearchableSetting { id: "font_scale", tab: SettingsTab::Appearance, zh: "介面字型 文字大小 介面縮放", en: "Interface font text size UI scale zoom", keywords: "typography dpi" },
-    SearchableSetting { id: "layout_dock", tab: SettingsTab::Appearance, zh: "播放清單位置 停靠側欄 浮動 頂部資訊列 進度條", en: "Playlist position dock sidebar float top bar seekbar", keywords: "layout" },
+    SearchableSetting { id: "layout_dock", tab: SettingsTab::Appearance, zh: "播放清單位置 停靠側欄 浮動 頂部資訊列 進度條 全螢幕控制列 漸層 懸浮", en: "Playlist position dock sidebar float top bar seekbar fullscreen gradient floating panel", keywords: "layout overlay" },
     SearchableSetting { id: "on_top", tab: SettingsTab::Advanced, zh: "最上層顯示 置頂 語言 系統媒體控制 工作列進度", en: "Always on top pin language system media taskbar", keywords: "window smtc" },
     SearchableSetting { id: "render_backend", tab: SettingsTab::Advanced, zh: "繪圖後端 Direct3D 11 ANGLE OpenGL 預設播放器 更新", en: "Rendering backend Direct3D 11 ANGLE OpenGL default player update", keywords: "mpv ytdlp" },
 ];
@@ -511,13 +511,14 @@ impl App {
     fn row_end_action(&mut self, ui: &mut egui::Ui, def: &Settings) {
         let mut cur = match self.settings.end_action.as_str() {
             "stop" => 0,
-            "loop" => 2,
+            "loop_all" => 2,
+            "loop" => 3,
             _ => 1,
         };
         let modified = self.settings.end_action != def.end_action;
         if setting_row(ui, t!("播放完畢後", "When playback ends"), t!("目前檔案播到結尾時的動作", "Action when the current file finishes"), modified, |ui| {
-            if segmented(ui, "seg_end_act", &mut cur, &[(0, t!("停止", "Stop")), (1, t!("播放下一個", "Play next")), (2, t!("單檔循環", "Loop file"))]) {
-                self.settings.end_action = ["stop", "next", "loop"][cur].into();
+            if segmented(ui, "seg_end_act", &mut cur, &[(0, t!("停止", "Stop")), (1, t!("播放下一個", "Play next")), (2, t!("清單循環", "Loop playlist")), (3, t!("單檔循環", "Loop file"))]) {
+                self.settings.end_action = ["stop", "next", "loop_all", "loop"][cur].into();
                 self.apply_loop();
                 self.settings.save();
             }
@@ -995,6 +996,7 @@ impl App {
         let mut is_ov = self.settings.appearance.window_bar == "overlay";
         let modified = self.settings.appearance.playlist_pos != def.playlist_pos
             || self.settings.appearance.window_bar != def.window_bar
+            || self.settings.appearance.overlay_style != def.overlay_style
             || self.settings.appearance.top_bar != def.top_bar
             || self.settings.appearance.seekbar_style != def.seekbar_style
             || self.settings.appearance.seekbar_chapters != def.seekbar_chapters
@@ -1039,6 +1041,15 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t!("全螢幕 / 疊加控制列樣式", "Fullscreen / overlay bar style"));
+                    let mut fl = self.settings.appearance.overlay_style == "float";
+                    if segmented(ui, "seg_overlay_style", &mut fl, &[(false, t!("漸層(預設)", "Gradient")), (true, t!("懸浮面板", "Floating panel"))]) {
+                        self.settings.appearance.overlay_style = if fl { "float" } else { "gradient" }.into();
+                        self.settings.save();
+                    }
+                });
+                ui.add_space(4.0);
                 let mut tb = self.settings.appearance.top_bar;
                 if ui.checkbox(&mut tb, t!("顯示頂部媒體資訊列(疊在影片上方,隨滑鼠閒置隱藏)", "Show top media info bar")).changed() {
                     self.settings.appearance.top_bar = tb;
@@ -1069,6 +1080,7 @@ impl App {
         ) {
             self.settings.appearance.playlist_pos = def.playlist_pos;
             self.settings.appearance.window_bar = def.window_bar;
+            self.settings.appearance.overlay_style = def.overlay_style;
             self.settings.appearance.top_bar = def.top_bar;
             self.settings.appearance.seekbar_style = def.seekbar_style;
             self.settings.appearance.seekbar_chapters = def.seekbar_chapters;

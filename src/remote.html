@@ -498,7 +498,7 @@ document.querySelectorAll("details").forEach(d => {
 const opt = (sel, v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); };
 for (const s of SPEEDS) opt($("speed"), s, s.toFixed(2) + "x");
 for (const [v, t] of [[0, L.off], [15, "15 " + L.min], [30, "30 " + L.min], [60, "60 " + L.min], [90, "90 " + L.min], [120, "120 " + L.min], [-1, L.eof]]) opt($("sleep"), v, t);
-for (const [v, t] of [["stop", L.e_stop], ["next", L.e_next], ["loop", L.e_loop]]) opt($("end"), v, t);
+for (const [v, t] of [["stop", L.e_stop], ["next", L.e_next], ["loop_all", L.e_loopall], ["loop", L.e_loop]]) opt($("end"), v, t);
 for (const [v, t] of [["none", L.anim_none], ["smooth", L.anim_smooth], ["fade", L.anim_fade], ["zoom", L.anim_zoom], ["glow", L.anim_glow]]) opt($("st_anim"), v, t);
 
 $("speed").addEventListener("change", e => cmd({ speed: parseFloat(e.target.value) }));

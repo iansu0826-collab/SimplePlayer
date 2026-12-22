@@ -4,6 +4,11 @@ use super::*;
 use eframe::egui::TextEdit;
 use crate::features::*;
 
+/// 連續 `streak` 部無法播放後,還要不要再試下一部:最多 5 部,而且清單循環時不超過整份清單一輪
+fn may_skip(streak: u32, len: usize) -> bool {
+    (streak as usize) < len.min(5)
+}
+
 impl App {
     pub(crate) fn open_url(&mut self, url: &str) {
         let url = url.trim();
@@ -192,7 +197,8 @@ impl App {
             return; // 只對匯入的 YouTube 清單做
         }
         let format = self.ytdl_fmt();
-        let window: Vec<PathBuf> = [Some(self.idx), Some(self.idx + 1), self.idx.checked_sub(1)].into_iter().flatten().filter_map(|i| self.playlist.get(i).cloned()).collect();
+        let next = self.next_index();
+        let window: Vec<PathBuf> = [Some(self.idx), next, self.idx.checked_sub(1)].into_iter().flatten().filter_map(|i| self.playlist.get(i).cloned()).collect();
         // 不在範圍內、太舊、畫質設定改了、用過失敗的:停掉並刪檔
         let before = self.yt_prefetch.len();
         let mut kept = Vec::new();
@@ -214,7 +220,7 @@ impl App {
             return;
         }
         let (Some(ytdlp), Some(dir)) = (self.ytdlp.clone(), crate::ytlist::prefetch_dir()) else { return };
-        for i in [Some(self.idx + 1), self.idx.checked_sub(1)].into_iter().flatten() {
+        for i in [next, self.idx.checked_sub(1)].into_iter().flatten() {
             let Some(url) = self.playlist.get(i).cloned() else { continue };
             // 已經有了(含解析失敗的:不重試,等它離開範圍)
             if !self.yt_titles.contains_key(&url) || self.yt_prefetch.iter().any(|p| p.url == url) {
@@ -231,7 +237,7 @@ impl App {
             };
             let file = crate::ytlist::prefetch_file(&dir, &id);
             let (ready, done, cancel) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-            dbg_t(&format!("yt prefetch start: {id} ({})", if i > self.idx { "next" } else { "previous" }));
+            dbg_t(&format!("yt prefetch start: {id} ({})", if Some(i) == next { "next" } else { "previous" }));
             crate::ytlist::spawn_prefetch(id, file.clone(), format.clone(), ytdlp, tool_path("deno"), self.yt_cookie_args(), ready.clone(), done.clone(), cancel.clone());
             self.yt_prefetch.push(Prefetch { url, file, format, ready, done, cancel, at: Instant::now(), bad: false, direct: None });
             return;
@@ -358,8 +364,15 @@ impl App {
 
     /// 每秒呼叫:符合條件就把下一部排進 mpv 的清單;條件不再成立就撤掉
     pub(crate) fn queue_next_tick(&mut self) {
-        let next = self.playlist.get(self.idx + 1).cloned();
-        let want = self.settings.end_action == "next"
+        // 連續失敗的計數:真的播了幾秒才算這部可以播(只載入成功、一播就中斷的不算)
+        if self.yt_fail_streak > 0 && !self.st.paused && !self.st.buffering {
+            self.yt_ok_secs += 1;
+            if self.yt_ok_secs >= 5 {
+                self.yt_fail_streak = 0;
+            }
+        }
+        let next = self.next_index().and_then(|i| self.playlist.get(i)).cloned();
+        let want = matches!(self.settings.end_action.as_str(), "next" | "loop_all")
             && !self.sleep.end_of_file()
             && self.st.loaded
             && self.st.dur > 0.0
@@ -403,7 +416,8 @@ impl App {
         dbg_t(&format!("mpv next: started ({})", if requested { "user" } else { "auto" }));
         if !requested {
             // mpv 播完自己接下去:清單的位置跟著往下
-            match self.playlist.iter().position(|p| *p == next) {
+            let at = self.next_index().filter(|&i| self.playlist[i] == next);
+            match at.or_else(|| self.playlist.iter().position(|p| *p == next)) {
                 Some(i) => self.idx = i,
                 None => {
                     // 清單已經沒有這部(極少見):照目前清單重新開
@@ -425,12 +439,15 @@ impl App {
         let Some(cur) = self.cur_path.clone() else { return false };
         let Some(title) = self.yt_titles.get(&cur).cloned() else { return false };
         // 連續失敗太多次就停下來顯示錯誤(例如網路斷線,整份清單都會失敗)
-        if self.yt_fail_streak >= 5 || self.idx + 1 >= self.playlist.len() {
+        // 清單循環時,整份清單都試過一輪也要停,不能一直繞圈
+        let Some(next) = self.next_index() else { return false };
+        if !may_skip(self.yt_fail_streak, self.playlist.len()) {
             return false;
         }
         self.yt_fail_streak += 1;
+        self.yt_ok_secs = 0;
         self.osd(tf!("無法播放,已跳過:{}", "Can't play, skipped: {}", clip_text(&title, 60)));
-        self.play_index(self.idx + 1);
+        self.play_index(next);
         true
     }
 
@@ -552,4 +569,21 @@ impl App {
     // -----------------------------------------------------------------------
     // 畫質
     // -----------------------------------------------------------------------
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failing_playlist_never_loops_forever() {
+        // 整份清單都放不了、又設定清單循環(下一部永遠存在):跳過的次數仍有上限
+        for (len, max) in [(1, 1), (2, 2), (3, 3), (50, 5)] {
+            let mut streak = 0;
+            while may_skip(streak, len) {
+                streak += 1;
+            }
+            assert_eq!(streak, max);
+        }
+    }
 }

@@ -140,7 +140,7 @@ pub fn parse_cmd(body: &str) -> Option<Cmd> {
         return (kind == "sub" || id.is_some()).then_some(Cmd::Track(kind, id));
     }
     if let Some(e) = v.get("end").and_then(|x| x.as_str()) {
-        return ["stop", "next", "loop"].into_iter().find(|x| *x == e).map(Cmd::EndAction);
+        return ["stop", "next", "loop_all", "loop"].into_iter().find(|x| *x == e).map(Cmd::EndAction);
     }
     if v.get("chapter").is_some() {
         return index("chapter").map(Cmd::Chapter);
@@ -380,7 +380,7 @@ fn page(token: &str) -> String {
         ("lost", "和播放器的連線中斷", "Lost connection to the player"), ("nothing", "沒有播放中的影片", "Nothing playing"),
         ("playback", "播放", "Playback"), ("as", "音訊與字幕", "Audio & subtitles"), ("video", "畫面", "Video"),
         ("start", "開頭", "Start"), ("fback", "上一格", "◂ Frame"), ("ffwd", "下一格", "Frame ▸"), ("ab", "A-B 循環", "A-B loop"),
-        ("end", "播放完畢後", "When it ends"), ("e_stop", "停止", "Stop"), ("e_next", "播放下一個", "Play next"), ("e_loop", "單檔循環", "Loop this file"),
+        ("end", "播放完畢後", "When it ends"), ("e_stop", "停止", "Stop"), ("e_next", "播放下一個", "Play next"), ("e_loopall", "清單循環", "Loop playlist"), ("e_loop", "單檔循環", "Loop this file"),
         ("chapter", "章節", "Chapter"), ("pchap", "上一章", "Prev chapter"), ("nchap", "下一章", "Next chapter"), ("skip", "略過片段", "Skip segment"),
         ("bprev", "上一個書籤", "Prev bookmark"), ("badd", "加書籤", "Add bookmark"), ("bnext", "下一個書籤", "Next bookmark"),
         ("sdelay", "字幕延遲", "Subtitle delay"), ("svis", "顯示 / 隱藏字幕", "Show / hide subs"), ("danmaku", "彈幕", "Danmaku"),
@@ -883,6 +883,7 @@ mod tests {
         assert_eq!(parse_cmd(r#"{"track":"video","id":1}"#), None);
         assert_eq!(parse_cmd(r#"{"track":"sub","id":"x"}"#), None);
         assert_eq!(parse_cmd(r#"{"end":"loop"}"#), Some(Cmd::EndAction("loop")));
+        assert_eq!(parse_cmd(r#"{"end":"loop_all"}"#), Some(Cmd::EndAction("loop_all")));
         assert_eq!(parse_cmd(r#"{"end":"rm -rf"}"#), None);
         assert_eq!(parse_cmd(r#"{"chapter":2}"#), Some(Cmd::Chapter(2)));
         assert_eq!(parse_cmd(r#"{"chapter":-1}"#), None);

@@ -163,7 +163,139 @@ pub fn layout_bar(entries: &[BarEntry], avail_width: f32, w: &BarWidths) -> BarL
     BarLayout { left, center, right, overflow, show_vol_slider, show_full_time }
 }
 
+/// 疊在影片上的控制列 / 頂部資訊的外觀
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum OverlayLook {
+    /// 實底(高對比主題的漸層樣式、固定控制列時的頂部資訊)
+    Solid,
+    Gradient,
+    Float,
+}
+
+/// 頂部資訊列的 Area(OSD 依它的位置排在下面)
+pub const TOP_INFO_ID: &str = "sp_top_info_bar";
+
+/// 懸浮面板離影片邊緣的距離與最大寬度
+const FLOAT_MARGIN: f32 = 14.0;
+const FLOAT_MAX_W: f32 = 900.0;
+
+fn float_width(avail: f32, scale: f32) -> f32 {
+    (avail - FLOAT_MARGIN * 2.0).min(FLOAT_MAX_W * scale).max(160.0)
+}
+
+/// 漸層在離影片邊緣 `dist` 處的濃度(1 = 最濃):文字所在的 `solid` 高度內維持最濃,之後平滑淡到 0
+fn scrim_strength(dist: f32, solid: f32, fade: f32) -> f32 {
+    let t = ((dist - solid) / fade.max(1.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// 漸層最濃處的顏色:沿用設定的不透明度,但至少 72%,全白畫面上的次要文字才有 4.5:1
+fn scrim_color(scrim: Color32) -> Color32 {
+    const MIN_ALPHA: f32 = 0.72 * 255.0;
+    scrim.gamma_multiply((MIN_ALPHA / f32::from(scrim.a()).max(1.0)).max(1.0))
+}
+
+/// 從 `area` 的上緣(`top`)或下緣開始的漸層
+fn paint_scrim(p: &egui::Painter, area: Rect, top: bool, solid: f32, fade: f32, scrim: Color32) {
+    const STEPS: usize = 12;
+    let col = scrim_color(scrim);
+    let fade = fade.min((area.height() * 0.4 - solid).max(1.0));
+    let mut mesh = egui::Mesh::default();
+    let mut row = |dist: f32| {
+        let y = if top { area.top() + dist } else { area.bottom() - dist };
+        let c = col.gamma_multiply(scrim_strength(dist, solid, fade));
+        mesh.colored_vertex(Pos2::new(area.left(), y), c);
+        mesh.colored_vertex(Pos2::new(area.right(), y), c);
+    };
+    row(0.0);
+    for i in 0..=STEPS {
+        row(solid + fade * i as f32 / STEPS as f32);
+    }
+    for i in 0..=STEPS as u32 {
+        mesh.add_triangle(i * 2, i * 2 + 1, i * 2 + 2);
+        mesh.add_triangle(i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    p.with_clip_rect(area).add(egui::Shape::mesh(mesh));
+}
+
+/// 懸浮面板的底:圓角、細框與陰影
+fn float_frame(th: &crate::theme::Theme) -> Frame {
+    Frame::new()
+        .fill(th.palette.overlay_scrim)
+        .stroke(Stroke::new(1.0, if th.high_contrast { th.palette.border } else { Color32::from_white_alpha(30) }))
+        .corner_radius(CornerRadius::same(th.radius.lg))
+        .shadow(egui::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(92) })
+}
+
+/// 重複播放的圖示與是否啟用
+fn repeat_icon(mode: &str) -> (Icon, bool) {
+    match mode {
+        "loop_all" => (Icon::RepeatAll, true),
+        "loop" => (Icon::RepeatOne, true),
+        _ => (Icon::RepeatOff, false),
+    }
+}
+
 impl App {
+    /// 控制列是不是疊在影片上(全螢幕,或視窗模式設成疊加)
+    pub(crate) fn overlay_bar(&self) -> bool {
+        self.fs_layout() || self.settings.appearance.window_bar == "overlay"
+    }
+
+    pub(crate) fn overlay_look(&self, th: &crate::theme::Theme) -> OverlayLook {
+        if !self.overlay_bar() {
+            OverlayLook::Solid
+        } else if self.settings.appearance.overlay_style == "float" {
+            OverlayLook::Float
+        } else if th.high_contrast {
+            OverlayLook::Solid
+        } else {
+            OverlayLook::Gradient
+        }
+    }
+
+    /// 全螢幕 / 視窗疊加的控制列(`alpha` = 淡入淡出)。回傳控制項所在的範圍:
+    /// 漸層往上淡出的部分只是畫在外面,不算在內,點下去仍是點影片
+    pub(crate) fn overlay_controls_ui(&mut self, ctx: &egui::Context, alpha: f32, fs: bool) -> Rect {
+        let th = crate::theme::theme(ctx);
+        let target = if fs { ctx.content_rect() } else { self.vrect };
+        let look = self.overlay_look(&th);
+        // (左右留白, 下方留白, 外框)
+        let (w, bottom, frame) = match look {
+            OverlayLook::Gradient => (target.width(), 0.0, Frame::new()),
+            OverlayLook::Float => (float_width(target.width(), th.scale), FLOAT_MARGIN, float_frame(&th)),
+            OverlayLook::Solid if fs => (target.width(), 0.0, Frame::new().fill(th.palette.overlay_scrim)),
+            OverlayLook::Solid => (target.width() - 20.0, 10.0, Frame::new().fill(th.palette.overlay_scrim).corner_radius(CornerRadius::same(th.radius.lg))),
+        };
+        egui::Area::new(Id::unique("fs_controls"))
+            .order(Order::Foreground)
+            .fixed_pos(Pos2::new(target.center().x - w / 2.0, target.bottom() - bottom))
+            .pivot(Align2::LEFT_BOTTOM)
+            .show(ctx, |ui| {
+                ui.set_opacity(alpha);
+                if look == OverlayLook::Gradient {
+                    // 按鈕列與進度條維持最濃,再往上淡出
+                    paint_scrim(ui.painter(), target, false, th.play_hit + 12.0 + 18.0 * th.scale, 90.0 * th.scale, th.palette.overlay_scrim);
+                }
+                frame.inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
+                    ui.set_width((w - 24.0).max(160.0));
+                    self.controls_ui_mode(ui, true);
+                });
+            })
+            .response
+            .rect
+    }
+
+    /// 重複播放的四種模式(按鈕右鍵、「更多」選單共用)
+    pub(crate) fn repeat_menu_ui(&mut self, ui: &mut egui::Ui) {
+        for mode in ["next", "loop_all", "loop", "stop"] {
+            if ui.radio(self.settings.end_action == mode, crate::playback::repeat_label(mode)).clicked() {
+                self.set_end_action(mode);
+                ui.close();
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn controls_ui(&mut self, ui: &mut egui::Ui) {
         self.controls_ui_mode(ui, false);
@@ -174,6 +306,8 @@ impl App {
         let pal = th.palette;
         if on_overlay {
             ui.visuals_mut().override_text_color = Some(pal.overlay_text);
+            // 音量滑桿的軌道:主題的底色在深色覆蓋層上看不見(深色)或太刺眼(淺色)
+            ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_white_alpha(56);
         }
         ui.add_space(2.0);
         self.seekbar(ui);
@@ -366,11 +500,16 @@ impl App {
                 }
             }
             ControlItem::Repeat => {
-                let on = matches!(self.settings.end_action.as_str(), "loop" | "loop_all");
-                let tip = self.with_key(t!("重複播放", "Repeat"), Act::Repeat);
-                if ui_kit::icon_button_ex(ui, Icon::AbLoop, 20.0, hit, &tip, on_overlay, on).clicked() {
+                use crate::playback::{next_repeat, repeat_label};
+                let mode = self.settings.end_action.as_str();
+                let (icon, on) = repeat_icon(mode);
+                let text = tf!("重複播放:{}(點一下:{};右鍵:全部選項)", "Repeat: {} (click: {}; right-click: all options)", repeat_label(mode), repeat_label(next_repeat(mode)));
+                let tip = self.with_key(&text, Act::Repeat);
+                let r = ui_kit::icon_button_ex(ui, icon, 20.0, hit, &tip, on_overlay, on);
+                if r.clicked() {
                     self.cycle_repeat();
                 }
+                r.context_menu(|ui| self.repeat_menu_ui(ui));
             }
             ControlItem::Screenshot => {
                 let tip = self.with_key(t!("截圖", "Screenshot"), Act::Screenshot);
@@ -516,16 +655,27 @@ impl App {
         };
         let sub = self.cur_path.as_deref().map(crate::media::media_subtitle).unwrap_or_default();
 
-        let area = egui::Area::new(Id::unique("sp_top_info_bar"))
+        let look = self.overlay_look(&th);
+        let (w, pos, frame) = match look {
+            OverlayLook::Solid => (vr.width(), vr.min, Frame::new().fill(pal.overlay_scrim)),
+            OverlayLook::Gradient => (vr.width(), vr.min, Frame::new()),
+            OverlayLook::Float => {
+                let w = float_width(vr.width(), th.scale);
+                (w, Pos2::new(vr.center().x - w / 2.0, vr.top() + FLOAT_MARGIN), float_frame(&th))
+            }
+        };
+        let area = egui::Area::new(Id::unique(TOP_INFO_ID))
             .order(Order::Middle)
-            .fixed_pos(vr.min)
+            .fixed_pos(pos)
             .show(ctx, |ui| {
                 ui.set_opacity(alpha);
-                Frame::new()
-                    .fill(pal.overlay_scrim)
+                if look == OverlayLook::Gradient {
+                    paint_scrim(ui.painter(), vr, true, th.button_hit + 14.0, 80.0 * th.scale, pal.overlay_scrim);
+                }
+                frame
                     .inner_margin(Margin::symmetric(14, 6))
                     .show(ui, |ui| {
-                        ui.set_width((vr.width() - 28.0).max(80.0));
+                        ui.set_width((w - 28.0).max(80.0));
                         ui.horizontal(|ui| {
                             let right_reserve = 116.0;
                             let text_w = (ui.available_width() - right_reserve).max(60.0);
@@ -608,6 +758,58 @@ mod tests {
                 + w.btn; // More button
             assert!(sum <= test_w + 1.0, "width={test_w} exceeded: sum={sum}");
         }
+    }
+
+    #[test]
+    fn gradient_text_rows_are_readable_on_white_video() {
+        use crate::theme::{composite_over, contrast_ratio, Appearance};
+        for mode in ["dark", "light", "oled"] {
+            for opacity in [0.60, 0.72, 0.85, 0.98] {
+                let app = Appearance { theme: mode.into(), bar_opacity: opacity, ..Appearance::default() };
+                for tier in [0, 2] {
+                    let th = crate::theme::build_theme_hires(&app, true, tier);
+                    let p = th.palette;
+                    let at = |dist: f32, solid: f32, fade: f32| composite_over(scrim_color(p.overlay_scrim).gamma_multiply(scrim_strength(dist, solid, fade)), Color32::WHITE);
+                    // 按鈕列:4px 外距 + 2px 間距 + 按鈕高;時間文字與圖示都在這個高度以內
+                    let (solid, fade) = (th.play_hit + 12.0 + 18.0 * th.scale, 90.0 * th.scale);
+                    for dist in [0.0, 6.0 + th.play_hit / 2.0, 6.0 + th.play_hit] {
+                        let bg = at(dist, solid, fade);
+                        for fg in [p.overlay_text, p.overlay_text_weak] {
+                            let c = contrast_ratio(fg, bg);
+                            assert!(c >= 4.5, "{mode} {opacity} dist {dist}: {c:.2}");
+                        }
+                    }
+                    // 進度條那一列(中心約在按鈕列上方 13px):預設不透明度下已播放的部分至少 3:1(非文字)
+                    let c = contrast_ratio(p.accent, at(th.play_hit + 8.0 + 13.0 * th.scale, solid, fade));
+                    assert!(c >= 3.0 || opacity < 0.85 || mode == "light", "seekbar row {c:.2}");
+                    // 頂部資訊:標題與副標題都在按鈕高度內
+                    let c = contrast_ratio(p.overlay_text_weak, at(12.0 + th.button_hit, th.button_hit + 14.0, 80.0));
+                    assert!(c >= 4.5, "top info {c:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_fades_smoothly_to_nothing() {
+        let s: Vec<f32> = (0..=200).map(|d| scrim_strength(d as f32, 50.0, 100.0)).collect();
+        assert!(s[..=50].iter().all(|v| *v == 1.0));
+        assert!(s.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.02), "no visible edge");
+        assert_eq!(s[150], 0.0);
+    }
+
+    #[test]
+    fn floating_panel_has_a_width_limit() {
+        assert_eq!(float_width(1920.0, 1.0), 900.0);
+        assert_eq!(float_width(1920.0, 1.2), 1080.0);
+        assert_eq!(float_width(480.0, 1.0), 480.0 - FLOAT_MARGIN * 2.0);
+    }
+
+    #[test]
+    fn repeat_modes_have_distinct_icons() {
+        let icons: Vec<Icon> = ["next", "loop_all", "loop"].iter().map(|m| repeat_icon(m).0).collect();
+        assert!(icons[0] != icons[1] && icons[1] != icons[2] && icons[0] != icons[2]);
+        assert!(!repeat_icon("stop").1);
     }
 
     #[test]

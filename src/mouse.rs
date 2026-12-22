@@ -257,7 +257,7 @@ impl App {
         if self.mouse.phase == Phase::Active {
             if let Some(v) = self.mouse.press.as_ref().map(|p| p.speed) {
                 self.apply_speed(v);
-                self.osd(tf!("速度 {:.2}x", "Speed {:.2}x", v));
+                self.osd_speed();
             }
             self.mouse.phase = Phase::Spent;
         }

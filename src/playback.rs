@@ -2,6 +2,53 @@
 
 use super::*;
 
+/// 播完一部之後要做的事
+#[derive(Debug, PartialEq)]
+enum EofStep {
+    /// 停在結尾
+    Stay,
+    /// 播清單的第幾部
+    Play(usize),
+    /// 從頭再播同一部
+    Restart,
+}
+
+fn next_index(idx: usize, len: usize, end_action: &str) -> Option<usize> {
+    if idx + 1 < len {
+        Some(idx + 1)
+    } else {
+        (end_action == "loop_all" && len > 1).then_some(0)
+    }
+}
+
+/// 單檔循環(`loop`)由 mpv 的 loop-file 處理,不會走到這裡
+fn eof_step(idx: usize, len: usize, end_action: &str) -> EofStep {
+    match (end_action, next_index(idx, len, end_action)) {
+        ("next" | "loop_all", Some(i)) => EofStep::Play(i),
+        ("loop_all", None) => EofStep::Restart,
+        _ => EofStep::Stay,
+    }
+}
+
+/// 重複播放按鈕按一下之後的模式:不重複 → 整份清單循環 → 單檔循環 → 不重複
+pub(crate) fn next_repeat(mode: &str) -> &'static str {
+    match mode {
+        "loop_all" => "loop",
+        "loop" => "next",
+        _ => "loop_all",
+    }
+}
+
+/// 播完後動作的名稱(按鈕提示、右鍵選單、OSD)
+pub(crate) fn repeat_label(mode: &str) -> &'static str {
+    match mode {
+        "loop_all" => t!("清單循環", "Repeat all"),
+        "loop" => t!("單檔循環", "Repeat one"),
+        "stop" => t!("播完後停止", "Stop after this file"),
+        _ => t!("不重複", "Off"),
+    }
+}
+
 impl App {
     pub(crate) fn load_current(&mut self) {
         self.refresh_af_if_stale();
@@ -228,9 +275,14 @@ impl App {
         }
     }
 
+    /// 清單的下一部(整份清單循環時,最後一部的下一部是第一部)
+    pub(crate) fn next_index(&self) -> Option<usize> {
+        next_index(self.idx, self.playlist.len(), &self.settings.end_action)
+    }
+
     pub(crate) fn next_file(&mut self) {
-        if self.idx + 1 < self.playlist.len() {
-            self.play_index(self.idx + 1);
+        if let Some(i) = self.next_index() {
+            self.play_index(i);
         } else {
             self.osd(t!("已經是最後一個", "This is the last one"));
         }
@@ -391,22 +443,20 @@ impl App {
 
     /// 控制列的重複播放按鈕:不重複 → 整份清單循環 → 單檔循環
     pub(crate) fn cycle_repeat(&mut self) {
-        let next = match self.settings.end_action.as_str() {
-            "loop_all" => "loop",
-            "loop" => "next",
-            _ => "loop_all",
-        };
-        self.set_end_action(next);
+        self.set_end_action(next_repeat(&self.settings.end_action));
     }
 
     pub(crate) fn set_end_action(&mut self, action: &str) {
         self.settings.end_action = action.into();
         self.apply_loop();
         self.settings.save();
+        self.osd(tf!("重複播放:{}", "Repeat: {}", repeat_label(action)));
     }
 
     pub(crate) fn apply_loop(&mut self) {
-        self.mpv.set_str("loop-file", if self.settings.end_action == "loop" { "inf" } else { "no" });
+        // 睡眠定時「播完這部」期間不循環,否則永遠不會播完
+        let on = self.settings.end_action == "loop" && !self.sleep.end_of_file();
+        self.mpv.set_str("loop-file", if on { "inf" } else { "no" });
     }
 
     // -----------------------------------------------------------------------
@@ -423,6 +473,7 @@ impl App {
             self.on_stream_retries_exhausted();
             return;
         }
+        self.yt_fail_streak = 0;
         // 睡眠定時「播完這部」:暫停或關閉,不接著播下一部
         if self.sleep_on_eof() {
             return;
@@ -431,8 +482,17 @@ impl App {
         if self.wt_on_eof() {
             return;
         }
-        if self.settings.end_action == "next" && self.idx + 1 < self.playlist.len() {
-            self.play_index(self.idx + 1);
+        match eof_step(self.idx, self.playlist.len(), &self.settings.end_action) {
+            EofStep::Play(i) => self.play_index(i),
+            EofStep::Restart => {
+                // 清單只有一部:等同單檔循環。先跳回開頭再解除 keep-open 的暫停,順序反過來會馬上又停在結尾
+                dbg_t("loop_all: single item, restarting");
+                let _ = self.mpv.command(&["seek", "0", "absolute+exact"]);
+                self.mpv.set_flag("pause", false);
+                self.st.pos = 0.0;
+                self.st.paused = false;
+            }
+            EofStep::Stay => {}
         }
     }
 
@@ -729,5 +789,44 @@ impl App {
     /// 目前設定下給 yt-dlp 的格式
     pub(crate) fn ytdl_fmt(&self) -> String {
         features::ytdl_format(self.effective_stream_quality(), features::avoid_av1(&self.settings, &self.gl_renderer))
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn end_of_file_actions() {
+        // 中間的項目:next / loop_all 都播下一部,stop 停住
+        assert_eq!(eof_step(0, 3, "next"), EofStep::Play(1));
+        assert_eq!(eof_step(0, 3, "loop_all"), EofStep::Play(1));
+        assert_eq!(eof_step(0, 3, "stop"), EofStep::Stay);
+        // 最後一部:只有 loop_all 回到第一部
+        assert_eq!(eof_step(2, 3, "next"), EofStep::Stay);
+        assert_eq!(eof_step(2, 3, "loop_all"), EofStep::Play(0));
+        assert_eq!(eof_step(2, 3, "stop"), EofStep::Stay);
+        // 只有一部(或清單是空的):loop_all 等同單檔循環
+        assert_eq!(eof_step(0, 1, "loop_all"), EofStep::Restart);
+        assert_eq!(eof_step(0, 0, "loop_all"), EofStep::Restart);
+        assert_eq!(eof_step(0, 1, "next"), EofStep::Stay);
+    }
+
+    #[test]
+    fn next_wraps_only_in_loop_all() {
+        assert_eq!(next_index(1, 2, "loop_all"), Some(0));
+        assert_eq!(next_index(1, 2, "next"), None);
+        assert_eq!(next_index(1, 2, "loop"), None);
+        // 只有一部時沒有「下一部」:不會把同一部預先排到自己後面
+        assert_eq!(next_index(0, 1, "loop_all"), None);
+        assert_eq!(next_index(0, 0, "loop_all"), None);
+    }
+
+    #[test]
+    fn repeat_button_cycle() {
+        assert_eq!(next_repeat("next"), "loop_all");
+        assert_eq!(next_repeat("loop_all"), "loop");
+        assert_eq!(next_repeat("loop"), "next");
+        assert_eq!(next_repeat("stop"), "loop_all");
     }
 }
