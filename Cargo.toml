@@ -1,6 +1,6 @@
 [package]
 name = "simpleplayer"
-version = "1.8.3"
+version = "2.0.0"
 edition = "2021"
 description = "libmpv based video player"
 license = "GPL-3.0-or-later"
