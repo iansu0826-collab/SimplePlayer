@@ -588,6 +588,7 @@ impl App {
                 items: self.playlist.clone(),
                 idx: self.idx,
                 titles: self.yt_titles.clone(),
+                after: Vec::new(),
             })
         } else {
             let t = self.tabs.get(tab)?;
@@ -596,12 +597,34 @@ impl App {
                 items: t.items.clone(),
                 idx: t.idx,
                 titles: t.titles.clone(),
+                after: Vec::new(),
             })
         }
     }
 
+    /// 分頁目前的清單(播放中的分頁在 App 上)
+    fn tab_items(&self, tab: usize) -> &[PathBuf] {
+        if tab == self.play_tab {
+            &self.playlist
+        } else {
+            self.tabs.get(tab).map(|t| t.items.as_slice()).unwrap_or_default()
+        }
+    }
+
+    /// 移除完成後:記下移除後的內容,復原時用來確認清單沒有再變過
+    fn keep_undo(&mut self, snap: Option<UndoRemoveSnapshot>) {
+        self.pl_undo = snap.map(|s| UndoRemoveSnapshot { after: self.tab_items(s.tab).to_vec(), ..s });
+    }
+
     pub(crate) fn undo_playlist_remove(&mut self) {
-        let Some(snap) = self.pl_undo.take() else { return };
+        let Some(mut snap) = self.pl_undo.take() else { return };
+        // 關閉其他分頁後編號會變,也可能已經開了別的檔案:內容還是移除後的樣子才復原,不能蓋掉別的清單
+        let lists: Vec<&[PathBuf]> = (0..self.tabs.len()).map(|i| if self.tabs[i].wt { &[][..] } else { self.tab_items(i) }).collect();
+        let Some(tab) = undo_target(&lists, snap.tab, &snap.after).filter(|&i| !self.tabs[i].wt) else {
+            self.osd(t!("清單已經變更,無法復原", "The playlist has changed; can't undo"));
+            return;
+        };
+        snap.tab = tab;
         if snap.tab == self.play_tab {
             self.playlist = snap.items;
             self.idx = snap.idx.min(self.playlist.len().saturating_sub(1));
@@ -646,17 +669,17 @@ impl App {
                 let Some(t) = self.tabs.get_mut(tab) else { return };
                 (&mut t.items, &mut t.idx, &mut t.titles)
             };
-            let removed = remove_indices_pure(items, idx, &sorted, playing);
-            for p in &removed {
-                if !items.contains(p) {
-                    titles.remove(p);
-                }
+            let removed = remove_indices_pure(items, idx, &sorted);
+            // 同一個檔案可以重複出現:清單裡都沒有了才丟掉標題
+            let left: std::collections::HashSet<&PathBuf> = items.iter().collect();
+            for p in removed.iter().filter(|p| !left.contains(p)) {
+                titles.remove(p);
             }
             removed.len()
         };
 
         if removed_count > 0 {
-            self.pl_undo = snap;
+            self.keep_undo(snap);
             if self.tabs.get(tab).is_some_and(|t| t.saved) {
                 self.tabs_dirty = Some(Instant::now());
             }
@@ -679,7 +702,7 @@ impl App {
             RowEdit::Remove(i) => {
                 let snap = self.snapshot_tab_for_undo(tab);
                 if self.tab_remove(tab, i) {
-                    self.pl_undo = snap;
+                    self.keep_undo(snap);
                     self.pl_selected.clear();
                     self.toast = Some(crate::ui_kit::Toast::with_undo(
                         t!("已移除 1 個項目", "Removed 1 item"),
@@ -1273,26 +1296,33 @@ pub struct UndoRemoveSnapshot {
     pub items: Vec<PathBuf>,
     pub idx: usize,
     pub titles: HashMap<PathBuf, String>,
+    /// 移除後的內容
+    pub after: Vec<PathBuf>,
 }
 
-/// 純函式:一次移除多個已排序索引並正確維護播放索引 `cur_idx`
-pub fn remove_indices_pure<T: Clone>(items: &mut Vec<T>, cur_idx: &mut usize, sorted_indices: &[usize], _playing: bool) -> Vec<T> {
+/// 要復原到哪個分頁:內容仍是移除後的樣子(`after`)的那一個,優先原本的編號。清空的清單只認原本的編號
+fn undo_target(lists: &[&[PathBuf]], tab: usize, after: &[PathBuf]) -> Option<usize> {
+    if lists.get(tab).is_some_and(|l| *l == after) {
+        return Some(tab);
+    }
+    lists.iter().position(|l| !after.is_empty() && *l == after)
+}
+
+/// 純函式:一次移除多個索引(已排序、不重複)並正確維護播放索引 `cur_idx`
+pub fn remove_indices_pure<T>(items: &mut Vec<T>, cur_idx: &mut usize, sorted_indices: &[usize]) -> Vec<T> {
     let mut removed = Vec::new();
-    for &i in sorted_indices.iter().rev() {
-        if i < items.len() {
-            let v = items.remove(i);
+    let mut kept = Vec::with_capacity(items.len());
+    let mut gone = sorted_indices.iter().peekable();
+    for (i, v) in std::mem::take(items).into_iter().enumerate() {
+        if gone.next_if(|&&g| g == i).is_some() {
             removed.push(v);
-            if i < *cur_idx {
-                *cur_idx = cur_idx.saturating_sub(1);
-            } else if *cur_idx >= items.len() && !items.is_empty() {
-                *cur_idx = items.len() - 1;
-            }
+        } else {
+            kept.push(v);
         }
     }
-    if items.is_empty() {
-        *cur_idx = 0;
-    }
-    removed.reverse();
+    let before = sorted_indices.partition_point(|&i| i < *cur_idx);
+    *cur_idx = (*cur_idx - before).min(kept.len().saturating_sub(1));
+    *items = kept;
     removed
 }
 
@@ -1409,10 +1439,41 @@ mod tests {
     fn playlist_multi_remove_and_index_tracking() {
         let mut items = vec!["a", "b", "c", "d", "e"];
         let mut idx = 3; // pointing to "d"
-        let removed = remove_indices_pure(&mut items, &mut idx, &[1, 4], true);
+        let removed = remove_indices_pure(&mut items, &mut idx, &[1, 4]);
         assert_eq!(removed, vec!["b", "e"]);
         assert_eq!(items, vec!["a", "c", "d"]);
         assert_eq!(idx, 2); // still pointing to "d"!
+        // 所有組合都和「從後面一個一個移除」的結果相同
+        for cur in 0..5usize {
+            for mask in 0..32usize {
+                let gone: Vec<usize> = (0..5).filter(|i| mask >> i & 1 == 1).collect();
+                let (mut want, mut wi) = ((0..5).collect::<Vec<usize>>(), cur);
+                for &i in gone.iter().rev() {
+                    want.remove(i);
+                    if i < wi {
+                        wi -= 1;
+                    }
+                    wi = wi.min(want.len().saturating_sub(1));
+                }
+                let (mut got, mut gi) = ((0..5).collect::<Vec<usize>>(), cur);
+                assert_eq!(remove_indices_pure(&mut got, &mut gi, &gone), gone);
+                assert_eq!((got, gi), (want, wi), "cur {cur} remove {gone:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn undo_never_lands_on_another_list() {
+        let l = |s: &str| s.chars().map(|c| PathBuf::from(c.to_string())).collect::<Vec<_>>();
+        let (a, b, c) = (l("ab"), l("cd"), l("ef"));
+        assert_eq!(undo_target(&[&a, &b, &c], 1, &b), Some(1));
+        // 前面的分頁關掉了:跟著內容找到新的編號
+        assert_eq!(undo_target(&[&b, &c], 1, &b), Some(0));
+        // 清單已經換成別的內容
+        assert_eq!(undo_target(&[&a, &c], 1, &b), None);
+        // 全部移除後關掉前面的分頁:不能放進剛好也是空的分頁
+        assert_eq!(undo_target(&[&[], &a], 1, &[]), None);
+        assert_eq!(undo_target(&[&a, &[]], 1, &[]), Some(1));
     }
 
     #[test]

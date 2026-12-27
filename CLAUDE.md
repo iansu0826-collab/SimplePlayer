@@ -15,6 +15,7 @@ cargo build --release
 ```
 
 - **不要執行 `cargo fmt`**:專案沒有採用 rustfmt 格式,會改動上千處。照周圍的寫法(長行、緊湊)手動排版。
+- 提交訊息有 `[skip ci]` 時 GitHub 不會檢查:推送之前一定要在本機跑完測試與 clippy。兩個可以同時跑,clippy 用自己的輸出資料夾才不會互相等:`$env:CARGO_TARGET_DIR="target/clippy"`。
 - `build.bat` 是完整流程:安裝工具鏈、把 libmpv / ANGLE / yt-dlp / Deno 下載到 `libs\`、編譯並組出 `dist\SimplePlayer\`。
 - 執行時 exe 旁邊要有 `libmpv-2.dll`(ANGLE 的 `libEGL.dll`、`libGLESv2.dll` 沒有時改用 OpenGL)。開發時把 exe 和 `libs\*.dll` 複製到同一個資料夾;`/.run/` 已在 .gitignore。YouTube 還需要旁邊的 `yt-dlp\` 與 `deno.exe`。
 
@@ -67,10 +68,12 @@ python tools/perf.py start --media target/media 舊=<exe> 新=<exe>             
 
 ### 多個播放器與資料檔
 
-執行個體用具名 Mutex 編號,第一個關閉後由其他視窗接手(`on_promoted`)。`settings.json`、`resume.json`、`history.json` 可能有多個程式同時寫,採「鎖定 → 重讀 → 合併自己的變更 → 寫回」;`playlists.json` 只由第一個視窗寫。資料檔讀回時都要驗證並夾到合理範圍,新欄位要讓舊檔案能讀(`#[serde(default)]`)。
+執行個體用具名 Mutex 編號,第一個關閉後由其他視窗接手(`on_promoted`)。`settings.json`、`resume.json`、`history.json` 可能有多個程式同時寫,採「鎖定 → 重讀 → 合併自己的變更 → 寫回」;`playlists.json` 只由第一個視窗寫。合併寫回一律用 `store::update_file()`:檔案讀不到(被其他程式鎖住)時傳回 None,不能當成空的寫回去,要留著變更下次再存。資料檔讀回時都要驗證並夾到合理範圍,新欄位要讓舊檔案能讀(`#[serde(default)]`)。
 
 ## 慣例
 
+- 不要用 `s[..n]` 切外部來的字串(檔名、網址、字幕):切在中文字中間會 panic,而發行版是 `panic = "abort"`,整個程式直接結束。用 `s.get(..n)`、`strip_prefix` 或 `char_indices`。
+- 共用的小工具在 `util.rs`(HTTP 連線 `agent()` / `http()` 只走 https、`hex`、`wide`、`no_window`…);本機引擎(llama-server、whisper-server)的啟動、閒置關閉在 `localsrv.rs`。不要在各模組另外寫一份。
 - 介面文字一律中英並列:`t!("中文", "English")`、`tf!("{n} 個", "{n} items")`(`src/i18n.rs`),沒有另外的翻譯檔。
 - 顏色、字級、圓角取自 `theme(ui)`,元件用 `ui_kit.rs`,規格見 `docs/design-system.md`;不要在業務程式寫死顏色(音樂視覺化背景除外)。介面動畫的時間用 `motion::secs()`,才會跟隨系統的「動畫效果」設定。
 - 不要讓 egui 的字級連續變化(例如動畫中的 `FontId` 大小):每個新字級都會重新點陣化,字型圖集會長到數 GB。要動就取到 0.5 pt。

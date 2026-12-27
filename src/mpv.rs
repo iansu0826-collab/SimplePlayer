@@ -208,6 +208,17 @@ unsafe fn node_value(n: &Node, depth: u32) -> Value {
     }
 }
 
+/// 屬性事件(變更通知或非同步讀取的回覆)裡的字串;沒有值或不是字串 = None。
+/// `data` 必須是 mpv 事件的 mpv_event_property 指標(可以是空的),只在處理該事件期間有效。
+pub unsafe fn prop_str(data: *const c_void) -> Option<String> {
+    let ev = (data as *const EventProperty).as_ref()?;
+    if ev.format != FMT_STRING || ev.data.is_null() {
+        return None;
+    }
+    let p = *(ev.data as *const *const c_char);
+    (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
+}
+
 /// 把 EV_PROPERTY_CHANGE(format = FMT_NODE)的 data 轉成 Value。
 /// `data` 必須是 mpv 事件裡的 mpv_node 指標,只在處理該事件期間有效。
 pub unsafe fn node_from_ptr(data: *const c_void) -> Value {

@@ -2,7 +2,8 @@
 //!
 //! - 只接受區域網路(私有位址 / Tailscale)的連線;網址裡有隨機的存取碼,猜不到就只會拿到 404。
 //! - 不另外裝套件:標準函式庫的 TcpListener,每個連線一個短命的執行緒(同時最多 16 個)。
-//! - 播放器每 0.3 秒把狀態寫成 JSON 放在共享的地方,網頁每秒來讀;按鈕送出的命令經 channel 交給 UI 執行緒。
+//! - 網頁開著時每 0.5 秒來讀狀態;播放器只在有人讀的期間把狀態寫成 JSON 放在共享的地方。
+//!   按鈕送出的命令經 channel 交給 UI 執行緒。
 
 use super::*;
 use crate::keymap::{self, Act};
@@ -14,6 +15,10 @@ use std::sync::mpsc::{Receiver, Sender};
 const PAGE: &str = include_str!("remote.html");
 pub const DEFAULT_PORT: u16 = 8780;
 const MAX_CONN: usize = 16;
+/// 整個請求要在這段時間內送完:慢慢送的連線不能一直佔住名額
+const REQUEST_TIME: Duration = Duration::from_secs(10);
+/// 這麼久沒有網頁來讀狀態,就不再更新
+const WATCH_TIME: Duration = Duration::from_secs(3);
 
 /// 手機調整的歌詞樣式與來源設定(只帶入有變更的欄位)
 #[derive(Debug, Default, PartialEq)]
@@ -249,6 +254,17 @@ struct Shared {
     state: String,
     list: String,
     lyrics: String,
+    /// 網頁上次來讀狀態的時間
+    polled: Option<Instant>,
+    /// 播放器更新過幾次狀態
+    pushes: u64,
+}
+
+impl Shared {
+    /// 有網頁開著(最近讀過狀態)
+    fn watched(&self) -> bool {
+        self.polled.is_some_and(|t| t.elapsed() < WATCH_TIME)
+    }
 }
 
 pub struct Server {
@@ -301,12 +317,16 @@ pub fn start(port: u16, token: String, wake: Arc<dyn Fn() + Send + Sync>) -> Res
                         }
                         active.fetch_add(1, Ordering::AcqRel);
                         let (tok, tx, sh, wk, act, st) = (token.clone(), tx.clone(), shared2.clone(), wake.clone(), active.clone(), stop2.clone());
-                        let _ = std::thread::Builder::new().name("remote-conn".into()).spawn(move || {
+                        let act2 = active.clone();
+                        let r = std::thread::Builder::new().name("remote-conn".into()).spawn(move || {
                             if !st.load(Ordering::Acquire) {
                                 handle(s, &tok, &tx, &sh, &*wk);
                             }
                             act.fetch_sub(1, Ordering::AcqRel);
                         });
+                        if r.is_err() {
+                            act2.fetch_sub(1, Ordering::AcqRel);
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -326,7 +346,11 @@ struct Request {
 fn read_request(s: &mut TcpStream) -> Option<Request> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
+    let start = Instant::now();
     let head_end = loop {
+        if start.elapsed() > REQUEST_TIME {
+            return None;
+        }
         let n = s.read(&mut chunk).ok()?;
         if n == 0 {
             return None;
@@ -353,6 +377,9 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
     }
     let mut body = buf[head_end + 4..].to_vec();
     while body.len() < len {
+        if start.elapsed() > REQUEST_TIME {
+            return None;
+        }
         let n = s.read(&mut chunk).ok()?;
         if n == 0 {
             break;
@@ -427,7 +454,25 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
     match (req.method.as_str(), parts.as_slice()) {
         ("GET", ["r", t]) if same(t, token) => respond(&mut s, "200 OK", "text/html; charset=utf-8", page(token).as_bytes()),
         ("GET", ["api", t, "state"]) if same(t, token) => {
-            let body = shared.lock().map(|g| g.state.clone()).unwrap_or_default();
+            let read = || shared.lock().map(|g| (g.pushes, g.state.clone())).unwrap_or_default();
+            let was_watched = shared.lock().is_ok_and(|mut g| {
+                let w = g.watched();
+                g.polled = Some(Instant::now());
+                w
+            });
+            let (n, mut body) = read();
+            if !was_watched {
+                // 剛打開網頁:手上的狀態是舊的,請播放器更新一次再回
+                wake();
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    let (m, b) = read();
+                    if m != n {
+                        body = b;
+                        break;
+                    }
+                }
+            }
             respond(&mut s, "200 OK", "application/json", body.as_bytes());
         }
         ("GET", ["api", t, "list"]) if same(t, token) => {
@@ -712,7 +757,13 @@ impl App {
                 }
             }
         }
+        let Some(srv) = &self.remote_ui.server else { return };
+        if !srv.shared.lock().is_ok_and(|g| g.watched()) {
+            self.remote_ui.last_push = None; // 下一個來讀的馬上更新
+            return;
+        }
         if !had_cmds && self.remote_ui.last_push.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+            ctx.request_repaint_after(Duration::from_millis(310));
             return;
         }
         self.remote_ui.last_push = Some(Instant::now());
@@ -769,6 +820,7 @@ impl App {
         if let Some(srv) = &self.remote_ui.server {
             if let Ok(mut g) = srv.shared.lock() {
                 g.state = state;
+                g.pushes += 1;
                 if let Some(l) = list {
                     g.list = l;
                 }
@@ -947,6 +999,20 @@ mod tests {
         assert!(get("/api/t0ken-for-test-xxxxxxxx/state", None).ends_with(r#"{"pos":1}"#));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/lyrics", None).ends_with(r#"{"has":true,"lines":[]}"#));
         assert!(get("/api/wrong/state", None).starts_with("HTTP/1.1 404"));
+        assert!(srv.shared.lock().unwrap().watched());
+        // 很久沒有人讀之後:等播放器更新過才回,不回舊的狀態
+        srv.shared.lock().unwrap().polled = None;
+        let sh = srv.shared.clone();
+        let player = std::thread::spawn(move || {
+            while !sh.lock().unwrap().watched() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut g = sh.lock().unwrap();
+            g.state = r#"{"pos":2}"#.into();
+            g.pushes += 1;
+        });
+        assert!(get("/api/t0ken-for-test-xxxxxxxx/state", None).ends_with(r#"{"pos":2}"#));
+        player.join().unwrap();
         assert!(get("/r/t0ken-for-test-xxxxxxxx", None).contains("<!doctype html>"));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/cmd", Some(r#"{"a":"mute"}"#)).starts_with("HTTP/1.1 204"));
         assert_eq!(srv.rx.recv_timeout(Duration::from_secs(2)).unwrap(), Cmd::Act(Act::Mute));

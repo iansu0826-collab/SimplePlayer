@@ -113,15 +113,6 @@ pub fn guess_from_name(file_name: &str) -> Guess {
     g
 }
 
-fn pct(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub file_id: u64,
@@ -167,7 +158,7 @@ pub fn search_url(q: &Query) -> String {
         params.push(("year", y.to_string()));
     }
     params.sort_by(|a, b| a.0.cmp(b.0));
-    let qs: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect();
+    let qs: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", crate::util::url_encode(v))).collect();
     format!("{API}/subtitles?{}", qs.join("&"))
 }
 
@@ -197,12 +188,7 @@ pub fn parse_results(json: &str, langs: &[String]) -> Result<Vec<Hit>, String> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .http_status_as_error(false)
-        .https_only(true)
-        .build()
-        .into()
+    crate::util::agent(Duration::from_secs(20))
 }
 
 fn api_error(status: u16, body: &str) -> String {
@@ -645,6 +631,5 @@ mod tests {
         assert_eq!(safe_name("..."), "subtitle");
         assert_eq!(sub_ext("x.ASS"), "ass");
         assert_eq!(sub_ext("x.exe"), "srt");
-        assert_eq!(pct("a b&c/中"), "a%20b%26c%2F%E4%B8%AD");
     }
 }

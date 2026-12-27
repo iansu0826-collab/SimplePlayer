@@ -120,7 +120,7 @@ fn user_agent(src: Source) -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into()
+    crate::util::agent(Duration::from_secs(10))
 }
 
 fn read_body(mut r: ureq::http::Response<ureq::Body>) -> Result<Option<String>, String> {
@@ -340,11 +340,8 @@ fn choices_path() -> std::path::PathBuf {
 }
 
 pub fn load_choices() -> HashMap<String, Choice> {
-    let path = choices_path();
-    if std::fs::metadata(&path).map(|m| m.len() > 4 * 1024 * 1024).unwrap_or(true) {
-        return HashMap::new();
-    }
-    let mut m: HashMap<String, Choice> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()).unwrap_or_default();
+    let text = crate::store::read_data(&choices_path(), 4 * 1024 * 1024).ok().flatten();
+    let mut m: HashMap<String, Choice> = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     m.retain(|k, c| k.len() <= 1024 && c.id.len() <= 200 && c.extra.len() <= 200 && c.offset.is_finite() && c.offset.abs() <= 60.0 && (c.src.is_empty() || Source::from_id(&c.src).is_some()));
     m
 }
@@ -368,10 +365,6 @@ pub fn save_choices(m: &HashMap<String, Choice>) {
     if let Ok(t) = serde_json::to_string(m) {
         crate::store::write_atomic(&choices_path(), &t);
     }
-}
-
-pub fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// 設定裡的來源清單 → 來源(去掉不認得的與重複的)

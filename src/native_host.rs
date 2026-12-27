@@ -210,8 +210,8 @@ pub fn extension_dir() -> Option<PathBuf> {
 mod imp {
     use super::{EXT_ID, HOST_NAME};
     use serde_json::json;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::assoc::{create, get_str, open_read, set_str};
+    use crate::util::wide as w;
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::System::Registry::*;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -223,83 +223,11 @@ mod imp {
         r"Software\Chromium\NativeMessagingHosts\com.simpleplayer.bridge",
     ];
 
-    fn w(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-    }
-
     pub fn manifest_path() -> PathBuf {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(crate::store::data_dir);
         base.join("SimplePlayer").join(format!("{HOST_NAME}.json"))
-    }
-
-    fn set_default_str(subkey: &str, value: &str) -> Result<(), String> {
-        let mut h: HKEY = std::ptr::null_mut();
-        let p = w(subkey);
-        let r = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                p.as_ptr(),
-                0,
-                std::ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_WRITE | KEY_READ,
-                std::ptr::null(),
-                &mut h,
-                std::ptr::null_mut(),
-            )
-        };
-        if r != 0 {
-            return Err(format!("無法建立登錄機碼 {subkey} (錯誤 {r})"));
-        }
-        let v = w(value);
-        let r2 = unsafe {
-            RegSetValueExW(
-                h,
-                std::ptr::null(),
-                0,
-                REG_SZ,
-                v.as_ptr() as *const u8,
-                (v.len() * 2) as u32,
-            )
-        };
-        unsafe { RegCloseKey(h) };
-        if r2 != 0 {
-            return Err(format!("無法寫入登錄值 {subkey} (錯誤 {r2})"));
-        }
-        Ok(())
-    }
-
-    fn read_default_str(subkey: &str) -> Option<String> {
-        let mut h: HKEY = std::ptr::null_mut();
-        let p = w(subkey);
-        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, p.as_ptr(), 0, KEY_READ, &mut h) } != 0 {
-            return None;
-        }
-        let mut ty: REG_VALUE_TYPE = 0;
-        let mut size: u32 = 0;
-        let out = unsafe {
-            if RegQueryValueExW(h, std::ptr::null(), std::ptr::null(), &mut ty, std::ptr::null_mut(), &mut size) == 0
-                && ty == REG_SZ
-                && size > 0
-                && size <= 65536
-            {
-                let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-                if RegQueryValueExW(h, std::ptr::null(), std::ptr::null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut size) == 0 {
-                    while buf.last() == Some(&0) {
-                        buf.pop();
-                    }
-                    Some(String::from_utf16_lossy(&buf))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        };
-        unsafe { RegCloseKey(h) };
-        out
     }
 
     pub fn is_registered() -> bool {
@@ -310,7 +238,7 @@ mod imp {
         let expected = mp.display().to_string();
         REG_KEYS
             .iter()
-            .any(|k| read_default_str(k).map(|v| v.eq_ignore_ascii_case(&expected)).unwrap_or(false))
+            .any(|k| open_read(k).and_then(|k| get_str(&k, None)).is_some_and(|v| v.eq_ignore_ascii_case(&expected)))
     }
 
     /// 登錄 Chromium Native Messaging Host(只寫目前使用者的 HKCU,不需要系統管理員)。
@@ -336,7 +264,7 @@ mod imp {
 
         let mp_str = mp.display().to_string();
         for key in REG_KEYS {
-            set_default_str(key, &mp_str)?;
+            set_str(&create(key)?, None, &mp_str)?;
         }
         Ok(mp)
     }
@@ -379,7 +307,7 @@ mod imp {
 
     pub fn open_folder(dir: &Path) {
         let op = w("open");
-        let target = w(&dir.display().to_string());
+        let target = w(dir);
         unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),

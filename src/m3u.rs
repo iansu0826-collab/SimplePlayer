@@ -90,7 +90,7 @@ pub fn parse(text: &str, base: &Path) -> Parsed {
         }
         let path = if features::is_url(line) {
             Some(PathBuf::from(line))
-        } else if line.len() >= 7 && line[..7].eq_ignore_ascii_case("file://") {
+        } else if line.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://")) {
             file_url_to_path(line)
         } else if playlist::looks_like_scheme(line) {
             None
@@ -262,6 +262,13 @@ mod tests {
         assert_eq!(p.items, vec![base().join("ok.mp4")]);
         assert_eq!(p.rejected, 4);
         assert!(p.titles.is_empty()); // 被丟棄項目的標題不會套到下一個
+    }
+
+    /// 第 7 個位元組落在中文字中間時不能當掉
+    #[test]
+    fn chinese_names() {
+        let p = parse("影片檔案.mp4\n第一集.mkv\n影\n", &base());
+        assert_eq!(p.items, vec![base().join("影片檔案.mp4"), base().join("第一集.mkv"), base().join("影")]);
     }
 
     #[test]

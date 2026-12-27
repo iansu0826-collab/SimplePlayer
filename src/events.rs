@@ -82,60 +82,25 @@ impl App {
                         self.mpv.get_string_async("hwdec-current", features::AV1_UD);
                     }
                 }
-                mpv::EV_GET_PROPERTY_REPLY if ud == features::AV1_UD => {
-                    if err >= 0 && !data.is_null() {
-                        let ev = unsafe { &*(data as *const mpv::EventProperty) };
-                        if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
-                            let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
-                            if !p.is_null() {
-                                let v = unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned();
+                mpv::EV_GET_PROPERTY_REPLY => {
+                    let v = if err >= 0 { unsafe { mpv::prop_str(data) } } else { None };
+                    match ud {
+                        features::AV1_UD => {
+                            if let Some(v) = v {
                                 self.learn_av1_hw(&v);
                             }
                         }
-                    }
-                }
-                mpv::EV_GET_PROPERTY_REPLY if ud == features::DW_UD || ud == features::DH_UD => {
-                    if err >= 0 && !data.is_null() {
-                        let ev = unsafe { &*(data as *const mpv::EventProperty) };
-                        if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
-                            let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
-                            let v = (!p.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().parse::<i64>().ok()).flatten();
-                            match v {
-                                Some(w) if ud == features::DW_UD => self.st.dw = w,
-                                Some(h) => self.set_video_height(h),
-                                None => {}
-                            }
-                        }
-                    }
-                }
-                mpv::EV_GET_PROPERTY_REPLY => {
-                    if ud == features::VIZ_UD {
-                        let mut json = None;
-                        if err >= 0 && !data.is_null() {
-                            let ev = unsafe { &*(data as *const mpv::EventProperty) };
-                            if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
-                                let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
-                                if !p.is_null() {
-                                    json = Some(unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
-                                }
-                            }
-                        }
-                        self.audio.bg.on_meta(json.as_deref());
-                    } else if ud == features::AGC_UD {
-                        let mut json = None;
-                        if err >= 0 && !data.is_null() {
-                            let ev = unsafe { &*(data as *const mpv::EventProperty) };
-                            if ev.format == mpv::FMT_STRING && !ev.data.is_null() {
-                                let p = unsafe { *(ev.data as *const *const std::ffi::c_char) };
-                                if !p.is_null() {
-                                    json = Some(unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned());
-                                }
-                            }
-                        }
-                        match json {
+                        features::DW_UD | features::DH_UD => match v.and_then(|v| v.parse::<i64>().ok()) {
+                            Some(w) if ud == features::DW_UD => self.st.dw = w,
+                            Some(h) => self.set_video_height(h),
+                            None => {}
+                        },
+                        features::VIZ_UD => self.audio.bg.on_meta(v.as_deref()),
+                        features::AGC_UD => match v {
                             Some(j) => self.agc_on_reply(&j),
                             None => self.agc_pending = false,
-                        }
+                        },
+                        _ => {}
                     }
                 }
                 mpv::EV_LOG_MESSAGE => {
@@ -263,7 +228,7 @@ impl App {
                             ("chapter", mpv::FMT_INT64) => {
                                 let c = *(ev.data as *const i64);
                                 if c != self.st.chapter {
-                                    if std::env::var_os("SP_DEBUG_LOG").is_some() {
+                                    if crate::dbg_on() {
                                         eprintln!("chapter -> {c} at pos {:.2} (chapters={})", self.st.pos, self.chapters.len());
                                     }
                                     self.st.chapter = c;
@@ -278,9 +243,8 @@ impl App {
                                 }
                             }
                             ("media-title", mpv::FMT_STRING) => {
-                                let p = *(ev.data as *const *const std::ffi::c_char);
-                                if !p.is_null() {
-                                    self.st.title = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+                                if let Some(v) = mpv::prop_str(data) {
+                                    self.st.title = v;
                                 }
                             }
                             ("track-list", mpv::FMT_NODE) => {
@@ -307,9 +271,7 @@ impl App {
                             | ("sid", mpv::FMT_STRING)
                             | ("hwdec-current", mpv::FMT_STRING)
                             | ("current-tracks/video/codec", mpv::FMT_STRING) => {
-                                let p = *(ev.data as *const *const std::ffi::c_char);
-                                if !p.is_null() {
-                                    let v = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+                                if let Some(v) = mpv::prop_str(data) {
                                     match name.as_str() {
                                         "aid" => self.aid = v,
                                         "sid" => {
@@ -328,25 +290,19 @@ impl App {
                                 }
                             }
                             ("stream-open-filename", mpv::FMT_STRING) => {
-                                let p = *(ev.data as *const *const std::ffi::c_char);
-                                if !p.is_null() {
-                                    let v = std::ffi::CStr::from_ptr(p).to_string_lossy();
+                                if let Some(v) = mpv::prop_str(data) {
                                     if (v.starts_with("edl://") || v.starts_with("https://")) && v.len() < 256 * 1024 {
-                                        self.stream_open_url = Some(v.into_owned());
+                                        self.stream_open_url = Some(v);
                                     }
                                 }
                             }
                             ("secondary-sub-text", mpv::FMT_STRING) => {
-                                let p = *(ev.data as *const *const std::ffi::c_char);
-                                if !p.is_null() {
-                                    let t = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+                                if let Some(t) = mpv::prop_str(data) {
                                     self.on_secondary_text(&t);
                                 }
                             }
                             ("sub-text", mpv::FMT_STRING) => {
-                                let p = *(ev.data as *const *const std::ffi::c_char);
-                                if !p.is_null() {
-                                    let t = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
+                                if let Some(t) = mpv::prop_str(data) {
                                     self.on_sub_text(&t);
                                 }
                             }

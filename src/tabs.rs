@@ -251,19 +251,19 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
     (tabs, active)
 }
 
+/// playlists.json 在,但讀不到或看不懂:第一次覆寫之前先留一份
+static KEEP_OLD: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn load() -> (Vec<Tab>, usize) {
-    load_from(&file_path())
+    let path = file_path();
+    let text = store::read_data(&path, MAX_FILE).ok().flatten();
+    let bad = !text.as_deref().is_some_and(|t| serde_json::from_str::<FileData>(t).is_ok()) && path.exists();
+    KEEP_OLD.store(bad, Ordering::Relaxed);
+    text.map(|t| parse_file(&t)).unwrap_or_default()
 }
 
 fn load_from(path: &Path) -> (Vec<Tab>, usize) {
-    let ok = std::fs::metadata(path).map(|m| m.len() <= MAX_FILE).unwrap_or(false);
-    if !ok {
-        return (Vec::new(), 0);
-    }
-    match std::fs::read_to_string(path) {
-        Ok(t) => parse_file(&t),
-        Err(_) => (Vec::new(), 0),
-    }
+    store::read_data(path, MAX_FILE).ok().flatten().map(|t| parse_file(&t)).unwrap_or_default()
 }
 
 fn to_file(tabs: &[&Tab], active: usize, keep_history: bool) -> FileData {
@@ -272,13 +272,14 @@ fn to_file(tabs: &[&Tab], active: usize, keep_history: bool) -> FileData {
         active,
         tabs: tabs
             .iter()
-            .map(|t| FileTab {
+            .map(|t| (t, t.items.iter().collect::<std::collections::HashSet<_>>()))
+            .map(|(t, in_list)| FileTab {
                 name: t.name.clone(),
                 custom_name: t.custom_name,
                 items: t.items.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
                 titles: t.titles.iter().map(|(p, s)| (p.to_string_lossy().into_owned(), s.clone())).collect(),
                 idx: t.idx,
-                played: if keep_history { t.played.iter().filter(|p| t.items.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
+                played: if keep_history { t.played.iter().filter(|p| in_list.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
                 pos: if keep_history { t.last_pos } else { 0.0 },
                 orig: t.orig.as_ref().map(|o| o.iter().map(|p| p.to_string_lossy().into_owned()).collect()).unwrap_or_default(),
                 yt_list: t.yt_list.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
@@ -484,6 +485,15 @@ impl App {
         if !crate::is_primary() {
             self.tabs_dirty = None;
             return;
+        }
+        if KEEP_OLD.load(Ordering::Relaxed) {
+            let old = file_path();
+            if let Err(e) = std::fs::copy(&old, old.with_extension("bad.json")) {
+                dbg_t(&format!("playlists.json can't be backed up, not overwriting: {e}"));
+                self.tabs_dirty = Some(Instant::now()); // 稍後再試
+                return;
+            }
+            KEEP_OLD.store(false, Ordering::Relaxed);
         }
         let saved: Vec<&Tab> = self.tabs.iter().filter(|t| t.saved).collect();
         // active:播放中的分頁在保存的分頁裡是第幾個(不是保存的就 0)

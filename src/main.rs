@@ -3,6 +3,8 @@
 
 #[macro_use]
 mod i18n;
+mod util;
+mod localsrv;
 mod whisper;
 mod assoc;
 mod display;
@@ -159,7 +161,7 @@ pub(crate) fn is_primary() -> bool {
 fn try_slot(n: usize) -> Option<usize> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = format!("Local\\SimplePlayer-slot-{n}").encode_utf16().chain(Some(0)).collect();
+    let name = util::wide(format!("Local\\SimplePlayer-slot-{n}"));
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if h.is_null() {

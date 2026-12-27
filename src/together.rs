@@ -12,6 +12,7 @@
 //! 本機檔案依檔名在自己的其他分頁、播放記錄與指定的資料夾裡尋找。
 
 use super::*;
+use crate::util::now_ms;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
@@ -80,14 +81,19 @@ enum Ev {
     Closed(String),
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 /// 讀一行(上限 MAX_LINE);連線結束或格式錯誤回傳 None
 fn read_msg(r: &mut BufReader<TcpStream>) -> Option<Result<Msg, ()>> {
+    read_msg_within(r, Duration::MAX)
+}
+
+/// 同上;整行要在 `limit` 內送完
+fn read_msg_within(r: &mut BufReader<TcpStream>, limit: Duration) -> Option<Result<Msg, ()>> {
+    let start = Instant::now();
     let mut buf = Vec::new();
     loop {
+        if start.elapsed() > limit {
+            return None;
+        }
         let avail = match r.fill_buf() {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -207,7 +213,10 @@ impl Host {
                             next_id += 1;
                             let (tx, peers, code, wake, st, hs, hn) = (tx.clone(), peers2.clone(), code2.clone(), wake.clone(), stop2.clone(), handshaking.clone(), host_name.clone());
                             hs.fetch_add(1, Ordering::AcqRel);
-                            let _ = std::thread::Builder::new().name("wt-peer".into()).spawn(move || host_conn(s, id, &code, &hn, &peers, &tx, &*wake, &st, &hs));
+                            let r = std::thread::Builder::new().name("wt-peer".into()).spawn(move || host_conn(s, id, &code, &hn, &peers, &tx, &*wake, &st, &hs));
+                            if r.is_err() {
+                                handshaking.fetch_sub(1, Ordering::AcqRel);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
                         Err(_) => std::thread::sleep(Duration::from_millis(200)),
@@ -243,7 +252,7 @@ fn host_conn(
     };
     let mut r = BufReader::new(s);
     let out = spawn_writer(ws);
-    let hello = read_msg(&mut r);
+    let hello = read_msg_within(&mut r, Duration::from_secs(10)); // 慢慢送的連線不能一直佔住名額
     let name = match hello {
         Some(Ok(Msg::Hello { code: c, name, v })) if v == PROTO && c.trim() == code => features::clip_text(name.trim(), 40),
         Some(Ok(Msg::Hello { v, .. })) if v != PROTO => {
@@ -455,10 +464,24 @@ fn index_paths<'a>(map: &mut HashMap<String, PathBuf>, paths: impl IntoIterator<
     }
 }
 
-/// 只接受單純的檔名(不含路徑分隔、不是 . / ..)
+/// 只接受單純的檔名(不含路徑分隔、不是 . / ..)。長度上限和 NTFS 一樣以 UTF-16 計算
 fn bare_name(s: &str) -> Option<&str> {
     let s = s.trim();
-    (!s.is_empty() && s.len() <= 255 && !s.contains(['/', '\\', ':', '\0']) && s != "." && s != "..").then_some(s)
+    (!s.is_empty() && s.encode_utf16().count() <= 255 && !s.contains(['/', '\\', ':', '\0']) && s != "." && s != "..").then_some(s)
+}
+
+/// 主持人送來的清單:本機檔案只接受檔名。不合格的項目換成不可能存在的檔名「?」而不是丟掉,
+/// 否則後面項目的編號會和主持人的不同,點播、移除會動到別的項目
+fn clean_items(items: Vec<Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .take(MAX_LIST)
+        .map(|it| {
+            let url = features::is_url(&it.media);
+            let media = if url { it.media } else { bare_name(&it.media).unwrap_or("?").to_string() };
+            Item { media, title: features::clip_text(&it.title, 200), url }
+        })
+        .collect()
 }
 
 /// 依檔名找本機檔案
@@ -1048,17 +1071,7 @@ impl App {
                 }
                 Ev::Msg(_, Msg::Peers { names }) => self.wt.host_names = names,
                 Ev::Msg(_, Msg::List { idx, items, .. }) => {
-                    let items: Vec<Item> = items
-                        .into_iter()
-                        .take(MAX_LIST)
-                        .map(|it| {
-                            let url = features::is_url(&it.media);
-                            // 本機檔案只接受檔名
-                            let media = if url { features::clip_text(&it.media, 8192) } else { bare_name(&it.media).map(str::to_string).unwrap_or_default() };
-                            Item { media, title: features::clip_text(&it.title, 200), url }
-                        })
-                        .filter(|it| !it.media.is_empty())
-                        .collect();
+                    let items = clean_items(items);
                     dbg_t(&format!("watch together: list from host ({} items, idx {idx})", items.len()));
                     self.wt_apply_list(items, idx);
                 }
@@ -1389,6 +1402,36 @@ mod tests {
             assert!(!l.contains('\n'));
             assert_eq!(serde_json::from_str::<Msg>(&l).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn list_keeps_the_hosts_numbering() {
+        let it = |m: &str| Item { media: m.into(), title: String::new(), url: false };
+        let long = format!("{}.mp4", "影".repeat(200)); // 604 位元組,但 NTFS 可以有這樣的檔名
+        let v = clean_items(vec![it("a.mp4"), it(r"\\evil\share\x.mp4"), it(&long), it("https://youtu.be/x"), it("")]);
+        assert_eq!(v.iter().map(|i| i.media.as_str()).collect::<Vec<_>>(), ["a.mp4", "?", &long, "https://youtu.be/x", "?"]);
+        assert!(v[3].url && !v[1].url);
+        assert!(is_placeholder(Path::new("?")));
+    }
+
+    /// 一個字一個字慢慢送的連線要在期限內切斷,正常的一行照樣讀得到
+    #[test]
+    fn slow_handshake_is_dropped() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut r = BufReader::new(l.accept().unwrap().0);
+        c.write_all(b"{\"t\":\"ping\",\"ts\":5}\n").unwrap();
+        assert_eq!(read_msg_within(&mut r, Duration::from_secs(5)), Some(Ok(Msg::Ping { ts: 5 })));
+        let t = std::thread::spawn(move || {
+            while c.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        assert_eq!(read_msg_within(&mut r, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        drop(r);
+        t.join().unwrap();
     }
 
     #[test]

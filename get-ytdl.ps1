@@ -1,26 +1,6 @@
 param([string]$OutDir)
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'get-common.ps1')
 
-function Confirm-Digest([string]$File, $Asset) {
-    # GitHub release API publishes "digest": "sha256:<hex>" for each asset
-    if ($Asset.digest -and ($Asset.digest -like 'sha256:*')) {
-        $want = $Asset.digest.Substring(7).ToLower()
-        $got = (Get-FileHash -Algorithm SHA256 -Path $File).Hash.ToLower()
-        if ($got -ne $want) { throw "SHA-256 mismatch for $($Asset.name) (expected $want, got $got)" }
-        Write-Host "  SHA-256 verified: $($Asset.name)"
-    } else {
-        Write-Host "  note: no published SHA-256 for $($Asset.name), verification skipped"
-    }
-}
-
-function Get-LatestAsset([string]$Repo, [string]$Name) {
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'SimplePlayer-build' }
-    $a = $rel.assets | Where-Object { $_.name -eq $Name } | Select-Object -First 1
-    if (-not $a) { throw "$Name not found in the latest $Repo release" }
-    return $a
-}
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $tmp = Join-Path $env:TEMP ('ytdl_' + [guid]::NewGuid().ToString('N'))

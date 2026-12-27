@@ -26,17 +26,13 @@ pub fn registered_exe_gone(registered: Option<&str>) -> bool {
 mod imp {
     use super::PROGID;
     use crate::VIDEO_EXTS;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::util::wide as w;
     use windows_sys::Win32::System::Registry::*;
     use windows_sys::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    fn w(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    struct Key(HKEY);
+    /// HKCU 底下開啟的機碼;離開作用域時關閉
+    pub(crate) struct Key(HKEY);
     impl Drop for Key {
         fn drop(&mut self) {
             unsafe {
@@ -45,7 +41,7 @@ mod imp {
         }
     }
 
-    fn create(path: &str) -> Result<Key, String> {
+    pub(crate) fn create(path: &str) -> Result<Key, String> {
         let mut h: HKEY = std::ptr::null_mut();
         let p = w(path);
         let r = unsafe {
@@ -67,14 +63,14 @@ mod imp {
         Ok(Key(h))
     }
 
-    fn open_read(path: &str) -> Option<Key> {
+    pub(crate) fn open_read(path: &str) -> Option<Key> {
         let mut h: HKEY = std::ptr::null_mut();
         let p = w(path);
         let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, p.as_ptr(), 0, KEY_READ, &mut h) };
         (r == 0).then_some(Key(h))
     }
 
-    fn set_str(k: &Key, name: Option<&str>, value: &str) -> Result<(), String> {
+    pub(crate) fn set_str(k: &Key, name: Option<&str>, value: &str) -> Result<(), String> {
         let v = w(value);
         let n = name.map(w);
         let r = unsafe {
@@ -93,7 +89,7 @@ mod imp {
         Ok(())
     }
 
-    fn get_str(k: &Key, name: Option<&str>) -> Option<String> {
+    pub(crate) fn get_str(k: &Key, name: Option<&str>) -> Option<String> {
         let n = name.map(w);
         let np = n.as_ref().map(|n| n.as_ptr()).unwrap_or(std::ptr::null());
         let mut ty: REG_VALUE_TYPE = 0;

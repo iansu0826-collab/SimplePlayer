@@ -5,6 +5,7 @@
 //!   多個播放器同時開著也不會互相蓋掉
 
 use super::*;
+use crate::util::now_secs as now;
 use serde::{Deserialize, Serialize};
 
 const MAX_PER_VIDEO: usize = 200;
@@ -38,10 +39,6 @@ pub enum Op {
 fn clean_note(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     features::clip_text(s.trim(), MAX_NOTE)
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -155,18 +152,18 @@ impl BookmarkDb {
     fn save(&mut self) {
         let ops = std::mem::take(&mut self.ops);
         let path = Self::path();
-        let merged = store::with_file_lock("bookmarks", || {
-            let mut data = Self::parse(store::read_limited(&path).as_deref());
+        let merged = store::update_file("bookmarks", &path, |text| {
+            let mut data = Self::parse(text);
             let t = now();
             for op in &ops {
                 Self::apply(&mut data, op, t);
             }
-            if let Ok(text) = serde_json::to_string(&data) {
-                store::write_atomic(&path, &text);
-            }
             data
         });
-        self.data = merged;
+        match merged {
+            Some(m) => self.data = m,
+            None => self.ops = ops,
+        }
     }
 }
 

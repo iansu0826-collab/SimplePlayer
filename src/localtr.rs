@@ -7,12 +7,14 @@
 //! ‧ 翻譯:從目前播放的位置開始,一次 10 句往後翻;邊翻邊更新字幕檔(mpv sub-reload),
 //!   跳到別的時間點就從那裡繼續。進度存在快取,下次開同一部影片接著翻。
 
+use crate::localsrv::{Engine, Proc};
+use crate::util::hex;
 use crate::{dbg_t, subs, translate};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,8 +33,6 @@ pub const DOWNLOAD_GB: f64 = (LLAMA_SIZE + MODEL_SIZE) as f64 / 1e9;
 const ENGINE_TAG: &str = "g4e4b";
 /// 一次送給模型的句數
 const BATCH: usize = 10;
-/// 閒置多久關閉翻譯引擎(釋放顯示卡記憶體)
-const IDLE_STOP: Duration = Duration::from_secs(300);
 
 /// %LOCALAPPDATA%\SimplePlayer\local-translate
 pub fn base_dir() -> Option<PathBuf> {
@@ -88,19 +88,38 @@ pub struct InstallJob {
 }
 
 pub fn spawn_install(wake: Arc<dyn Fn() + Send + Sync>) -> Arc<InstallJob> {
+    spawn_job("local-tr-install", wake, install)
+}
+
+/// 在背景執行下載安裝工作 `f`,進度與結果放在傳回的工作裡
+pub(crate) fn spawn_job(
+    name: &str,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    f: impl FnOnce(&InstallJob, &Arc<dyn Fn() + Send + Sync>) -> Result<(), String> + Send + 'static,
+) -> Arc<InstallJob> {
     let job = Arc::new(InstallJob { state: Mutex::new(Install::default()), cancel: AtomicBool::new(false) });
     let j = job.clone();
-    let _ = std::thread::Builder::new().name("local-tr-install".into()).spawn(move || {
-        let res = install(&j, &wake);
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let res = f(&j, &wake);
         if let Ok(mut s) = j.state.lock() {
             s.finished = true;
-            if let Err(e) = res {
-                s.error = Some(e);
-            }
+            s.error = res.err();
         }
         wake();
     });
     job
+}
+
+/// 把 zip 解開到全新的資料夾 `dir`
+pub(crate) fn unzip(zip: &Path, dir: &Path) -> Result<bool, String> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // Windows 內建的 tar.exe(bsdtar)可以解 zip;用完整路徑,不從 PATH 找
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
+    let mut cmd = Command::new(tar);
+    cmd.arg("-xf").arg(zip).arg("-C").arg(dir).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::util::no_window(&mut cmd);
+    Ok(cmd.status().is_ok_and(|s| s.success()))
 }
 
 fn install(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
@@ -113,14 +132,7 @@ fn install(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>) -> Result<(), S
     download(job, wake, t!("下載翻譯引擎(llama.cpp)", "Downloading the translation engine (llama.cpp)"), LLAMA_URL, &zip, LLAMA_SHA256, LLAMA_SIZE)?;
     set_phase(job, wake, t!("解壓縮翻譯引擎…", "Extracting the translation engine…"), 0, 0);
     let tmp = base.join("llama.tmp");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    // Windows 內建的 tar.exe(bsdtar)可以解 zip;用完整路徑,不從 PATH 找
-    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
-    let mut cmd = Command::new(&tar);
-    cmd.arg("-xf").arg(&zip).arg("-C").arg(&tmp).stdout(Stdio::null()).stderr(Stdio::null());
-    no_window(&mut cmd);
-    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+    let ok = unzip(&zip, &tmp)?;
     if !ok || !tmp.join("llama-server.exe").is_file() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(t!("解壓縮翻譯引擎失敗", "Extracting the translation engine failed").into());
@@ -176,10 +188,9 @@ pub(crate) fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, pha
         }
     }
     set_phase(job, wake, phase, have, size);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::util::http()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
         .user_agent("SimplePlayer")
         .build()
         .into();
@@ -259,85 +270,29 @@ fn file_sha256(p: &Path, job: &InstallJob) -> Result<String, String> {
     Ok(hex(&h.finalize()))
 }
 
-pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-pub(crate) fn no_window(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 // ---------------------------------------------------------------------------
 // 翻譯引擎(llama-server)
 // ---------------------------------------------------------------------------
 
-struct Server {
-    child: Child,
-    #[cfg(windows)]
-    _job: Option<crate::ytlist::Job>,
-    port: u16,
-    key: String,
-    cpu_only: bool,
-}
-
-static SERVER: Mutex<Option<Server>> = Mutex::new(None);
-/// 最後一次使用的時間(毫秒,從 EPOCH 起算)與進行中的請求數,給閒置關閉用
-static LAST_USED: AtomicU64 = AtomicU64::new(0);
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-static WATCHDOG: std::sync::Once = std::sync::Once::new();
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// 隨機金鑰(作業系統的密碼學亂數)
-pub(crate) fn random_key() -> String {
-    let mut b = [0u8; 24];
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-        BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut b);
-        }
-    }
-    hex(&b)
-}
+static ENGINE: Engine = Engine::new("local translator");
 
 /// 確保翻譯引擎在執行,回傳 (port, key)
 fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
-    let mut g = SERVER.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
-    if let Some(s) = g.as_mut() {
-        let alive = matches!(s.child.try_wait(), Ok(None));
-        if alive && s.cpu_only == cpu_only {
-            LAST_USED.store(now_ms(), Ordering::Relaxed);
-            return Ok((s.port, s.key.clone()));
-        }
-        let _ = s.child.kill();
-        *g = None;
-    }
+    ENGINE.ensure(if cpu_only { "cpu" } else { "gpu" }, |port| start_server(port, cpu_only))
+}
+
+fn start_server(port: u16, cpu_only: bool) -> Result<(Proc, String), String> {
     let base = base_dir().ok_or(t!("找不到資料夾", "Folder not found"))?;
     if !installed() {
         return Err(t!("本機翻譯模型尚未下載", "The local translation model hasn't been downloaded").into());
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
-    let key = random_key();
+    let key = hex(&crate::net::random_bytes::<24>());
     let log = std::fs::File::create(base.join("server.log")).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(server_exe(&base));
     cmd.arg("-m")
         .arg(model_path(&base))
         .args(["-c", "8192", "-np", "1", "--host", "127.0.0.1", "--port", &port.to_string(), "--no-webui"])
-        .arg("--api-key")
-        .arg(&key)
+        .env("LLAMA_API_KEY", &key) // 不放在命令列:其他程式看得到別人的命令列
         .current_dir(base.join("llama"))
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -345,21 +300,12 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
     if cpu_only {
         cmd.args(["-ngl", "0"]);
     }
-    no_window(&mut cmd);
-    #[cfg(windows)]
-    {
-        // 低於一般優先順序:播放器(解碼、畫面)優先
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
-    }
     let t0 = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| tf!("無法啟動翻譯引擎:{e}", "Can't start the translation engine: {e}"))?;
-    #[cfg(windows)]
-    let job = crate::ytlist::Job::for_child(&child);
+    let mut proc = Proc::spawn(&mut cmd).map_err(|e| tf!("無法啟動翻譯引擎:{e}", "Can't start the translation engine: {e}"))?;
     // 第一次使用顯示卡時要編譯著色器,可能超過一分鐘
     let agent = local_agent(Duration::from_secs(3));
     loop {
-        if let Ok(Some(st)) = child.try_wait() {
+        if let Ok(Some(st)) = proc.child.try_wait() {
             return Err(tf!("翻譯引擎啟動失敗(結束代碼 {:?},詳見 {})", "The translation engine failed to start (exit code {:?}; see {})", st.code(), base.join("server.log").display()));
         }
         if let Ok(r) = agent.get(&format!("http://127.0.0.1:{port}/health")).call() {
@@ -368,46 +314,22 @@ fn ensure_server(cpu_only: bool) -> Result<(u16, String), String> {
             }
         }
         if t0.elapsed() > Duration::from_secs(240) {
-            let _ = child.kill();
+            proc.kill();
             return Err(t!("翻譯引擎啟動逾時", "The translation engine timed out while starting").into());
         }
         std::thread::sleep(Duration::from_millis(300));
     }
     dbg_t(&format!("local translator ready in {:.1}s (cpu_only={cpu_only})", t0.elapsed().as_secs_f64()));
-    LAST_USED.store(now_ms(), Ordering::Relaxed);
-    *g = Some(Server {
-        child,
-        #[cfg(windows)]
-        _job: job,
-        port,
-        key: key.clone(),
-        cpu_only,
-    });
-    WATCHDOG.call_once(|| {
-        let _ = std::thread::Builder::new().name("local-tr-idle".into()).spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(20));
-            let idle = now_ms().saturating_sub(LAST_USED.load(Ordering::Relaxed));
-            if ACTIVE.load(Ordering::Relaxed) == 0 && idle > IDLE_STOP.as_millis() as u64 && SERVER.lock().map(|g| g.is_some()).unwrap_or(false) {
-                dbg_t("local translator idle, stopping");
-                stop_server();
-            }
-        });
-    });
-    Ok((port, key))
+    Ok((proc, key))
 }
 
-/// 結束翻譯引擎(閒置、程式結束、刪除模型時)
+/// 結束翻譯引擎(程式結束、刪除模型時)
 pub fn stop_server() {
-    if let Ok(mut g) = SERVER.lock() {
-        if let Some(mut s) = g.take() {
-            let _ = s.child.kill();
-            let _ = s.child.wait();
-        }
-    }
+    ENGINE.stop();
 }
 
 pub(crate) fn local_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into()
+    crate::util::http().https_only(false).timeout_global(Some(timeout)).build().into()
 }
 
 /// 給翻譯模型的提示用(提示固定是中文,不隨介面語言改變)
@@ -449,14 +371,13 @@ fn chat(port: u16, key: &str, lang: &str, asr: bool, lines: &[String], context: 
         "max_tokens": 120 * lines.len() + 200,
         "chat_template_kwargs": {"enable_thinking": false},
     });
-    ACTIVE.fetch_add(1, Ordering::Relaxed);
+    let busy = ENGINE.begin();
     let res = local_agent(Duration::from_secs(300))
         .post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
         .header("Authorization", &format!("Bearer {key}"))
         .header("Content-Type", "application/json")
         .send(body.to_string());
-    ACTIVE.fetch_sub(1, Ordering::Relaxed);
-    LAST_USED.store(now_ms(), Ordering::Relaxed);
+    drop(busy);
     let mut resp = res.map_err(|e| tf!("翻譯引擎沒有回應:{e}", "The translation engine didn't respond: {e}"))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
@@ -655,6 +576,19 @@ pub fn progress_text(s: &Install) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 需要已下載的引擎與模型:cargo test -- --ignored engine_needs_the_key
+    #[test]
+    #[ignore]
+    fn engine_needs_the_key() {
+        let r = translate_lines(true, "en", false, &["Good morning, everyone.".into()], &[]).unwrap();
+        assert!(r[0].chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{r:?}");
+        // 沒有金鑰的程式不能使用這個引擎
+        let (port, _) = ensure_server(true).unwrap();
+        let r = local_agent(Duration::from_secs(10)).post(&format!("http://127.0.0.1:{port}/v1/chat/completions")).header("Content-Type", "application/json").send("{}").unwrap();
+        assert_eq!(r.status().as_u16(), 401);
+        stop_server();
+    }
 
     #[test]
     fn numbered_output_parsing() {

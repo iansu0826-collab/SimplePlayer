@@ -22,43 +22,6 @@ pub struct Comment {
     pub text: String,
 }
 
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|e| *e <= 10) else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let ent = &rest[1..end];
-        let ch = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ if ent.starts_with("#x") => u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32),
-            _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        match ch {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 /// 彈幕 XML(`<d p="時間,類型,字級,顏色,…">內容</d>`)→ 依時間排序的彈幕
 pub fn parse_xml(xml: &str) -> Vec<Comment> {
     let mut out = Vec::new();
@@ -70,7 +33,7 @@ pub fn parse_xml(xml: &str) -> Vec<Comment> {
         let Some(gt) = rest[q..].find('>') else { break };
         let body_start = q + gt + 1;
         let Some(close) = rest[body_start..].find("</d>") else { break };
-        let text = unescape(&rest[body_start..body_start + close]);
+        let text = crate::lyrics::unescape_html(&rest[body_start..body_start + close]);
         rest = &rest[body_start + close + 4..];
         let f: Vec<&str> = attrs.split(',').collect();
         let (Some(time), Some(mode)) = (f.first().and_then(|v| v.parse::<f64>().ok()), f.get(1).and_then(|v| v.parse::<u8>().ok())) else { continue };
@@ -432,19 +395,22 @@ impl crate::App {
                 continue;
             }
             any = true;
-            let font = FontId::proportional(p.fs * s * 0.92);
+            // 取到 0.5 pt:字級跟著視窗大小連續變化時,每個新字級都會讓字型圖集變大
+            let font = FontId::proportional((p.fs * s * 0.92 * 2.0).round().max(1.0) / 2.0);
+            // 描邊與加粗都用同一份排版,畫的時候才決定顏色
+            let galley = painter.layout_no_wrap(p.text.clone(), font, Color32::PLACEHOLDER);
             let x = if p.scroll {
                 let prog = ((t - p.start) / (p.end - p.start)) as f32;
                 pic.left() + ((wu + p.w / 2.0) - prog * (wu + p.w)) * s
             } else {
                 pic.center().x
             };
-            let pos = Pos2::new(x, pic.top() + p.y * s);
+            let pos = Align2::CENTER_TOP.anchor_size(Pos2::new(x, pic.top() + p.y * s), galley.size()).min;
             let [cr, cg, cb] = p.color;
             let shadow = Color32::from_black_alpha((alpha as f32 * 0.85) as u8);
             // 黑色描邊(四個方向),再疊上本色
             for d in [Vec2::new(-1.2, 0.0), Vec2::new(1.2, 0.0), Vec2::new(0.0, -1.2), Vec2::new(0.0, 1.2)] {
-                painter.text(pos + d, Align2::CENTER_TOP, &p.text, font.clone(), shadow);
+                painter.galley(pos + d, galley.clone(), shadow);
             }
             let fill = Color32::from_rgba_unmultiplied(cr, cg, cb, alpha);
             // 粗細:沒有粗體字型,用左右錯開疊印加粗
@@ -454,7 +420,7 @@ impl crate::App {
                 _ => &[0.0],
             };
             for dx in offsets {
-                painter.text(pos + Vec2::new(*dx, 0.0), Align2::CENTER_TOP, &p.text, font.clone(), fill);
+                painter.galley(pos + Vec2::new(*dx, 0.0), galley.clone(), fill);
             }
         }
         if any && !self.st.paused {

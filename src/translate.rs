@@ -8,6 +8,8 @@
 //! - 字幕文字會送到 Google:設定視窗裡有說明
 
 use super::*;
+use crate::lyrics::unescape_html;
+use crate::util::hex;
 
 const ENDPOINT: &str = "https://translation.googleapis.com/language/translate/v2";
 /// 每次請求最多幾段、幾個字(Google v2 上限 128 段;字數小一點回應比較快)
@@ -65,9 +67,6 @@ mod dpapi {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
 fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || s.len() > 16_384 {
         return None;
@@ -145,24 +144,14 @@ fn is_timing(line: &str) -> bool {
     line.contains("-->")
 }
 
-/// 「hh:mm:ss,mmm」「mm:ss.mmm」「h:mm:ss.cc」→ 秒
-fn parse_clock(s: &str) -> Option<f64> {
-    let s = s.trim().replace(',', ".");
-    let mut secs = 0.0;
-    for part in s.split(':') {
-        secs = secs * 60.0 + part.trim().parse::<f64>().ok()?;
-    }
-    Some(secs)
-}
-
 /// SRT / VTT 時間行的開始時間
 fn timing_start(line: &str) -> f64 {
-    line.split("-->").next().and_then(|a| a.split_whitespace().next()).and_then(parse_clock).unwrap_or(-1.0)
+    line.split("-->").next().and_then(|a| a.split_whitespace().next()).and_then(subs::srt_clock).unwrap_or(-1.0)
 }
 
 /// ASS「Dialogue: 0,0:01:02.50,0:01:05.00,...」的開始時間
 fn ass_start(line: &str) -> f64 {
-    line.split_once(':').and_then(|(_, rest)| rest.split(',').nth(1)).and_then(parse_clock).unwrap_or(-1.0)
+    line.split_once(':').and_then(|(_, rest)| rest.split(',').nth(1)).and_then(subs::srt_clock).unwrap_or(-1.0)
 }
 
 /// 去掉 ASS 的樣式標籤 {...},\N \n 換成換行,\h 換成空白
@@ -304,16 +293,9 @@ fn google_batch(agent: &ureq::Agent, key: &str, source: &str, q: &[String]) -> R
     Ok(arr.iter().map(|t| unescape_html(t.get("translatedText").and_then(|s| s.as_str()).unwrap_or(""))).collect())
 }
 
-fn unescape_html(s: &str) -> String {
-    s.replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-}
-
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .http_status_as_error(false)
-        .build()
-        .into()
+    // 測試用的本機伺服器(endpoint)沒有 https
+    crate::util::http().https_only(endpoint().starts_with("https://")).timeout_global(Some(Duration::from_secs(60))).build().into()
 }
 
 /// 測試金鑰:翻譯一句話

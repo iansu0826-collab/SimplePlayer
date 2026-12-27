@@ -78,8 +78,6 @@ fn decode(buf: &[u8]) -> Option<Vec<PathBuf>> {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -184,7 +182,7 @@ mod imp {
             ProcessIdToSessionId(GetCurrentProcessId(), &mut sid);
         }
         let name = format!(r"\\.\pipe\SimplePlayer-{user}-{sid}{}", ch.suffix());
-        OsStr::new(&name).encode_wide().chain(std::iter::once(0)).collect()
+        crate::util::wide(name)
     }
 
     /// 以用戶端身分連上管道(只允許對方識別身分,不能冒用)
@@ -258,7 +256,7 @@ mod imp {
         let Some(sddl) = UserSid::current().and_then(|s| s.to_string_sid()).map(|sid| format!("D:P(A;;GA;;;{sid})")) else {
             return Serve::Failed;
         };
-        let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(std::iter::once(0)).collect();
+        let sddl_w = crate::util::wide(&sddl);
         let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
         if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
             return Serve::Failed;

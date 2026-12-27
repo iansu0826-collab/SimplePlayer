@@ -7,6 +7,7 @@
 //! - libmpv 與 yt-dlp 可以在程式內單獨更新:目前的不比新版附的舊時保留,不會被換成舊版
 
 use super::*;
+use crate::util::now_secs as now;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
 use std::sync::mpsc;
@@ -93,10 +94,9 @@ fn parse_release(json: &str, web: &str) -> Result<Option<Release>, String> {
 }
 
 fn agent(secs: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::util::http()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_global(Some(Duration::from_secs(secs)))
-        .http_status_as_error(false)
         .https_only(test_server().is_none())
         .build()
         .into()
@@ -157,7 +157,7 @@ fn download(a: &Asset, path: &Path, cancel: &AtomicBool, progress: &dyn Fn(u64))
     if got != a.size {
         return Err(failed(tf!("大小不符({got} / {})", "wrong size ({got} / {})", a.size)));
     }
-    if mpvupdate::hex(&hash.finalize()) != a.sha256 {
+    if crate::util::hex(&hash.finalize()) != a.sha256 {
         return Err(Fail::Other(t!("下載的檔案和 GitHub 公布的 SHA-256 不符,已放棄", "The download doesn't match the SHA-256 published on GitHub, abandoned").into()));
     }
     f.rewind().map_err(|e| failed(e.to_string()))?;
@@ -169,8 +169,7 @@ fn self_test(exe: &Path, cancel: &AtomicBool) -> Result<(), Fail> {
     let bad = |e: String| Fail::Other(tf!("新版在這台電腦上無法執行,已放棄更新({e})", "The new version doesn't run on this computer; update abandoned ({e})"));
     let mut cmd = std::process::Command::new(exe);
     cmd.arg(SELFTEST_ARG).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    crate::util::no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| bad(e.to_string()))?;
     let t0 = Instant::now();
     loop {
@@ -352,10 +351,6 @@ impl Default for AppUpd {
         let (tx, rx) = mpsc::channel();
         Self { phase: Phase::Idle, release: None, status: String::new(), prompt: false, cancel: Default::default(), tx, rx, first_frame: None, settled: false }
     }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// 距上次檢查滿一天了嗎(系統時間往回調過時也算)

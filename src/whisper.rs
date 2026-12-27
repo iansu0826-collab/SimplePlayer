@@ -13,14 +13,15 @@
 //!
 //! 引擎(whisper.cpp v1.8.2 的 CPU 版)、模型與 VAD 固定版本,網址與 SHA-256 寫死,下載後驗證,可續傳。
 
+use crate::localsrv::{Engine, Proc};
 use crate::{dbg_t, localtr, mpv, subs};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -205,19 +206,7 @@ pub fn progress_text(s: &localtr::Install) -> String {
 }
 
 pub fn spawn_install(key: String, wake: Arc<dyn Fn() + Send + Sync>) -> Arc<localtr::InstallJob> {
-    let job = Arc::new(localtr::InstallJob { state: Mutex::new(localtr::Install::default()), cancel: AtomicBool::new(false) });
-    let j = job.clone();
-    let _ = std::thread::Builder::new().name("whisper-install".into()).spawn(move || {
-        let res = install(&j, &wake, &key);
-        if let Ok(mut s) = j.state.lock() {
-            s.finished = true;
-            if let Err(e) = res {
-                s.error = Some(e);
-            }
-        }
-        wake();
-    });
-    job
+    localtr::spawn_job("whisper-install", wake, move |job, wake| install(job, wake, &key))
 }
 
 fn install(job: &localtr::InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, key: &str) -> Result<(), String> {
@@ -231,14 +220,7 @@ fn install(job: &localtr::InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, key: &
         localtr::download(job, wake, t!("下載語音辨識引擎(whisper.cpp,支援 GPU)", "Downloading the speech engine (whisper.cpp, GPU-capable)"), ENGINE_URL, &zip, ENGINE_SHA256, ENGINE_SIZE)?;
         localtr::set_phase(job, wake, t!("解壓縮語音辨識引擎…", "Extracting the speech engine…"), 0, 0);
         let tmp = base.join("engine.tmp");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        // Windows 內建的 tar.exe(bsdtar)可以解 zip;用完整路徑,不從 PATH 找
-        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
-        let mut cmd = Command::new(&tar);
-        cmd.arg("-xf").arg(&zip).arg("-C").arg(&tmp).stdout(Stdio::null()).stderr(Stdio::null());
-        localtr::no_window(&mut cmd);
-        let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+        let ok = localtr::unzip(&zip, &tmp)?;
         // 壓縮檔裡的檔案在 Release\ 底下
         let root = [tmp.join("Release"), tmp.clone()].into_iter().find(|d| d.join("whisper-server.exe").is_file());
         let Some(root) = root.filter(|_| ok) else {
@@ -266,24 +248,7 @@ fn install(job: &localtr::InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, key: &
 // whisper-server
 // ---------------------------------------------------------------------------
 
-struct Server {
-    child: Child,
-    #[cfg(windows)]
-    _job: Option<crate::ytlist::Job>,
-    port: u16,
-    model: String,
-}
-
-static SERVER: Mutex<Option<Server>> = Mutex::new(None);
-static LAST_USED: AtomicU64 = AtomicU64::new(0);
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
-static WATCHDOG: std::sync::Once = std::sync::Once::new();
-/// 閒置多久關閉辨識引擎(釋放記憶體)
-const IDLE_STOP: Duration = Duration::from_secs(300);
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+static ENGINE: Engine = Engine::new("whisper server");
 
 fn threads() -> usize {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -291,27 +256,19 @@ fn threads() -> usize {
 }
 
 fn ensure_server(model_key: &str) -> Result<u16, String> {
-    let mut g = SERVER.lock().map_err(|_| t!("內部錯誤", "Internal error"))?;
-    if let Some(s) = g.as_mut() {
-        let alive = matches!(s.child.try_wait(), Ok(None));
-        if alive && s.model == model_key {
-            LAST_USED.store(now_ms(), Ordering::Relaxed);
-            return Ok(s.port);
-        }
-        let _ = s.child.kill();
-        let _ = s.child.wait();
-        *g = None;
-    }
+    ENGINE.ensure(model_key, |port| start_server(port, model_key).map(|p| (p, String::new()))).map(|(port, _)| port)
+}
+
+fn start_server(port: u16, model_key: &str) -> Result<Proc, String> {
     let base = base_dir().ok_or(t!("找不到資料夾", "Folder not found"))?;
     if !installed(model_key) {
         return Err(t!("Whisper 模型尚未下載", "The Whisper model hasn't been downloaded").into());
     }
     let m = model(model_key);
-    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map(|a| a.port()).map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     // 先用 GPU(Vulkan);GPU 初始化失敗導致引擎結束時,改用 CPU(-ng)重試一次
     let mut attempt = 0;
-    let (child, job) = loop {
+    let proc = loop {
         let cpu = attempt > 0;
         let log = std::fs::File::create(base.join("server.log")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(server_exe(&base));
@@ -328,22 +285,11 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
         if cpu {
             cmd.arg("-ng");
         }
-        localtr::no_window(&mut cmd);
-        #[cfg(windows)]
-        {
-            // 低於一般優先順序:播放器(解碼、畫面)優先
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000 | 0x0000_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
-        }
-        let mut child = cmd.spawn().map_err(|e| tf!("無法啟動語音辨識引擎:{e}", "Can't start the speech engine: {e}"))?;
-        #[cfg(windows)]
-        let job = crate::ytlist::Job::for_child(&child);
-        #[cfg(not(windows))]
-        let job: Option<()> = None;
+        let mut proc = Proc::spawn(&mut cmd).map_err(|e| tf!("無法啟動語音辨識引擎:{e}", "Can't start the speech engine: {e}"))?;
         // 載入模型完成後才會開始監聽
         let mut died = None;
         loop {
-            if let Ok(Some(st)) = child.try_wait() {
+            if let Ok(Some(st)) = proc.child.try_wait() {
                 died = Some(st.code());
                 break;
             }
@@ -351,7 +297,7 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
                 break;
             }
             if t0.elapsed() > Duration::from_secs(180) {
-                let _ = child.kill();
+                proc.kill();
                 return Err(t!("語音辨識引擎啟動逾時", "The speech engine timed out while starting").into());
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -359,7 +305,7 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
         match died {
             None => {
                 dbg_t(if cpu { "whisper server using CPU" } else { "whisper server using GPU (Vulkan)" });
-                break (child, job);
+                break proc;
             }
             Some(code) if !cpu => {
                 dbg_t(&format!("whisper server exited ({code:?}) with GPU, retrying on CPU"));
@@ -371,35 +317,12 @@ fn ensure_server(model_key: &str) -> Result<u16, String> {
         }
     };
     dbg_t(&format!("whisper server ready in {:.1}s (model {model_key}, {} threads)", t0.elapsed().as_secs_f64(), threads()));
-    LAST_USED.store(now_ms(), Ordering::Relaxed);
-    *g = Some(Server {
-        child,
-        #[cfg(windows)]
-        _job: job,
-        port,
-        model: model_key.to_string(),
-    });
-    WATCHDOG.call_once(|| {
-        let _ = std::thread::Builder::new().name("whisper-idle".into()).spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(20));
-            let idle = now_ms().saturating_sub(LAST_USED.load(Ordering::Relaxed));
-            if ACTIVE.load(Ordering::Relaxed) == 0 && idle > IDLE_STOP.as_millis() as u64 && SERVER.lock().map(|g| g.is_some()).unwrap_or(false) {
-                dbg_t("whisper server idle, stopping");
-                stop_server();
-            }
-        });
-    });
-    Ok(port)
+    Ok(proc)
 }
 
-/// 結束語音辨識引擎(閒置、程式結束、刪除模型時)
+/// 結束語音辨識引擎(程式結束、刪除模型時)
 pub fn stop_server() {
-    if let Ok(mut g) = SERVER.lock() {
-        if let Some(mut s) = g.take() {
-            let _ = s.child.kill();
-            let _ = s.child.wait();
-        }
-    }
+    ENGINE.stop();
 }
 
 // ---------------------------------------------------------------------------
@@ -997,15 +920,14 @@ struct Transcript {
 
 fn transcribe(port: u16, samples: &[i16], t0: f64, lang: &str) -> Result<Transcript, String> {
     let wav = wav_bytes(samples);
-    let boundary = format!("----sp{:x}", now_ms());
+    let boundary = format!("----sp{:x}", crate::util::now_ms());
     let body = multipart(&boundary, &wav, &[("response_format", "verbose_json"), ("temperature", "0.0"), ("language", lang)]);
-    ACTIVE.fetch_add(1, Ordering::Relaxed);
+    let busy = ENGINE.begin();
     let res = localtr::local_agent(Duration::from_secs(900))
         .post(&format!("http://127.0.0.1:{port}/inference"))
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .send(&body[..]);
-    ACTIVE.fetch_sub(1, Ordering::Relaxed);
-    LAST_USED.store(now_ms(), Ordering::Relaxed);
+    drop(busy);
     let mut resp = res.map_err(|e| tf!("語音辨識引擎沒有回應:{e}", "The speech engine didn't respond: {e}"))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|e| e.to_string())?;
@@ -1585,9 +1507,9 @@ mod tests {
         stop_server();
         assert_eq!(run("en"), Ok(0));
         // 轉寫途中引擎被結束:自動重新啟動並重試
-        let pid = SERVER.lock().unwrap().as_ref().unwrap().child.id();
+        let pid = ENGINE.pid().unwrap();
         let killer = std::thread::spawn(move || {
-            while ACTIVE.load(Ordering::Relaxed) == 0 {
+            while !ENGINE.busy() {
                 std::thread::yield_now();
             }
             std::thread::sleep(Duration::from_millis(30));
@@ -1596,7 +1518,7 @@ mod tests {
         let long = vec![0i16; 16_000 * 300]; // 夠長,確定是在處理途中被結束
         assert_eq!(transcribe_alive(|| true, key, &long, 0.0, "auto").map(|t| t.segs.len()), Ok(0));
         killer.join().unwrap();
-        assert_ne!(SERVER.lock().unwrap().as_ref().unwrap().child.id(), pid);
+        assert_ne!(ENGINE.pid(), Some(pid));
         stop_server();
     }
 

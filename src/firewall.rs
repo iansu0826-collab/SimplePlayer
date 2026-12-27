@@ -182,8 +182,8 @@ mod imp {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
         use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (verb, file, args) = (w("runas"), w(&exe_path()), w(ARG));
+        use crate::util::wide as w;
+        let (verb, file, args) = (w("runas"), w(exe_path()), w(ARG));
         unsafe {
             let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
             i.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
