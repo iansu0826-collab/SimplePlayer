@@ -132,7 +132,7 @@ impl App {
         // 5. A-B 循環區段
         if let Some(a) = self.ab.0 {
             let xa = x_of(a);
-            let xb = self.ab.1.map(&x_of).unwrap_or(xa + 2.0);
+            let xb = self.ab.1.map(x_of).unwrap_or(xa + 2.0);
             let w_col = pal.warning;
             let h = th / 2.0 + 3.0;
             p.rect_filled(
