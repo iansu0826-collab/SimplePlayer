@@ -162,7 +162,6 @@ pub struct PeVersion {
 
 #[cfg(windows)]
 pub fn pe_version(p: &Path) -> Option<PeVersion> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
     let mut head = [0u8; 64];
     let mut f = File::open(p).ok()?;
@@ -173,7 +172,7 @@ pub fn pe_version(p: &Path) -> Option<PeVersion> {
     if &head[..2] != b"MZ" || &sig != b"PE\0\0" {
         return None;
     }
-    let path: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    let path = crate::util::wide(p);
     unsafe {
         let n = GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
         if n == 0 || n > 1 << 20 {
@@ -185,7 +184,7 @@ pub fn pe_version(p: &Path) -> Option<PeVersion> {
         }
         // 傳回指向 data 內部的指標與長度
         let query = |key: &str| -> Option<(*const core::ffi::c_void, u32)> {
-            let k: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+            let k = crate::util::wide(key);
             let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
             (VerQueryValueW(data.as_ptr().cast(), k.as_ptr(), &mut ptr, &mut len) != 0 && !ptr.is_null() && len > 0).then_some((ptr.cast_const(), len))
         };

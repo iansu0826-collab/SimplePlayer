@@ -28,6 +28,11 @@ pub fn set_config(api_base: &str, api_key: &str) {
     }
 }
 
+/// 金鑰只能送到 https 或本機的位址
+fn key_allowed(base: &str) -> bool {
+    base.starts_with("https://") || crate::sites::host_of(base).is_some_and(|h| h == "localhost" || h == "127.0.0.1")
+}
+
 fn current_config() -> (String, String) {
     let g = config().read().ok();
     let base = g.as_ref().map(|c| c.api_base.as_str()).unwrap_or("");
@@ -107,7 +112,12 @@ fn fetch_unison(video_id: &str) -> Result<Option<Candidate>, String> {
 
 fn fetch_api(title: &str, artist: &str, album: &str, dur: f64) -> Result<Option<Found>, String> {
     let (base, key) = current_config();
-    let mut req = super::agent()
+    if !key.is_empty() && !key_allowed(&base) {
+        return Err(t!("自訂的 API 位址要用 https:// 才能使用金鑰", "The custom API URL must use https:// to send the API key").into());
+    }
+    // 自架的伺服器可以用 http(沒有金鑰時)
+    let agent: ureq::Agent = crate::util::http().https_only(base.starts_with("https://")).timeout_global(Some(std::time::Duration::from_secs(10))).build().into();
+    let mut req = agent
         .get(format!("{base}/getLyrics"))
         .query("s", title)
         .query("a", artist)
@@ -205,6 +215,16 @@ pub fn fetch(c: &Candidate) -> Result<Found, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_only_goes_over_https() {
+        for ok in ["https://lyrics.example", "http://localhost:3000", "http://127.0.0.1"] {
+            assert!(key_allowed(ok), "{ok}");
+        }
+        for bad in ["http://lyrics.example", "http://localhost.evil.example", "http://127.0.0.1@evil.example", "http://192.168.1.5"] {
+            assert!(!key_allowed(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_unison_ttml() {

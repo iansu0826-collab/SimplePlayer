@@ -164,7 +164,7 @@ impl App {
                 self.mpv.set_f64_async("video-pan-x", want.1),
                 self.mpv.set_f64_async("video-pan-y", want.2),
             );
-            if std::env::var_os("SP_DEBUG_LOG").is_some() {
+            if crate::dbg_on() {
                 eprintln!("push_view set_us={} zoom={:.3} pan=({:.4},{:.4}) ok={:?}", t0.elapsed().as_micros(), want.0, want.1, want.2, r);
             }
             self.applied_view = want;
@@ -718,7 +718,7 @@ impl eframe::App for App {
         self.track_window(&ctx, frame);
 
         self.debug_hooks(&ctx);
-        if self.show_playlist && std::env::var_os("SP_DEBUG_LOG").is_some() {
+        if self.show_playlist && crate::dbg_on() {
             eprintln!("frame_ms {:.2}", frame_t0.elapsed().as_secs_f64() * 1000.0);
         }
         if frame_no <= 3 {

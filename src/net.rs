@@ -2,20 +2,19 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-/// 作業系統的密碼學亂數
+/// 作業系統的密碼學亂數。存取碼與金鑰都靠它:失敗時寧可結束程式,也不能用猜得到的固定值
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-        BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), N as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        let r = BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), N as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        assert!(r == 0, "BCryptGenRandom failed: {r:#x}");
     }
     #[cfg(not(windows))]
     {
         use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut b);
-        }
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("/dev/urandom");
     }
     b
 }

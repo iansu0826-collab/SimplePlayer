@@ -1,20 +1,7 @@
 param([string]$OutDir)
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'get-common.ps1')
 Add-Type -AssemblyName System.IO.Compression
 
-function Confirm-Digest([string]$File, $Asset) {
-    # GitHub release API publishes "digest": "sha256:<hex>" for each asset
-    if ($Asset.digest -and ($Asset.digest -like 'sha256:*')) {
-        $want = $Asset.digest.Substring(7).ToLower()
-        $got = (Get-FileHash -Algorithm SHA256 -Path $File).Hash.ToLower()
-        if ($got -ne $want) { throw "SHA-256 mismatch for $($Asset.name) (expected $want, got $got)" }
-        Write-Host "  SHA-256 verified: $($Asset.name)"
-    } else {
-        Write-Host "  note: no published SHA-256 for $($Asset.name), verification skipped"
-    }
-}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 # ANGLE (OpenGL ES on Direct3D 11): libEGL.dll + libGLESv2.dll.

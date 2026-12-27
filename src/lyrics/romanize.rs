@@ -230,11 +230,7 @@ pub fn translate_lyrics(lines: &[String], lang: &str, backend: &LyricsTranslator
 
 /// 使用公開翻譯介面(與 Better Lyrics 相同的 translate.googleapis.com/translate_a/single 端點)批次翻譯歌詞
 fn google_free_translate(lines: &[String], lang: &str) -> Result<Vec<String>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent = crate::util::agent(Duration::from_secs(20));
     let sl = if lang.is_empty() { "auto" } else { lang };
     let mut out = Vec::with_capacity(lines.len());
     // 每批合併最多 25 行(避免網址過長)

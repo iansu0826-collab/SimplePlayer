@@ -1,19 +1,6 @@
 param([string]$OutDir)
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'get-common.ps1')
 
-function Confirm-Digest([string]$File, $Asset) {
-    # GitHub release API publishes "digest": "sha256:<hex>" for each asset
-    if ($Asset.digest -and ($Asset.digest -like 'sha256:*')) {
-        $want = $Asset.digest.Substring(7).ToLower()
-        $got = (Get-FileHash -Algorithm SHA256 -Path $File).Hash.ToLower()
-        if ($got -ne $want) { throw "SHA-256 mismatch for $($Asset.name) (expected $want, got $got)" }
-        Write-Host "  SHA-256 verified: $($Asset.name)"
-    } else {
-        Write-Host "  note: no published SHA-256 for $($Asset.name), verification skipped"
-    }
-}
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $tmp = Join-Path $env:TEMP ('libmpv_' + [guid]::NewGuid().ToString('N'))
@@ -43,7 +30,9 @@ try {
     # 2. 7zr.exe (standalone 7-Zip extractor) to unpack the .7z
     $sevenZip = Join-Path $tmp '7zr.exe'
     Write-Host '  downloading 7zr.exe ...'
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://www.7-zip.org/a/7zr.exe' -OutFile $sevenZip
+    $a = Get-LatestAsset 'ip7z/7zip' '7zr.exe'
+    Invoke-WebRequest -UseBasicParsing -Uri $a.browser_download_url -OutFile $sevenZip
+    Confirm-Digest $sevenZip $a
 
     # 3. extract only the DLL (flattened)
     $dllDir = Join-Path $tmp 'out'

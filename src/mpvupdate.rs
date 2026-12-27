@@ -7,6 +7,7 @@
 //! - 只在使用者按下「檢查」或開了「每週自動檢查」時連線
 
 use super::*;
+use crate::util::{hex, now_secs as now};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::mpsc;
@@ -76,12 +77,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(600)))
-        .http_status_as_error(false)
-        .https_only(true)
-        .build()
-        .into()
+    crate::util::agent(Duration::from_secs(600))
 }
 
 fn user_agent() -> String {
@@ -105,10 +101,6 @@ pub fn fetch_latest() -> Result<Release, String> {
 
 fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))
-}
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// 下載、驗證、解出 DLL,存成 libmpv-2.dll.new
@@ -215,10 +207,6 @@ impl Default for UpdState {
         let (tx, rx) = mpsc::channel();
         Self { busy: false, release: None, status: String::new(), progress: None, ready: false, auto_checked: false, tx, rx }
     }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 impl App {

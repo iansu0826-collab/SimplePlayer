@@ -423,6 +423,21 @@ impl LyrScroll {
     }
 }
 
+/// 候選歌詞的種類:下載過的看內容,還沒下載的看搜尋結果有沒有說是同步的
+fn lyrics_badge(fetched: Option<&Result<crate::lyrics::Found, String>>, synced: Option<bool>) -> &'static str {
+    use crate::lyrics::Found;
+    match (fetched, synced) {
+        (Some(Ok(Found::Ttml(_))), _) => t!("逐字同步", "word-synced"),
+        (Some(Ok(Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+translation"),
+        (Some(Ok(Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
+        (Some(Ok(Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
+        (Some(Ok(Found::Instrumental)), _) => t!("純音樂", "instrumental"),
+        (Some(Ok(Found::Nothing)), _) => t!("沒有歌詞", "no lyrics"),
+        (Some(Err(_)), _) => t!("失敗", "failed"),
+        _ => "",
+    }
+}
+
 /// 0..1 的平滑曲線
 fn smooth01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -794,16 +809,7 @@ impl App {
             .take(40)
             .map(|(i, (c, score))| {
                 let in_use = matches!(&self.audio.lyrics, Some((LyricSrc::Online(_, s, id), _)) if *s == c.src() && *id == c.id);
-                let badge = match (&pk.fetched.get(&i), c.synced) {
-                    (Some(Ok(crate::lyrics::Found::Ttml(_))), _) => t!("逐字同步", "word-synced"),
-                    (Some(Ok(crate::lyrics::Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+trans"),
-                    (Some(Ok(crate::lyrics::Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
-                    (Some(Ok(crate::lyrics::Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
-                    (Some(Ok(crate::lyrics::Found::Instrumental)), _) => t!("純音樂", "instrumental"),
-                    (Some(Ok(crate::lyrics::Found::Nothing)), _) => t!("沒有歌詞", "no lyrics"),
-                    (Some(Err(_)), _) => t!("失敗", "failed"),
-                    _ => "",
-                };
+                let badge = lyrics_badge(pk.fetched.get(&i), c.synced);
                 let diff = if c.dur > 0.0 && qdur > 0.0 { Some(((c.dur - qdur) * 10.0).round() / 10.0) } else { None };
                 serde_json::json!({
                     "i": i,
@@ -1068,7 +1074,7 @@ impl App {
         self.set_online_lyrics(&key, &c, l);
         let offset = self.audio.offset;
         let ch = self.audio.choices();
-        ch.insert(key, crate::lyrics::Choice { src: c.src().id().into(), id: c.id.clone(), extra: c.extra.clone(), title: c.title.clone(), artist: c.artist.clone(), offset, at: crate::lyrics::now_secs() });
+        ch.insert(key, crate::lyrics::Choice { src: c.src().id().into(), id: c.id.clone(), extra: c.extra.clone(), title: c.title.clone(), artist: c.artist.clone(), offset, at: crate::util::now_secs() });
         crate::lyrics::prune_choices(ch);
         crate::lyrics::save_choices(ch);
         self.osd(tf!("歌詞:使用{}的版本", "Lyrics: using the {} version", c.src().name()));
@@ -1087,7 +1093,7 @@ impl App {
         let ch = self.audio.choices();
         let e = ch.entry(key).or_default();
         e.offset = offset;
-        e.at = crate::lyrics::now_secs();
+        e.at = crate::util::now_secs();
         crate::lyrics::prune_choices(ch);
         crate::lyrics::save_choices(ch);
         self.osd(tf!("歌詞時間 {offset:+.1} 秒", "Lyrics timing {offset:+.1} s"));
@@ -1178,16 +1184,7 @@ impl App {
                             if c.dur > 0.0 && qdur > 0.0 {
                                 info.push(format!("{:+.1}s", c.dur - qdur));
                             }
-                            let badge = match (&pk.fetched.get(&i), c.synced) {
-                                (Some(Ok(crate::lyrics::Found::Ttml(_))), _) => t!("逐字同步", "word-synced"),
-                                (Some(Ok(crate::lyrics::Found::Synced(_, Some(_)))), _) => t!("同步+翻譯", "synced+translation"),
-                                (Some(Ok(crate::lyrics::Found::Synced(..))), _) | (_, Some(true)) => t!("同步", "synced"),
-                                (Some(Ok(crate::lyrics::Found::Plain(_))), _) | (_, Some(false)) => t!("純文字", "plain"),
-                                (Some(Ok(crate::lyrics::Found::Instrumental)), _) => t!("純音樂", "instrumental"),
-                                (Some(Ok(crate::lyrics::Found::Nothing)), _) => t!("沒有歌詞", "no lyrics"),
-                                (Some(Err(_)), _) => t!("失敗", "failed"),
-                                _ => "",
-                            };
+                            let badge = lyrics_badge(pk.fetched.get(&i), c.synced);
                             let text = format!("{}  —  {}", c.title, info.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
                             let busy = pk.fetching.as_ref().is_some_and(|(f, ..)| *f == i);
                             if ui.add_enabled(!in_use, egui::Button::new(if in_use { t!("使用中", "In use") } else { t!("使用", "Use") }).small()).clicked() {

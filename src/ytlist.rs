@@ -397,11 +397,7 @@ pub(crate) fn run_tool(ytdlp: &Path, args: Vec<String>, deno: Option<&Path>, url
         cmd.current_dir(dir);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    crate::util::no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| tf!("無法執行 yt-dlp: {e}", "Can't run yt-dlp: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();

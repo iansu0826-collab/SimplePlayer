@@ -289,7 +289,7 @@ impl App {
         let mut act = None;
         let items = self.history.items();
         let missing = self.history_missing.lock();
-        let now = history::now();
+        let now = crate::util::now_secs();
         let offset = history::local_offset();
         let pad = if self.vrect.width() < 640.0 { 16.0 } else { 28.0 };
         // 疊加控制列會蓋住底部:最後一列要能捲到它上面

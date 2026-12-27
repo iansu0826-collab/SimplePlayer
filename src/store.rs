@@ -1,7 +1,8 @@
 //! 設定與續播記錄(JSON,存在 %APPDATA%\SimplePlayer 或 ~/.config/simpleplayer)。
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 pub fn data_dir() -> PathBuf {
     let base = if cfg!(windows) {
@@ -18,12 +19,39 @@ pub fn data_dir() -> PathBuf {
 /// 設定檔 / 續播記錄的大小上限:超過一律視為損毀
 const FILE_MAX: u64 = 2 * 1024 * 1024;
 
-pub(crate) fn read_limited(path: &PathBuf) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > FILE_MAX {
-        return None;
+pub(crate) fn read_limited(path: &Path) -> Option<String> {
+    read_data(path, FILE_MAX).ok().flatten()
+}
+
+/// 暫時的錯誤(防毒、備份程式正在用這個檔案)稍等一下再試
+fn retry_io<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..4 {
+        match f() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(20)),
+            r => return r,
+        }
     }
-    std::fs::read_to_string(path).ok().map(strip_bom)
+    f()
+}
+
+/// 讀取資料檔。Ok(None) = 沒有這個檔案,或內容損毀(太大、不是 UTF-8);
+/// Err = 檔案在但讀不到:不可以當成空的再寫回去,否則原本的資料就沒了
+pub(crate) fn read_data(path: &Path, max: u64) -> std::io::Result<Option<String>> {
+    let r = retry_io(|| if std::fs::metadata(path)?.len() > max { Ok(Vec::new()) } else { std::fs::read(path) });
+    match r {
+        Ok(b) => Ok(String::from_utf8(b).ok().filter(|t| !t.is_empty()).map(strip_bom)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// 鎖定 → 重讀 → 套用本視窗的變更(`f`)→ 寫回。None = 讀不到或寫不進去:呼叫端要留著變更,下次再存
+pub(crate) fn update_file<T: Serialize>(name: &str, path: &Path, f: impl FnOnce(Option<&str>) -> T) -> Option<T> {
+    with_file_lock(name, || {
+        let text = read_data(path, FILE_MAX).inspect_err(|e| crate::dbg_t(&format!("store: can't read {name}, not overwriting: {e}"))).ok()?;
+        let data = f(text.as_deref());
+        write_atomic(path, &serde_json::to_string(&data).ok()?).then_some(data)
+    })
 }
 
 /// 去掉 UTF-8 BOM:用舊版記事本或 PowerShell 編輯存檔時會加上,serde_json 不接受,
@@ -32,15 +60,26 @@ fn strip_bom(t: String) -> String {
     t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t)
 }
 
-pub(crate) fn write_atomic(path: &PathBuf, text: &str) {
+/// 傳回有沒有寫成功
+pub(crate) fn write_atomic(path: &Path, text: &str) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // 暫存檔名含 PID:多個播放器同時寫同一個檔案時不會寫到同一個暫存檔
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_data()?; // 斷電時不能留下「名稱已換、內容還沒寫入」的檔案
+        drop(f);
+        retry_io(|| std::fs::rename(&tmp, path))
+    };
+    let r = write();
+    if let Err(e) = &r {
+        crate::dbg_t(&format!("store: can't write {}: {e}", path.display()));
+        let _ = std::fs::remove_file(&tmp);
     }
+    r.is_ok()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -499,7 +538,15 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        Self::from_text(read_limited(&Self::path()).as_deref())
+        match read_data(&Self::path(), FILE_MAX) {
+            Ok(t) => Self::from_text(t.as_deref()),
+            Err(_) => {
+                // 讀不到:這次用預設值,但存檔時只寫之後改過的欄位,不把預設值蓋到原本的設定上
+                let mut s = Self::from_text(None);
+                s.base = serde_json::to_value(&s).ok();
+                s
+            }
+        }
     }
 
     /// 由設定檔內容建立設定(None = 沒有檔案):移轉舊版欄位,不合格的值回到預設
@@ -578,6 +625,9 @@ impl Settings {
         }
         if s.opensubs_key.len() > 16_384 || !s.opensubs_key.bytes().all(|b| b.is_ascii_hexdigit()) {
             s.opensubs_key.clear();
+        }
+        if s.bl_api_key.len() > 16_384 || !s.bl_api_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            s.bl_api_key.clear();
         }
         s.opensubs_langs.retain(|l| crate::opensubs::valid_lang(l));
         s.opensubs_langs.dedup();
@@ -759,14 +809,15 @@ impl Settings {
         let Ok(serde_json::Value::Object(cur)) = serde_json::to_value(&*self) else { return };
         let path = Self::path();
         let primary = crate::is_primary();
-        with_file_lock("settings", || {
-            let disk = merge_settings(&cur, self.base.as_ref(), read_limited(&path).as_deref(), primary);
-            if let Ok(t) = serde_json::to_string_pretty(&disk) {
-                write_atomic(&path, &t);
-            }
+        let saved = with_file_lock("settings", || {
+            let Ok(text) = read_data(&path, FILE_MAX) else { return false };
+            let disk = merge_settings(&cur, self.base.as_ref(), text.as_deref(), primary);
+            serde_json::to_string_pretty(&disk).is_ok_and(|t| write_atomic(&path, &t))
         });
-        // 本視窗目前的值都已經處理過:之後只有再改過的欄位才會寫回
-        self.base = Some(serde_json::Value::Object(cur));
+        // 本視窗目前的值都已經處理過:之後只有再改過的欄位才會寫回。沒存成功時留著,下次一起寫
+        if saved {
+            self.base = Some(serde_json::Value::Object(cur));
+        }
     }
 }
 
@@ -800,7 +851,7 @@ fn merge_settings(cur: &JsonMap, base: Option<&serde_json::Value>, disk_text: Op
 pub(crate) fn with_file_lock<R>(name: &str, f: impl FnOnce() -> R) -> R {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
-    let wname: Vec<u16> = format!("Local\\SimplePlayer-file-{name}").encode_utf16().chain(Some(0)).collect();
+    let wname = crate::util::wide(format!("Local\\SimplePlayer-file-{name}"));
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, wname.as_ptr());
         if h.is_null() {
@@ -906,17 +957,17 @@ impl ResumeDb {
     /// 合併寫入:讀取磁碟上最新的記錄(可能有其他播放器寫入的),套用本視窗的變更後寫回
     pub fn save(&mut self) {
         let ops = std::mem::take(&mut self.ops);
-        let merged = with_file_lock("resume", || {
-            let mut items = Self::read_items();
+        let merged = update_file("resume", &Self::path(), |text| {
+            let mut items = Self::parse_items(text);
             for op in &ops {
                 Self::apply(&mut items, op);
             }
-            if let Ok(t) = serde_json::to_string(&items) {
-                write_atomic(&Self::path(), &t);
-            }
             items
         });
-        self.items = merged;
+        match merged {
+            Some(m) => self.items = m,
+            None => self.ops = ops,
+        }
     }
 }
 
@@ -1107,6 +1158,36 @@ mod tests {
             assert_eq!(s.hwdec, d.hwdec);
             assert_eq!(s.open_mode, "replace");
         }
+    }
+
+    #[test]
+    fn unreadable_file_is_not_overwritten() {
+        let d = std::env::temp_dir().join(format!("sp-store-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.json");
+        let add = |t: Option<&str>| {
+            let mut v: Vec<u32> = t.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+            v.push(v.len() as u32);
+            v
+        };
+        // 沒有檔案 = 空的,照常建立;再存一次會接在原本的後面
+        assert_eq!(update_file("sp-test", &f, add), Some(vec![0]));
+        assert_eq!(update_file("sp-test", &f, add), Some(vec![0, 1]));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock = std::fs::File::options().read(true).share_mode(0).open(&f).unwrap();
+            assert!(read_data(&f, 100).is_err());
+            assert_eq!(update_file("sp-test", &f, add), None);
+            drop(lock);
+        }
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "[0,1]");
+        // 太大或不是 UTF-8 = 損毀
+        assert!(matches!(read_data(&f, 2), Ok(None)));
+        std::fs::write(&f, [0xff, 0xfe]).unwrap();
+        assert!(matches!(read_data(&f, 100), Ok(None)));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "temp files are cleaned up");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

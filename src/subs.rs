@@ -353,10 +353,7 @@ pub fn yt_sub_url(edl: &str) -> Option<String> {
     let url = &edl[i..];
     // 長度前綴「%384%」:取剛好那麼長(後面可能還接其他 EDL 參數)
     let len = edl[..i].strip_suffix('%').and_then(|h| h.rsplit('%').next()).and_then(|n| n.parse::<usize>().ok());
-    let url = match len {
-        Some(n) if n <= url.len() => &url[..n],
-        _ => url.split(';').next().unwrap_or(url),
-    };
+    let url = len.and_then(|n| url.get(..n)).unwrap_or_else(|| url.split(';').next().unwrap_or(url));
     (url.starts_with("https://www.youtube.com/api/timedtext?") && url.len() < 4096 && !url.contains(char::is_whitespace)).then(|| url.to_string())
 }
 
@@ -375,7 +372,7 @@ fn yt_video_key(video: &Path) -> String {
 }
 
 fn yt_get(url: &str) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).http_status_as_error(false).build().into();
+    let agent = crate::util::agent(Duration::from_secs(30));
     let mut r = agent.get(url).call().map_err(|e| tf!("無法連線到 YouTube:{e}", "Can't connect to YouTube: {e}"))?;
     let status = r.status().as_u16();
     if status != 200 {
@@ -417,7 +414,7 @@ pub struct Cue {
 }
 
 /// 「00:00:02,120」「00:02.120」→ 秒
-fn srt_clock(s: &str) -> Option<f64> {
+pub(crate) fn srt_clock(s: &str) -> Option<f64> {
     let s = s.trim().replace(',', ".");
     let mut t = 0.0;
     for p in s.split(':') {

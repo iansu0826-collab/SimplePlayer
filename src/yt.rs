@@ -544,11 +544,7 @@ impl App {
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("-U");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
+            crate::util::no_window(&mut cmd);
             let msg = match cmd.output() {
                 Ok(o) => {
                     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);

@@ -6,6 +6,7 @@
 //! Bilibili 的分 P 影片每一 P 的片段不同(以 cid 區分):有片段時才向 Bilibili 查這一 P 的 cid。
 //! 本機檔案的檔名如果是 yt-dlp 預設的「標題 [影片ID].副檔名」,也會查詢(長度要和資料相符才會略過)。
 
+use crate::util::url_encode;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -223,15 +224,6 @@ fn hash_prefix(id: &str) -> String {
     format!("{:02x}{:02x}", h[0], h[1])
 }
 
-fn url_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 fn query_url(id: &str) -> String {
     let cats = format!("[{}]", CATS.iter().filter(|c| c.yt).map(|c| format!("\"{}\"", c.key)).collect::<Vec<_>>().join(","));
     let actions = r#"["skip","mute","full","poi"]"#;
@@ -292,7 +284,7 @@ fn pick_page(segs: Vec<(Option<String>, Segment)>, cid: &str, single_page: bool)
 }
 
 fn agent(redirects: bool) -> ureq::Agent {
-    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false);
+    let mut cfg = crate::util::http().timeout_global(Some(Duration::from_secs(10)));
     if !redirects {
         cfg = cfg.max_redirects(0);
     }

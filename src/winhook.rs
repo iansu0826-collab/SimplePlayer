@@ -86,7 +86,7 @@ mod imp {
             return false;
         }
         let _ = CTX.set(ctx.clone());
-        let name: Vec<u16> = "TaskbarButtonCreated".encode_utf16().chain(Some(0)).collect();
+        let name = crate::util::wide("TaskbarButtonCreated");
         TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(name.as_ptr()) }, Ordering::Relaxed);
         unsafe { SetWindowSubclass(hwnd as HWND, Some(proc_), SUBCLASS_ID, 0) != 0 }
     }

@@ -6,6 +6,7 @@
 //! - 本機檔案是否還在由背景檢查(網路磁碟不檢查,避免卡住),不在的灰色顯示
 
 use super::*;
+use crate::util::now_secs as now;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -29,10 +30,6 @@ pub enum Op {
     Upsert(Item),
     Remove(String),
     Clear,
-}
-
-pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -106,19 +103,21 @@ impl HistoryDb {
         let ops = std::mem::take(&mut self.ops);
         let path = Self::path();
         let mut gone: Vec<String> = ops.iter().filter_map(|o| if let Op::Remove(p) = o { Some(p.clone()) } else { None }).collect();
-        self.items = store::with_file_lock("history", || {
-            let mut items = Self::parse(store::read_limited(&path).as_deref());
+        let merged = store::update_file("history", &path, |text| {
+            let mut items = Self::parse(text);
             let before: Vec<String> = items.iter().map(|i| i.path.clone()).collect();
             for op in &ops {
                 Self::apply(&mut items, op);
-            }
-            if let Ok(t) = serde_json::to_string(&items) {
-                store::write_atomic(&path, &t);
             }
             let now: HashSet<&str> = items.iter().map(|i| i.path.as_str()).collect();
             gone.extend(before.into_iter().filter(|p| !now.contains(p.as_str())));
             items
         });
+        let Some(items) = merged else {
+            self.ops = ops;
+            return Vec::new();
+        };
+        self.items = items;
         gone
     }
 }

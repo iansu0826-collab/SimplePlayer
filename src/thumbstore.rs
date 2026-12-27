@@ -161,8 +161,7 @@ fn dir() -> Option<PathBuf> {
 /// 路徑 / 網址 → 檔名(只有雜湊,看不出播過什麼)
 fn file_name(path: &str) -> String {
     let h = Sha256::digest(path.as_bytes());
-    let hex: String = h.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    format!("{hex}.{EXT}")
+    format!("{}.{EXT}", util::hex(&h[..16]))
 }
 
 fn read(path: &str) -> Option<ColorImage> {

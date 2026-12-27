@@ -1829,8 +1829,8 @@ impl App {
                     crate::ui_kit::note(
                         ui,
                         t!(
-                            "預設會查詢 Unison 社群詞庫與 lyrics-api.boidu.dev(已快取歌曲免金鑰)。若有自架 better-lyrics/api 或官方金鑰可填於此。",
-                            "Queries Unison and lyrics-api.boidu.dev by default (cached songs need no key). Optional for self-hosted servers or uncached songs."
+                            "預設會查詢 Unison 社群詞庫與 lyrics-api.boidu.dev(已快取歌曲免金鑰)。若有自架 better-lyrics/api 或官方金鑰可填於此;使用金鑰時位址必須是 https://(本機除外)。",
+                            "Queries Unison and lyrics-api.boidu.dev by default (cached songs need no key). Optional for self-hosted servers or uncached songs; with a key, the URL must be https:// (except on this computer)."
                         ),
                     );
                 });

@@ -9,7 +9,6 @@ use std::path::Path;
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
@@ -34,7 +33,7 @@ mod imp {
 
     impl MappedFile {
         pub fn open(path: &Path) -> Option<Self> {
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let wide = crate::util::wide(path);
             unsafe {
                 // 只允許其他程式「讀」,檔案在映射期間不會被改寫或截斷
                 let file = CreateFileW(
