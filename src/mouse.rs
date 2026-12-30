@@ -1,4 +1,4 @@
-//! 滑鼠操作自訂:滾輪、中鍵、側鍵、單擊、長按加速(`docs/plan-v2.0.md` W4)。只作用在影片區域。
+//! 滑鼠操作自訂:滾輪、中鍵、側鍵、單擊、長按加速。只作用在影片區域。
 
 use super::*;
 use eframe::egui::{ComboBox, MouseWheelUnit, PointerButton, Slider};

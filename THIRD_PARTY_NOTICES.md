@@ -21,7 +21,7 @@ The exact `libmpv-2.dll` build shipped in each release is recorded in `libmpv-so
 
 | SimplePlayer 版本 | libmpv 組建 Build | mpv | FFmpeg | `libmpv-2.dll` SHA-256 |
 |---|---|---|---|---|
-| v1.0.0 – v1.5.0、v1.8.1 – v2.0.2 | [shinchiro/mpv-winbuild-cmake `20261111`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111)(`mpv-dev-x86_64-20261111-git-bcde6b93cc.7z`) | [`bcde6b93cc`](https://github.com/mpv-player/mpv/commit/bcde6b93cc)(v0.42.0-38) | [`N-128766-gcd4e96eb3`](https://github.com/FFmpeg/FFmpeg/commit/cd4e96eb3) | `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b` |
+| v1.0.0 – v1.6.0、v1.8.1 – v2.0.2 | [shinchiro/mpv-winbuild-cmake `20261111`](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111)(`mpv-dev-x86_64-20261111-git-bcde6b93cc.7z`) | [`bcde6b93cc`](https://github.com/mpv-player/mpv/commit/bcde6b93cc)(v0.42.0-38) | [`N-128766-gcd4e96eb3`](https://github.com/FFmpeg/FFmpeg/commit/cd4e96eb3) | `88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b` |
 
 若上游連結失效,可在本專案的 [Issues](https://github.com/iansu0826-collab/SimplePlayer/issues) 索取對應原始碼。
 If an upstream link stops working, request the corresponding source through this project's Issues.
@@ -53,7 +53,7 @@ SimplePlayer 可連線到下列第三方服務(多數預設關閉或只在使用
 
 SimplePlayer can contact the third-party services below (most are off by default or only used on demand). This project is **not affiliated with or endorsed by** any of them; lyrics, subtitles and comments retrieved remain the property of their rights holders. Some endpoints are unofficial and may stop working at any time. Please follow each service's terms and your local laws.
 
-- 歌詞 / Lyrics:LRCLIB、網易雲音樂 NetEase Cloud Music、QQ 音樂 QQ Music、酷狗 Kugou(後三者為非官方介面 / unofficial)
+- 歌詞 / Lyrics:Better Lyrics、LRCLIB、網易雲音樂 NetEase Cloud Music、酷狗 Kugou(網易雲與酷狗為非官方介面 / NetEase and Kugou are unofficial)
 - 字幕 / Subtitles:OpenSubtitles.com(需使用者自己的 API 金鑰 / user-supplied API key)
 - 略過片段 / Segment skipping:SponsorBlock、BilibiliSponsorBlock
 - 字幕翻譯 / Subtitle translation:Google Cloud Translation 等(需使用者自己的 API 金鑰 / user-supplied API key)

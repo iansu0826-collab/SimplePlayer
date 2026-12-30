@@ -1,4 +1,4 @@
-//! 指令面板(`Ctrl+K`):跨語系搜尋所有播放器動作與視窗入口,最近使用過的優先排列(對應 `docs/plan-v1.5-ui.md` U2)。
+//! 指令面板(`Ctrl+K`):跨語系搜尋所有播放器動作與視窗入口,最近使用過的優先排列。
 
 use super::*;
 use crate::keymap::{Act, ACTIONS};

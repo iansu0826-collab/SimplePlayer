@@ -1,7 +1,7 @@
 //! Better Lyrics(https://better-lyrics.boidu.dev):
 //! - Unison(https://unison.betterlyrics.org/lyrics?v={videoId}):依 YouTube 影片 ID 查詢社群校對的 TTML / LRC 歌詞
 //! - Better Lyrics API(預設 https://lyrics-api.boidu.dev/getLyrics):依歌名與演出者查詢 TTML 逐字同步歌詞
-//!   (快取中的歌曲免費回傳;未快取的歌曲可在「偏好設定 → 音樂」填入 API 金鑰或自訂 API 位址)
+//!   (快取中的歌曲免費回傳;未快取的歌曲可在「偏好設定 → 播放」填入 API 金鑰或自訂 API 位址)
 
 use super::{Candidate, Found, Query, Source};
 use std::sync::{OnceLock, RwLock};
@@ -139,7 +139,7 @@ fn fetch_api(title: &str, artist: &str, album: &str, dur: f64) -> Result<Option<
         404 => Ok(None),
         401 | 403 => {
             if key.is_empty() && body.contains("API key") {
-                Err(t!("未快取的歌曲需在「設定 → 音樂」填入 Better Lyrics API 金鑰", "Uncached songs require a Better Lyrics API key in Settings → Music").to_string())
+                Err(t!("未快取的歌曲需在「偏好設定 → 播放」填入 Better Lyrics API 金鑰", "Uncached songs require a Better Lyrics API key in Preferences → Playback").to_string())
             } else {
                 Err(format!("HTTP {status}"))
             }

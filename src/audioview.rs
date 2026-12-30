@@ -669,7 +669,7 @@ impl App {
         let sources = crate::lyrics::sources_from(&self.settings.lyr_sources);
         if sources.is_empty() {
             if manual && open_picker {
-                self.osd(t!("沒有啟用任何歌詞來源(設定 → 音樂)", "No lyrics sources are enabled (Settings → Music)"));
+                self.osd(t!("沒有啟用任何歌詞來源(偏好設定 → 播放)", "No lyrics sources are enabled (Preferences → Playback)"));
             }
             return;
         }
@@ -1159,7 +1159,7 @@ impl App {
             ui.separator();
             let pk = &self.audio.picker;
             if pk.cands.is_empty() && !searching {
-                ui.label(RichText::new(t!("沒有找到候選的歌詞。可以按「重新搜尋」,或在「設定 → 音樂」啟用更多來源。", "No candidates found. Press 'Search again', or enable more sources in Settings → Music.")).weak());
+                ui.label(RichText::new(t!("沒有找到候選的歌詞。可以按「重新搜尋」,或在「偏好設定 → 播放」啟用更多來源。", "No candidates found. Press 'Search again', or enable more sources in Preferences → Playback.")).weak());
             }
             let qdur = self.st.dur;
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -1384,7 +1384,7 @@ impl App {
         }
         if self.audio.forced && !mini {
             let hint = match self.keymap.label(keymap::Act::AudioOnly) {
-                k if k.is_empty() => t!("畫面已關閉(「設定 → 只播放聲音」可恢復)", "Video is off ('Settings → Audio only' turns it back on)").to_string(),
+                k if k.is_empty() => t!("畫面已關閉(「更多 → 工具 → 只播放聲音」可恢復)", "Video is off ('More → Tools → Audio only' turns it back on)").to_string(),
                 k => tf!("畫面已關閉({k} 可恢復)", "Video is off ({k} turns it back on)"),
             };
             p.text(Pos2::new(text.min.x, y + 4.0), Align2::LEFT_TOP, hint, FontId::proportional(ts[1]), Color32::from_gray(140));

@@ -1,4 +1,4 @@
-//! 進度條(已緩衝區段、章節刻度、A-B 標記、書籤標記、預覽縮圖)(對應 `docs/plan-v1.5-ui.md` U2)。
+//! 進度條(已緩衝區段、章節刻度、A-B 標記、書籤標記、預覽縮圖)。
 
 use super::*;
 use eframe::egui::{CornerRadius, Frame, Margin};

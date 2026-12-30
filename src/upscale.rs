@@ -1,4 +1,4 @@
-//! 放大銳化著色器(AMD FSR 1:EASU 放大 + RCAS 銳化;`docs/plan-v2.0.md` W4)。
+//! 放大銳化著色器(AMD FSR 1:EASU 放大 + RCAS 銳化)。
 //!
 //! 著色器(`shaders/fsr1.glsl`,MIT 授權)交給 mpv 的 `glsl-shaders`,只處理亮度平面,最多放大 2 倍,
 //! 其餘由 mpv 的縮放濾鏡(`pick_scalers`)接手。銳利度寫在檔案裡(libmpv 的繪圖 API 不支援著色器參數),

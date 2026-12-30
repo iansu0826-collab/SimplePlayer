@@ -1,4 +1,4 @@
-//! 資料驅動操作面板(`layout_bar` 寬度自動收合)、頂部資訊列、影片右鍵選單與未開檔空狀態(對應 `docs/plan-v1.5-ui.md` U2)。
+//! 資料驅動操作面板(`layout_bar` 寬度自動收合)、頂部資訊列、影片右鍵選單與未開檔空狀態。
 
 use super::*;
 use crate::keymap::Act;

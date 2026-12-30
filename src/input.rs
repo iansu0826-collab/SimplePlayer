@@ -1,4 +1,4 @@
-//! 鍵盤快捷鍵、無障礙 Tab 焦點導覽與檔案拖放(對應 `docs/plan-v1.5-ui.md` U7)。
+//! 鍵盤快捷鍵、無障礙 Tab 焦點導覽與檔案拖放。
 
 use super::*;
 use crate::ui::*;
