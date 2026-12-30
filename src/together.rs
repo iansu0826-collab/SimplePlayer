@@ -345,16 +345,17 @@ impl Guest {
             }
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
-            let (Ok(ws), Ok(ks)) = (s.try_clone(), s.try_clone()) else { return fail("socket".into()) };
+            let (Ok(ws), Ok(rs)) = (s.try_clone(), s.try_clone()) else { return fail("socket".into()) };
             if let Ok(mut g) = sock2.lock() {
-                *g = Some(ks);
+                // 留原本的 socket 給 Drop 關閉:用複製的那個,Windows 偶爾回報未連線,主持人要很久才知道
+                *g = Some(s);
             }
             let mut ws = ws;
             let _ = ws.set_write_timeout(Some(Duration::from_secs(5)));
             if ws.write_all(format!("{}\n", Msg::Hello { code, name, v: PROTO }.line()).as_bytes()).is_err() {
                 return fail(t!("連線中斷", "Connection lost").into());
             }
-            let mut r = BufReader::new(s);
+            let mut r = BufReader::new(rs);
             match read_msg(&mut r) {
                 Some(Ok(Msg::Welcome { host: hn })) => {
                     let _ = ev_tx.send(Ev::Joined(0, features::clip_text(&hn, 40)));
