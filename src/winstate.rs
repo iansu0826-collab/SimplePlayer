@@ -97,7 +97,8 @@ impl App {
         }
         // 依所在螢幕的工作區調整最小大小;第一次啟動(沒有記錄過大小與位置)時一併決定預設大小並置中
         if let (Some(m), Some(native)) = (vp.monitor_size, vp.native_pixels_per_point) {
-            let (ww, wh) = match display::work_area(display::hwnd_of(frame)) {
+            let work_area = display::work_area(display::hwnd_of(frame));
+            let (ww, wh) = match work_area {
                 Some((l, t, r, b)) if native > 0.0 => ((r - l) as f32 / native, (b - t) as f32 / native),
                 _ => (m.x, m.y * 0.96),
             };
@@ -113,8 +114,7 @@ impl App {
                 self.settings.win_w = w;
                 self.settings.win_h = h;
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h)));
-                if let Some((l, t, _, _)) = display::work_area(display::hwnd_of(frame)) {
-                    let (x, y) = (l as f32 / native + (ww - w) / 2.0, t as f32 / native + (wh - h) / 2.0);
+                if let Some((x, y)) = first_run_outer_pos(work_area, native, (ww, wh), (w, h)) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x, y)));
                 }
                 dbg_t("window: first-run default size from work area");
@@ -129,5 +129,34 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(80.0, 80.0)));
             dbg_t("window: moved back on screen");
         }
+    }
+}
+
+fn first_run_outer_pos(
+    work_area: Option<(i32, i32, i32, i32)>,
+    native: f32,
+    (ww, wh): (f32, f32),
+    (w, h): (f32, f32),
+) -> Option<(f32, f32)> {
+    let (l, t, _, _) = work_area?;
+    if native > 0.0 {
+        Some((l as f32 / native + (ww - w) / 2.0, t as f32 / native + (wh - h) / 2.0))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outer_pos_guards_zero_native() {
+        assert_eq!(first_run_outer_pos(Some((0, 0, 1920, 1040)), 0.0, (1920.0, 1040.0), (1100.0, 680.0)), None);
+        assert_eq!(first_run_outer_pos(Some((100, 50, 1920, 1040)), 0.0, (1920.0, 1040.0), (1100.0, 680.0)), None);
+        assert_eq!(first_run_outer_pos(Some((100, 50, 1920, 1040)), -1.0, (1920.0, 1040.0), (1100.0, 680.0)), None);
+        let (x, y) = first_run_outer_pos(Some((1920, 0, 3840, 1040)), 1.5, (1280.0, 693.0), (1000.0, 600.0)).unwrap();
+        assert!(x.is_finite() && y.is_finite());
+        assert!((x - 1420.0).abs() < 0.01 && (y - 46.5).abs() < 0.01);
     }
 }

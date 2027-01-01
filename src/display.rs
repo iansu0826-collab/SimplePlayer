@@ -8,6 +8,11 @@ fn ntsc_fix(hz: u32) -> f64 {
     }
 }
 
+#[cfg(any(windows, test))]
+fn parse_refresh_hz(hz: u32) -> Option<f64> {
+    (23..=1000).contains(&hz).then(|| ntsc_fix(hz))
+}
+
 #[cfg(windows)]
 pub fn refresh_rate(hwnd: isize) -> Option<f64> {
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -26,8 +31,7 @@ pub fn refresh_rate(hwnd: isize) -> Option<f64> {
         if EnumDisplaySettingsW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
             return None;
         }
-        let hz = dm.dmDisplayFrequency;
-        (24..=1000).contains(&hz).then(|| ntsc_fix(hz))
+        parse_refresh_hz(dm.dmDisplayFrequency)
     }
 }
 
@@ -161,6 +165,14 @@ mod tests {
     fn ntsc() {
         assert!((ntsc_fix(59) - 59.94).abs() < 0.01);
         assert_eq!(ntsc_fix(144), 144.0);
+    }
+
+    #[test]
+    fn refresh_hz_23() {
+        let hz = parse_refresh_hz(23).expect("23 Hz should be accepted");
+        assert!((hz - 23.976).abs() < 0.001);
+        assert!(parse_refresh_hz(22).is_none());
+        assert!(parse_refresh_hz(1001).is_none());
     }
 
     #[test]
