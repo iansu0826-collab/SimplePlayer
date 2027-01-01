@@ -29,6 +29,11 @@ pub struct MediaState {
     thumb_secs: Option<f64>,
     thumb_asked: Option<Instant>,
     thumb_tries: u8,
+    /// 背景 PNG 編碼的代號與結果通道(換檔 / 重設時遞增,丟棄過時結果)
+    thumb_gen: u64,
+    thumb_tx: mpsc::Sender<(u64, usize, usize, Vec<u8>)>,
+    thumb_rx: mpsc::Receiver<(u64, usize, usize, Vec<u8>)>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     taskbar: Option<Taskbar>,
     taskbar_failed: bool,
 }
@@ -36,6 +41,7 @@ pub struct MediaState {
 impl Default for MediaState {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
+        let (thumb_tx, thumb_rx) = mpsc::channel();
         Self {
             hooked: false,
             smtc: None,
@@ -51,6 +57,10 @@ impl Default for MediaState {
             thumb_secs: None,
             thumb_asked: None,
             thumb_tries: 0,
+            thumb_gen: 0,
+            thumb_tx,
+            thumb_rx,
+            wake: None,
             taskbar: None,
             taskbar_failed: false,
         }
@@ -64,6 +74,7 @@ impl MediaState {
         self.meta_key.clear();
         self.timeline = None;
         self.thumb_secs = None;
+        self.thumb_gen = self.thumb_gen.wrapping_add(1);
     }
 }
 
@@ -117,10 +128,12 @@ impl App {
         let want = self.settings.media_controls && self.hwnd != 0;
         if want && self.media.smtc.is_none() && !self.media.smtc_failed {
             let c = ctx.clone();
-            match Smtc::new(self.hwnd, self.media.tx.clone(), Arc::new(move || c.request_repaint())) {
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || c.request_repaint());
+            match Smtc::new(self.hwnd, self.media.tx.clone(), wake.clone()) {
                 Ok(s) => {
                     dbg_t("smtc: ready");
                     self.media.smtc = Some(s);
+                    self.media.wake = Some(wake);
                     self.media.reset_sync();
                 }
                 Err(e) => {
@@ -143,6 +156,14 @@ impl App {
         }
         if self.media.smtc.is_some() {
             self.smtc_sync();
+        }
+        while let Ok((g, w, h, png)) = self.media.thumb_rx.try_recv() {
+            if g == self.media.thumb_gen {
+                if let Some(smtc) = self.media.smtc.as_ref() {
+                    dbg_t(&format!("smtc: thumbnail {w}x{h} ({} bytes)", png.len()));
+                    smtc.set_meta(&self.media.meta.0, &self.media.meta.1, Thumbnail::Png(&png));
+                }
+            }
         }
     }
 
@@ -247,6 +268,7 @@ impl App {
                     // 本機檔案與其他串流:用縮圖執行緒取一張畫面(長度知道後才要求)
                     self.media.thumb_secs = None;
                     self.media.thumb_tries = if yt_thumb.is_some() { u8::MAX } else { 0 };
+                    self.media.thumb_gen = self.media.thumb_gen.wrapping_add(1);
                 }
                 self.media.meta = (title, sub);
                 self.media.meta_key = key;
@@ -282,18 +304,28 @@ impl App {
         }
     }
 
-    /// 縮圖執行緒送來的畫面:是 SMTC 要的那一張就送給媒體面板
+    /// 縮圖執行緒送來的畫面:是 SMTC 要的那一張就交給背景執行緒壓成 PNG 再送給媒體面板
     pub(crate) fn media_on_thumb(&mut self, t: &thumb::Thumb) {
         let Some(want) = self.media.thumb_secs else { return };
         if (t.secs - want).abs() > 0.05 || self.media.thumb_tries == u8::MAX {
             return;
         }
         self.media.thumb_tries = u8::MAX; // 完成
-        let Some(smtc) = self.media.smtc.as_ref() else { return };
-        if let Some(png) = crate::png::encode_rgba(t.w, t.h, &t.rgba) {
-            dbg_t(&format!("smtc: thumbnail {}x{} ({} bytes)", t.w, t.h, png.len()));
-            smtc.set_meta(&self.media.meta.0, &self.media.meta.1, Thumbnail::Png(&png));
+        if self.media.smtc.is_none() {
+            return;
         }
+        let (g, w, h, rgba) = (self.media.thumb_gen, t.w, t.h, t.rgba.clone());
+        let tx = self.media.thumb_tx.clone();
+        let wake = self.media.wake.clone();
+        let _ = std::thread::Builder::new().name("smtc-png".into()).spawn(move || {
+            if let Some(png) = crate::png::encode_rgba(w, h, &rgba) {
+                if tx.send((g, w, h, png)).is_ok() {
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                }
+            }
+        });
     }
 }
 

@@ -336,31 +336,43 @@ fn load_from(path: &Path) -> (Vec<Tab>, usize) {
     store::read_data(path, MAX_FILE).ok().flatten().map(|t| parse_file(&t)).unwrap_or_default()
 }
 
+fn tab_to_file(
+    t: &Tab,
+    items: &[PathBuf],
+    idx: usize,
+    titles: &HashMap<PathBuf, String>,
+    last_pos: f64,
+    keep_history: bool,
+) -> FileTab {
+    let in_list: std::collections::HashSet<&PathBuf> = if t.remember_progress {
+        items.iter().collect()
+    } else {
+        Default::default()
+    };
+    FileTab {
+        name: t.name.clone(),
+        custom_name: t.custom_name,
+        items: items.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        titles: titles.iter().map(|(p, s)| (p.to_string_lossy().into_owned(), s.clone())).collect(),
+        idx,
+        played: if t.remember_progress { t.played.iter().filter(|p| in_list.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
+        remember_progress: Some(t.remember_progress),
+        skip_played: t.skip_played && t.remember_progress,
+        pos: if t.remember_progress || !keep_history { 0.0 } else { last_pos },
+        orig: t.orig.as_ref().map(|o| o.iter().map(|p| p.to_string_lossy().into_owned()).collect()).unwrap_or_default(),
+        yt_list: t.yt_list.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
+        yt_music: t.yt_list.as_ref().is_some_and(|(_, m)| *m),
+        yt_sync: t.yt_sync && t.yt_list.is_some(),
+        yt_sync_order: t.yt_sync_order,
+        unsaved: !t.saved,
+    }
+}
+
 fn to_file(tabs: &[&Tab], active: usize, keep_history: bool) -> FileData {
     FileData {
         version: 1,
         active,
-        tabs: tabs
-            .iter()
-            .map(|t| (t, t.items.iter().collect::<std::collections::HashSet<_>>()))
-            .map(|(t, in_list)| FileTab {
-                name: t.name.clone(),
-                custom_name: t.custom_name,
-                items: t.items.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
-                titles: t.titles.iter().map(|(p, s)| (p.to_string_lossy().into_owned(), s.clone())).collect(),
-                idx: t.idx,
-                played: if t.remember_progress { t.played.iter().filter(|p| in_list.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
-                remember_progress: Some(t.remember_progress),
-                skip_played: t.skip_played && t.remember_progress,
-                pos: if t.remember_progress || !keep_history { 0.0 } else { t.last_pos },
-                orig: t.orig.as_ref().map(|o| o.iter().map(|p| p.to_string_lossy().into_owned()).collect()).unwrap_or_default(),
-                yt_list: t.yt_list.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
-                yt_music: t.yt_list.as_ref().is_some_and(|(_, m)| *m),
-                yt_sync: t.yt_sync && t.yt_list.is_some(),
-                yt_sync_order: t.yt_sync_order,
-                unsaved: !t.saved,
-            })
-            .collect(),
+        tabs: tabs.iter().map(|t| tab_to_file(t, &t.items, t.idx, &t.titles, t.last_pos, keep_history)).collect(),
     }
 }
 
@@ -535,28 +547,33 @@ impl App {
         }
     }
 
-    /// 把播放中分頁的即時資料(App 的 playlist 等)寫回 tabs[play_tab]
-    pub(crate) fn sync_play_tab(&mut self) {
-        let i = self.play_tab;
-        if let Some(t) = self.tabs.get_mut(i) {
-            t.items = self.playlist.clone();
-            if t.idx != self.idx {
-                t.last_pos = 0.0;
-            }
-            t.idx = self.idx;
-            t.titles = self.yt_titles.clone();
-            // 目前這一項的播放位置(正在播的就是 idx 那一項才記;開啟「記憶播放進度」時不記單首秒數)
-            if t.remember_progress {
-                t.last_pos = 0.0;
-            } else if self.st.loaded && self.st.dur > 0.0 && self.cur_path.is_some() && self.cur_path.as_ref() == self.playlist.get(self.idx) {
-                t.last_pos = if self.st.pos > 5.0 && self.st.pos < self.st.dur - 10.0 { self.st.pos } else { 0.0 };
-            }
+    /// 計算播放中分頁目前要記錄的單首秒數(正在播的就是 idx 那一項才記;開啟「記憶播放進度」時不記)
+    fn play_tab_pos(&self, t: &Tab) -> f64 {
+        if t.remember_progress {
+            0.0
+        } else if self.st.loaded && self.st.dur > 0.0 && self.cur_path.is_some() && self.cur_path.as_ref() == self.playlist.get(self.idx) {
+            if self.st.pos > 5.0 && self.st.pos < self.st.dur - 10.0 { self.st.pos } else { 0.0 }
+        } else if t.idx != self.idx {
+            0.0
+        } else {
+            t.last_pos
         }
     }
 
-    /// 寫入 playlists.json(只寫勾了保存的分頁)
+    /// 把播放中分頁的即時資料(App 的 playlist 等)寫回 tabs[play_tab]
+    pub(crate) fn sync_play_tab(&mut self) {
+        let i = self.play_tab;
+        if let Some(pos) = self.tabs.get(i).map(|t| self.play_tab_pos(t)) {
+            let t = &mut self.tabs[i];
+            t.items = self.playlist.clone();
+            t.idx = self.idx;
+            t.titles = self.yt_titles.clone();
+            t.last_pos = pos;
+        }
+    }
+
+    /// 寫入 playlists.json(只寫勾了保存的分頁;播放中分頁直接借用 playlist / yt_titles 避免整份複製)
     pub(crate) fn save_tabs(&mut self) {
-        self.sync_play_tab();
         if !crate::is_primary() {
             self.tabs_dirty = None;
             return;
@@ -570,14 +587,32 @@ impl App {
             }
             KEEP_OLD.store(false, Ordering::Relaxed);
         }
-        let saved: Vec<&Tab> = self.tabs.iter().filter(|t| t.saved).collect();
+        let keep_history = self.settings.pl_history;
+        let tabs: Vec<FileTab> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.saved)
+            .map(|(i, t)| {
+                if i == self.play_tab {
+                    tab_to_file(t, &self.playlist, self.idx, &self.yt_titles, self.play_tab_pos(t), keep_history)
+                } else {
+                    tab_to_file(t, &t.items, t.idx, &t.titles, t.last_pos, keep_history)
+                }
+            })
+            .collect();
         // active:播放中的分頁在保存的分頁裡是第幾個(不是保存的就 0)
-        let active = self.tabs.iter().take(self.play_tab + 1).filter(|t| t.saved).count().saturating_sub(1);
-        let data = to_file(&saved, if self.tabs.get(self.play_tab).map(|t| t.saved).unwrap_or(false) { active } else { 0 }, self.settings.pl_history);
+        let active = if self.tabs.get(self.play_tab).is_some_and(|t| t.saved) {
+            self.tabs.iter().take(self.play_tab + 1).filter(|t| t.saved).count().saturating_sub(1)
+        } else {
+            0
+        };
+        let n = tabs.len();
+        let data = FileData { version: 1, active, tabs };
         let ok = serde_json::to_string(&data).is_ok_and(|text| store::write_atomic(&file_path(), &text));
         if ok {
             self.tabs_dirty = None;
-            dbg_t(&format!("playlists saved: {} tabs", saved.len()));
+            dbg_t(&format!("playlists saved: {n} tabs"));
         } else {
             self.tabs_dirty = Some(Instant::now()); // 稍後再試
         }
@@ -1459,5 +1494,60 @@ mod tests {
         let legacy = r#"{"version":1,"active":0,"tabs":[{"name":"Old","items":["C:\\v\\1.mp4"],"played":["C:\\v\\1.mp4"]}]}"#;
         let (back, _) = parse_file(legacy);
         assert!(back[0].remember_progress && back[0].played.len() == 1);
+    }
+
+    #[test]
+    fn direct_borrow_matches_sync_to_file() {
+        let mk = |n: &str| PathBuf::from(format!("C:/v/{n}.mp4"));
+        let yt = PathBuf::from("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        let mut stale = Tab::new("Live".into());
+        stale.saved = true;
+        stale.custom_name = true;
+        stale.items = vec![mk("old")];
+        stale.idx = 0;
+        stale.last_pos = 12.0;
+        stale.played.insert(mk("1"));
+        stale.played.insert(mk("gone"));
+        stale.yt_list = Some(("PLabcdefghij".into(), false));
+        stale.yt_sync = true;
+
+        let live_items = vec![mk("1"), yt.clone()];
+        let live_idx = 1;
+        let mut live_titles = HashMap::new();
+        live_titles.insert(yt.clone(), "Song".into());
+        let live_pos = 42.5;
+
+        for (remember, keep_history) in [(false, true), (false, false), (true, true)] {
+            stale.remember_progress = remember;
+            stale.skip_played = remember;
+            let borrowed = FileData {
+                version: 1,
+                active: 0,
+                tabs: vec![tab_to_file(&stale, &live_items, live_idx, &live_titles, live_pos, keep_history)],
+            };
+            let mut synced = Tab {
+                name: stale.name.clone(),
+                custom_name: stale.custom_name,
+                saved: stale.saved,
+                items: live_items.clone(),
+                titles: live_titles.clone(),
+                idx: live_idx,
+                wt: stale.wt,
+                played: stale.played.clone(),
+                remember_progress: stale.remember_progress,
+                skip_played: stale.skip_played,
+                last_pos: live_pos,
+                orig: stale.orig.clone(),
+                yt_list: stale.yt_list.clone(),
+                yt_sync: stale.yt_sync,
+                yt_sync_order: stale.yt_sync_order,
+                last_sync: None,
+            };
+            if synced.remember_progress {
+                synced.last_pos = 0.0;
+            }
+            let via_sync = to_file(&[&synced], 0, keep_history);
+            assert_eq!(serde_json::to_string(&borrowed).unwrap(), serde_json::to_string(&via_sync).unwrap());
+        }
     }
 }
