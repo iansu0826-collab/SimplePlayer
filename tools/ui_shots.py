@@ -10,7 +10,6 @@
 import argparse, concurrent.futures as cf, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOME = {"history_enabled": True}
 
 
 def ap(**kw):
@@ -74,48 +73,51 @@ def seed_library(tmp, media):
 def run_case(name, args, out):
     cfg, media, steps = CASES[name]
     tmp = tempfile.mkdtemp(prefix="sp-ui-")
-    data = os.path.join(tmp, "roaming", "SimplePlayer")
-    os.makedirs(data)
-    settings = merge({
-        "default_prompt": "never", "lang": "zh", "win_w": 1100.0, "win_h": 680.0, "win_x": -8000.0, "win_y": 200.0,
-        "ui_scale": 1.0, "ui_scale_auto": False, "media_controls": False, "taskbar_progress": False, "mute": True,
-        "app_update_check": False, "render_backend": "opengl", "hwdec": "no", "history_enabled": False,
-    }, json.loads(json.dumps(cfg)))
-    with open(os.path.join(data, "settings.json"), "w", encoding="utf-8") as f:
-        json.dump(settings, f)
-    if name in SEEDED:
-        seed_library(tmp, args.media)
-    # 播到畫面出現後暫停並跳到固定位置
-    nav, t = ([f"pause@{FIRST - 1.7}", f"seek:2@{FIRST - 1.4}"] if media else []), FIRST
-    for act, shot in steps:
-        if act:
-            nav.append(f"{act}@{t:.2f}")
-        t += STEP
-        nav.append(f"shot:{shot}@{t:.2f}")
-        t += 0.35
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SP_")}
-    env.update(APPDATA=os.path.join(tmp, "roaming"), LOCALAPPDATA=os.path.join(tmp, "local"), SP_INDEPENDENT="1", SP_NO_FORWARD="1",
-               SP_DEBUG_NAV=",".join(nav), SP_SHOT_DIR=out, SP_DEBUG_OFFSCREEN="1", SP_DEBUG_NO_MOTION="1", SP_DEBUG_LOG="1")
-    cmd = [args.exe] + ([os.path.join(args.media, media)] if media else [])
-    want = [os.path.join(out, s + ".png") for _, s in steps]
-    log = os.path.join(out, f"{name}.log")
-    with open(log, "wb") as lf:
-        p = subprocess.Popen(cmd, env=env, stdout=lf, stderr=lf, cwd=tmp)
-        end = time.time() + t + 20
-        try:
-            while time.time() < end and p.poll() is None and not all(map(os.path.exists, want)):
-                time.sleep(0.2)
-            time.sleep(0.3)
-        finally:
-            p.kill()
-            p.wait()
-    shutil.rmtree(tmp, ignore_errors=True)
-    return [os.path.basename(w) for w in want if not os.path.exists(w)]
+    try:
+        data = os.path.join(tmp, "roaming", "SimplePlayer")
+        os.makedirs(data)
+        settings = merge({
+            "default_prompt": "never", "lang": "zh", "win_w": 1100.0, "win_h": 680.0, "win_x": -8000.0, "win_y": 200.0,
+            "ui_scale": 1.0, "ui_scale_auto": False, "media_controls": False, "taskbar_progress": False, "mute": True,
+            "app_update_check": False, "render_backend": "opengl", "hwdec": "no", "history_enabled": False,
+        }, json.loads(json.dumps(cfg)))
+        with open(os.path.join(data, "settings.json"), "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+        if name in SEEDED:
+            seed_library(tmp, args.media)
+        # 播到畫面出現後暫停並跳到固定位置
+        nav, t = ([f"pause@{FIRST - 1.7}", f"seek:2@{FIRST - 1.4}"] if media else []), FIRST
+        for act, shot in steps:
+            if act:
+                nav.append(f"{act}@{t:.2f}")
+            t += STEP
+            nav.append(f"shot:{shot}@{t:.2f}")
+            t += 0.35
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SP_")}
+        env.update(APPDATA=os.path.join(tmp, "roaming"), LOCALAPPDATA=os.path.join(tmp, "local"), SP_INDEPENDENT="1", SP_NO_FORWARD="1",
+                   SP_DEBUG_NAV=",".join(nav), SP_SHOT_DIR=out, SP_DEBUG_OFFSCREEN="1", SP_DEBUG_NO_MOTION="1", SP_DEBUG_LOG="1")
+        cmd = [args.exe] + ([os.path.join(args.media, media)] if media else [])
+        want = [os.path.join(out, s + ".png") for _, s in steps]
+        log = os.path.join(out, f"{name}.log")
+        with open(log, "wb") as lf:
+            p = subprocess.Popen(cmd, env=env, stdout=lf, stderr=lf, cwd=tmp)
+            end = time.time() + t + 20
+            try:
+                while time.time() < end and p.poll() is None and not all(map(os.path.exists, want)):
+                    time.sleep(0.2)
+                time.sleep(0.3)
+            finally:
+                p.kill()
+                p.wait()
+        return [os.path.basename(w) for w in want if not os.path.exists(w)]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def pixels(path):
     """讀取 src/png.rs 寫出的 PNG(RGBA、每列濾波類型 0)。"""
-    d = open(path, "rb").read()
+    with open(path, "rb") as f:
+        d = f.read()
     w, h = struct.unpack(">II", d[16:24])
     i, z = 8, b""
     while i < len(d):

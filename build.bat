@@ -49,6 +49,7 @@ if not %errorlevel%==0 goto manual_msvc
 echo Installing Visual Studio 2022 Build Tools with winget.
 echo This is a large download (2-4 GB) and Windows will ask for permission.
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-package-agreements --accept-source-agreements --override "--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+if not %errorlevel%==0 goto manual_msvc
 goto have_msvc
 
 :manual_msvc
@@ -88,7 +89,7 @@ echo.
 if exist "libs\libEGL.dll" if exist "libs\libGLESv2.dll" goto have_angle
 echo [4/6] Downloading ANGLE (Direct3D 11 rendering) ...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0get-angle.ps1" -OutDir "%~dp0libs"
-if exist "libs\libEGL.dll" goto have_angle
+if exist "libs\libEGL.dll" if exist "libs\libGLESv2.dll" goto have_angle
 echo WARNING: ANGLE download failed. The player will fall back to OpenGL
 echo rendering; AMD and Intel GPUs then use copy-back hardware decoding.
 goto ytdl
@@ -107,7 +108,7 @@ if exist "libs\yt-dlp.exe" echo       (yt-dlp moves to the faster unpacked build
 choice /c YN /t 30 /d Y /m "      Download them now"
 if errorlevel 2 goto skip_ytdl
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0get-ytdl.ps1" -OutDir "%~dp0libs"
-if exist "libs\yt-dlp\yt-dlp.exe" goto have_ytdl
+if exist "libs\yt-dlp\yt-dlp.exe" if exist "libs\deno.exe" goto have_ytdl
 echo WARNING: yt-dlp download failed. Direct video links still work;
 echo YouTube needs the yt-dlp folder and deno.exe next to SimplePlayer.exe.
 goto build

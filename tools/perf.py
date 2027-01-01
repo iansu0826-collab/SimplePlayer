@@ -14,6 +14,7 @@ K.OpenProcess.restype = wt.HANDLE
 
 
 K.OpenThread.restype = K.CreateToolhelp32Snapshot.restype = wt.HANDLE
+K.LocalFree.argtypes = [wt.HLOCAL]
 
 
 class THREADENTRY32(ctypes.Structure):
@@ -23,16 +24,23 @@ class THREADENTRY32(ctypes.Structure):
 def cycles(pid):
     """每個執行緒用掉的 CPU 週期(比 GetProcessTimes 的 15.6 ms 精細):{(tid, 名稱): 週期};結束的執行緒不算"""
     out, snap, e = {}, wt.HANDLE(K.CreateToolhelp32Snapshot(4, 0)), THREADENTRY32()
+    if not snap or snap.value == wt.HANDLE(-1).value:
+        return out
     e.size = ctypes.sizeof(e)
     ok = K.Thread32First(snap, ctypes.byref(e))
     while ok:
         if e.pid == pid:
             h = wt.HANDLE(K.OpenThread(0x0840, False, e.tid))
-            n, name = ctypes.c_ulonglong(), ctypes.c_wchar_p()
-            if h and K.QueryThreadCycleTime(h, ctypes.byref(n)):
-                K.GetThreadDescription(h, ctypes.byref(name))
-                out[(e.tid, name.value or "?")] = n.value
-            K.CloseHandle(h)
+            if h:
+                n, name = ctypes.c_ulonglong(), ctypes.c_wchar_p()
+                if K.QueryThreadCycleTime(h, ctypes.byref(n)):
+                    label = "?"
+                    if K.GetThreadDescription(h, ctypes.byref(name)) >= 0:
+                        label = name.value or "?"
+                        if name:
+                            K.LocalFree(name)
+                    out[(e.tid, label)] = n.value
+                K.CloseHandle(h)
         ok = K.Thread32Next(snap, ctypes.byref(e))
     K.CloseHandle(snap)
     return out
@@ -44,7 +52,8 @@ def launch(exe, media, nav="", **cfg):
     os.makedirs(data)
     s = {"default_prompt": "never", "lang": "zh", "win_w": 1280.0, "win_h": 800.0, "win_x": -8000.0, "win_y": 100.0, "mute": True,
          "ui_scale": 1.0, "ui_scale_auto": False, "media_controls": False, "taskbar_progress": False, "app_update_check": False, "end_action": "loop", **cfg}
-    json.dump(s, open(os.path.join(data, "settings.json"), "w"))
+    with open(os.path.join(data, "settings.json"), "w") as f:
+        json.dump(s, f)
     env = {k: v for k, v in os.environ.items() if not k.startswith("SP_")}
     env.update(APPDATA=os.path.join(tmp, "roaming"), LOCALAPPDATA=os.path.join(tmp, "local"), SP_INDEPENDENT="1", SP_NO_FORWARD="1",
                SP_DEBUG_LOG="1", SP_DEBUG_OFFSCREEN="1")
@@ -85,12 +94,14 @@ def load(exes, media, reps, secs, only):
         for case, (m, nav) in cases.items():
             for name, exe in exes if i % 2 == 0 else exes[::-1]:
                 p, log, tmp, _ = launch(exe, m, nav)
-                time.sleep(3.5)
-                c0, t0 = cycles(p.pid), time.perf_counter()
-                time.sleep(secs)
-                c1, dt = cycles(p.pid), time.perf_counter() - t0
-                g = gpu(p.pid, 1) if i == 0 else None
-                text = stop(p, log, tmp)
+                try:
+                    time.sleep(3.5)
+                    c0, t0 = cycles(p.pid), time.perf_counter()
+                    time.sleep(secs)
+                    c1, dt = cycles(p.pid), time.perf_counter() - t0
+                    g = gpu(p.pid, 1) if i == 0 else None
+                finally:
+                    text = stop(p, log, tmp)
                 f = re.findall(r"ui\(\) frames=\d+ \(([\d.]+)/s\) avg=([\d.]+) ms", text)
                 by = {}
                 for k, v in c1.items():
@@ -115,17 +126,23 @@ def start(exes, media, reps):
         for name, exe in exes:
             p, log, tmp, t0 = launch(exe, media)
             path, done = os.path.join(tmp, "log"), None
-            while time.perf_counter() - t0 < 15:
-                if b"first mpv video frame" in open(path, "rb").read():
-                    done = time.perf_counter() - t0
-                    break
-                time.sleep(0.005)
-            text = stop(p, log, tmp)
+            try:
+                while time.perf_counter() - t0 < 15:
+                    with open(path, "rb") as lf:
+                        if b"first mpv video frame" in lf.read():
+                            done = time.perf_counter() - t0
+                            break
+                    time.sleep(0.005)
+            finally:
+                text = stop(p, log, tmp)
             if i and done:  # 第一輪只用來暖機
                 res[name].append(done * 1000)
                 for ms, label in re.findall(r"\[\s*([\d.]+) ms\] (.+)", text):
                     marks[name].setdefault(re.sub(r"\d+x\d+|\(.*", "", label).strip()[:44], []).append(float(ms))
     for n, v in res.items():
+        if not v:
+            print(f"{n:6} no samples")
+            continue
         print(f"{n:6} first frame median {st.median(v):.0f} ms  (min {min(v):.0f}, max {max(v):.0f}, n={len(v)})")
     n = exes[-1][0]
     print(f"timeline of {n}:")

@@ -14,6 +14,8 @@ def encode(lib, src, out, **opts):
         return
     lib.mpv_create.restype = ctypes.c_void_p
     h = ctypes.c_void_p(lib.mpv_create())
+    if not h.value:
+        sys.exit("mpv_create failed")
     for k, v in {"o": out, "config": "no", **opts}.items():
         r = lib.mpv_set_option_string(h, k.replace("_", "-").encode(), v.encode())
         if r < 0:
@@ -22,9 +24,12 @@ def encode(lib, src, out, **opts):
         sys.exit("mpv_initialize failed")
     lib.mpv_wait_event.restype = ctypes.POINTER(Event)
     lib.mpv_wait_event.argtypes = [ctypes.c_void_p, ctypes.c_double]
-    lib.mpv_command(h, (ctypes.c_char_p * 3)(b"loadfile", src.encode(), None))
+    r = lib.mpv_command(h, (ctypes.c_char_p * 3)(b"loadfile", src.encode(), None))
+    if r < 0:
+        lib.mpv_terminate_destroy(h)
+        sys.exit(f"mpv_command failed ({r})")
     end = time.time() + 50
-    while time.time() < end and lib.mpv_wait_event(h, 1.0).contents.id != 7:  # 7 = END_FILE
+    while time.time() < end and lib.mpv_wait_event(h, 1.0).contents.id not in (1, 7):  # 1 = SHUTDOWN, 7 = END_FILE
         pass
     lib.mpv_terminate_destroy(h)
     if not os.path.exists(out) or os.path.getsize(out) == 0:
