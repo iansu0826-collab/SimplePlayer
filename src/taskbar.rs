@@ -118,6 +118,10 @@ mod imp {
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let color = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            if bits.is_null() {
+                let _ = DeleteObject(HGDIOBJ(color.0));
+                return None;
+            }
             std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
             let mask = CreateBitmap(size as i32, size as i32, 1, 1, None);
             let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };

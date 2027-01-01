@@ -116,8 +116,8 @@ impl App {
                         let m = unsafe { &*(data as *const mpv::EventLogMessage) };
                         let (pre, txt) = unsafe {
                             (
-                                std::ffi::CStr::from_ptr(m.prefix).to_string_lossy().into_owned(),
-                                std::ffi::CStr::from_ptr(m.text).to_string_lossy().trim().to_string(),
+                                if m.prefix.is_null() { String::new() } else { std::ffi::CStr::from_ptr(m.prefix).to_string_lossy().into_owned() },
+                                if m.text.is_null() { String::new() } else { std::ffi::CStr::from_ptr(m.text).to_string_lossy().trim().to_string() },
                             )
                         };
                         // 除錯記錄開啟時額外收 warn 以上的訊息(串流被拒絕 / 中斷的原因),只印出,不進錯誤清單

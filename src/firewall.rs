@@ -4,8 +4,9 @@
 //! 「公用」網路,電腦自己開的行動熱點也沒有網路設定檔(以公用處理),所以兩種熱點都會被擋。
 //! 加入的規則只限這個執行檔、TCP、同一個子網路(LocalSubnet)的裝置。
 
-/// 以系統管理員身分重新執行自己時的參數
+/// 以系統管理員身分重新執行自己時的參數(預設只開放私人 / 網域網路;加 `-public` 才含公用網路)
 pub const ARG: &str = "--allow-firewall";
+pub const ARG_PUBLIC: &str = "--allow-firewall-public";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -144,22 +145,27 @@ mod imp {
         })
     }
 
-    /// 加入允許規則(需要系統管理員權限)。這個執行檔的封鎖規則只停用、不刪除。
-    pub fn apply() -> Result<(), String> {
-        with_com(|| unsafe {
+    /// 加入允許規則(需要系統管理員權限)。預設只開放私人 / 網域網路;使用者明確勾選才含公用網路,
+    /// 且不靜默停用既有的封鎖規則。
+    pub fn apply(include_public: bool) -> Result<(), String> {
+        let profiles = if include_public {
+            NET_FW_PROFILE2_ALL.0
+        } else {
+            NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_DOMAIN.0
+        };
+        with_com(move || unsafe {
             let fw: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL)?;
             let all = fw.Rules()?;
             let exe = exe_path();
             let mut mine = None;
             for r in own_rules(&all, &exe)? {
-                if r.Action()? == NET_FW_ACTION_BLOCK {
-                    r.SetEnabled(VARIANT_FALSE)?;
-                } else if r.Name()? == RULE_NAME {
+                if r.Action()? == NET_FW_ACTION_ALLOW && r.Name()? == RULE_NAME {
                     mine = Some(r);
+                    break;
                 }
             }
             if let Some(r) = mine {
-                r.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+                r.SetProfiles(profiles)?;
                 r.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
                 return r.SetEnabled(VARIANT_TRUE);
             }
@@ -170,20 +176,20 @@ mod imp {
             r.SetProtocol(NET_FW_IP_PROTOCOL_TCP.0)?;
             r.SetDirection(NET_FW_RULE_DIR_IN)?;
             r.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
-            r.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+            r.SetProfiles(profiles)?;
             r.SetAction(NET_FW_ACTION_ALLOW)?;
             r.SetEnabled(VARIANT_TRUE)?;
             all.Add(&r)
         })
     }
 
-    /// 用 UAC 提升權限執行 `SimplePlayer.exe --allow-firewall`,等它結束。使用者取消時回傳 false。
-    pub fn allow_elevated() -> bool {
+    /// 用 UAC 提升權限執行 `SimplePlayer.exe --allow-firewall[-public]`,等它結束。使用者取消時回傳 false。
+    pub fn allow_elevated(include_public: bool) -> bool {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
         use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
         use crate::util::wide as w;
-        let (verb, file, args) = (w("runas"), w(exe_path()), w(ARG));
+        let (verb, file, args) = (w("runas"), w(exe_path()), w(if include_public { ARG_PUBLIC } else { ARG }));
         unsafe {
             let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
             i.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;

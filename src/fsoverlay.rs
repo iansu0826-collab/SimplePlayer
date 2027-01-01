@@ -46,10 +46,21 @@ mod imp {
         }
         let m = monitor_rect(main)?;
         let (w, h) = (m.right - m.left, m.bottom - m.top);
+        let len = (w > 0 && h > 0).then(|| (w as usize).checked_mul(h as usize)?.checked_mul(4)).flatten()?;
         unsafe {
             let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
             let mem = CreateCompatibleDC(screen);
-            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let bmp = if mem.is_null() { std::ptr::null_mut() } else { CreateCompatibleBitmap(screen, w, h) };
+            if mem.is_null() || bmp.is_null() {
+                if !mem.is_null() {
+                    DeleteDC(mem);
+                }
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return None;
+            }
             let old = SelectObject(mem, bmp as HGDIOBJ);
             BitBlt(mem, 0, 0, w, h, screen, m.left, m.top, SRCCOPY);
             SelectObject(mem, old);
@@ -60,7 +71,7 @@ mod imp {
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
             bi.bmiHeader.biCompression = BI_RGB;
-            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let mut buf = vec![0u8; len];
             let lines = GetDIBits(mem, bmp, 0, h as u32, buf.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
             DeleteObject(bmp as HGDIOBJ);
             DeleteDC(mem);

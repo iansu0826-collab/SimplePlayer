@@ -238,9 +238,9 @@ mod imp {
                 crate::dbg_t("ipc: pipe server is not trusted, not forwarding");
                 return false;
             }
-            // 讓已開啟的播放器可以把自己的視窗帶到最前面(預解析不搶焦點)
+            // 讓已開啟的播放器可以把自己的視窗帶到最前面(只授權給已驗證的伺服端 PID)
             if ch != Channel::Prefetch {
-                AllowSetForegroundWindow(u32::MAX);
+                AllowSetForegroundWindow(server_pid);
             }
             let data = encode_for(ch, paths);
             let mut off = 0usize;

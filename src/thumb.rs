@@ -149,8 +149,8 @@ fn wait_for(m: &Mpv, want: i32, total: Duration) -> bool {
             mpv::EV_SHUTDOWN => return false,
             mpv::EV_END_FILE => {
                 // 載入失敗時會收到 end-file(reason = error)
-                let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
-                if want == mpv::EV_FILE_LOADED || ef.reason == mpv::END_REASON_ERROR {
+                let err = !ev.data.is_null() && unsafe { (*(ev.data as *const mpv::EventEndFile)).reason == mpv::END_REASON_ERROR };
+                if want == mpv::EV_FILE_LOADED || err {
                     return false;
                 }
             }

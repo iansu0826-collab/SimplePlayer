@@ -544,8 +544,9 @@ struct Chapter {
 }
 
 struct App {
-    mpv: Arc<Mpv>,
+    // gl(含 mpv RenderContext)宣告在 mpv 之前,確保就算沒經過 on_exit 也會先釋放 RenderContext 再結束 mpv
     gl: Arc<Mutex<GlState>>,
+    mpv: Arc<Mpv>,
     redraw: Arc<AtomicBool>,
     tex_id: Option<TextureId>,
     tex_raw: glow::Texture,
@@ -1576,8 +1577,9 @@ fn main() {
     }
     // 手機遙控視窗的「允許連線」以系統管理員身分執行:只加防火牆規則就結束
     #[cfg(windows)]
-    if raw_args.first().and_then(|a| a.to_str()) == Some(firewall::ARG) {
-        if let Err(e) = firewall::apply() {
+    if matches!(raw_args.first().and_then(|a| a.to_str()), Some(firewall::ARG) | Some(firewall::ARG_PUBLIC)) {
+        let include_public = raw_args.first().and_then(|a| a.to_str()) == Some(firewall::ARG_PUBLIC);
+        if let Err(e) = firewall::apply(include_public) {
             fatal(&tf!("無法加入防火牆規則:\n{e}", "Couldn't add the firewall rule:\n{e}"));
             std::process::exit(1);
         }

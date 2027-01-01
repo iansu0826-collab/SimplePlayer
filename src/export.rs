@@ -178,9 +178,11 @@ fn encode_worker(api: Arc<mpv::Api>, opts: Vec<(&'static str, String)>, src: Str
         match ev.event_id {
             mpv::EV_SHUTDOWN => return Err(t!("編碼中斷", "Encoding interrupted").into()),
             mpv::EV_END_FILE => {
-                let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
-                if ef.reason == mpv::END_REASON_ERROR {
-                    return Err(tf!("編碼失敗:{}", "Encoding failed: {}", m.err_str(ef.error)));
+                if !ev.data.is_null() {
+                    let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
+                    if ef.reason == mpv::END_REASON_ERROR {
+                        return Err(tf!("編碼失敗:{}", "Encoding failed: {}", m.err_str(ef.error)));
+                    }
                 }
                 progress.store(1.0f64.to_bits(), Ordering::Release);
                 return Ok(());

@@ -848,9 +848,11 @@ impl Feeder {
                         break;
                     }
                     mpv::EV_END_FILE => {
-                        let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
-                        if ef.reason == mpv::END_REASON_ERROR {
-                            self.err = Some(tf!("無法讀取聲音:{}", "Can't read the audio: {}", m.err_str(ef.error)));
+                        if !ev.data.is_null() {
+                            let ef = unsafe { &*(ev.data as *const mpv::EventEndFile) };
+                            if ef.reason == mpv::END_REASON_ERROR {
+                                self.err = Some(tf!("無法讀取聲音:{}", "Can't read the audio: {}", m.err_str(ef.error)));
+                            }
                         }
                         finished = true;
                         break;

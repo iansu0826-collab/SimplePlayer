@@ -186,9 +186,7 @@ pub fn compute_bands(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; BANDS
 fn capture_loop(stop: Arc<AtomicBool>, shared: Arc<Mutex<Shared>>) {
     use windows::Win32::System::Com::*;
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
     let mut ring = [0.0f32; FFT_SIZE];
     let mut ring_pos = 0usize;
 
@@ -205,8 +203,10 @@ fn capture_loop(stop: Arc<AtomicBool>, shared: Arc<Mutex<Shared>>) {
             }
         }
     }
-    unsafe {
-        CoUninitialize();
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
     }
 }
 
@@ -218,6 +218,9 @@ fn run_wasapi_session(stop: &AtomicBool, shared: &Mutex<Shared>, ring: &mut [f32
     const WAVE_FORMAT_PCM_TAG: u16 = 1;
     const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
     const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
+    // KSDATAFORMAT_SUBTYPE_PCM & KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+    const SUBTYPE_PCM: windows::core::GUID = windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const SUBTYPE_IEEE_FLOAT: windows::core::GUID = windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
     unsafe {
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| ())?;
@@ -227,12 +230,18 @@ fn run_wasapi_session(stop: &AtomicBool, shared: &Mutex<Shared>, ring: &mut [f32
         if pwfx.is_null() {
             return Err(());
         }
-        let wf = *pwfx;
+        let wf = std::ptr::read_unaligned(pwfx);
         let channels = wf.nChannels.max(1) as usize;
         let sample_rate = wf.nSamplesPerSec.max(8000) as f32;
         let bits = wf.wBitsPerSample;
-        let is_float = wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT_TAG || (wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE_TAG && bits == 32);
-        let is_i16 = (wf.wFormatTag == WAVE_FORMAT_PCM_TAG || wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE_TAG) && bits == 16;
+        let ext_sub = if wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE_TAG && wf.cbSize >= 22 {
+            let ext = std::ptr::read_unaligned(pwfx as *const WAVEFORMATEXTENSIBLE);
+            Some(ext.SubFormat)
+        } else {
+            None
+        };
+        let is_float = (wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT_TAG && bits == 32) || (ext_sub == Some(SUBTYPE_IEEE_FLOAT) && bits == 32);
+        let is_i16 = (wf.wFormatTag == WAVE_FORMAT_PCM_TAG || ext_sub == Some(SUBTYPE_PCM)) && bits == 16;
 
         let init_res = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 200_000, 0, pwfx, None);
         CoTaskMemFree(Some(pwfx as *const _));
@@ -275,24 +284,31 @@ fn run_wasapi_session(stop: &AtomicBool, shared: &Mutex<Shared>, ring: &mut [f32
                         *ring_pos = (*ring_pos + 1) % FFT_SIZE;
                     }
                 } else if is_float {
-                    let floats = std::slice::from_raw_parts(data_ptr as *const f32, nframes * channels);
-                    for f in 0..nframes {
-                        let mut sum = 0.0f32;
-                        for ch in 0..channels {
-                            sum += floats[f * channels + ch];
+                    if let Some(byte_len) = nframes.checked_mul(channels).and_then(|n| n.checked_mul(4)) {
+                        let bytes = std::slice::from_raw_parts(data_ptr, byte_len);
+                        for frame in bytes.chunks_exact(channels * 4) {
+                            let mut sum = 0.0f32;
+                            for &ch in frame.as_chunks::<4>().0 {
+                                let v = f32::from_ne_bytes(ch);
+                                if v.is_finite() {
+                                    sum += v;
+                                }
+                            }
+                            ring[*ring_pos] = (sum / channels as f32).clamp(-1.0, 1.0);
+                            *ring_pos = (*ring_pos + 1) % FFT_SIZE;
                         }
-                        ring[*ring_pos] = (sum / channels as f32).clamp(-1.0, 1.0);
-                        *ring_pos = (*ring_pos + 1) % FFT_SIZE;
                     }
                 } else if is_i16 {
-                    let ints = std::slice::from_raw_parts(data_ptr as *const i16, nframes * channels);
-                    for f in 0..nframes {
-                        let mut sum = 0.0f32;
-                        for ch in 0..channels {
-                            sum += ints[f * channels + ch] as f32 / 32768.0;
+                    if let Some(byte_len) = nframes.checked_mul(channels).and_then(|n| n.checked_mul(2)) {
+                        let bytes = std::slice::from_raw_parts(data_ptr, byte_len);
+                        for frame in bytes.chunks_exact(channels * 2) {
+                            let mut sum = 0.0f32;
+                            for &ch in frame.as_chunks::<2>().0 {
+                                sum += i16::from_ne_bytes(ch) as f32 / 32768.0;
+                            }
+                            ring[*ring_pos] = (sum / channels as f32).clamp(-1.0, 1.0);
+                            *ring_pos = (*ring_pos + 1) % FFT_SIZE;
                         }
-                        ring[*ring_pos] = (sum / channels as f32).clamp(-1.0, 1.0);
-                        *ring_pos = (*ring_pos + 1) % FFT_SIZE;
                     }
                 }
                 let _ = capture.ReleaseBuffer(frames);

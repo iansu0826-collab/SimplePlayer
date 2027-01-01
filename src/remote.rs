@@ -306,26 +306,56 @@ pub fn start(port: u16, token: String, wake: Arc<dyn Fn() + Send + Sync>) -> Res
     let (tx, rx) = std::sync::mpsc::channel();
     let (stop2, shared2) = (stop.clone(), shared.clone());
     let active = Arc::new(AtomicUsize::new(0));
+    let per_ip: Arc<Mutex<HashMap<std::net::IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let thread = std::thread::Builder::new()
         .name("remote-http".into())
         .spawn(move || {
             while !stop2.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((s, addr)) => {
-                        if !crate::net::is_lan_peer(addr.ip()) || active.load(Ordering::Acquire) >= MAX_CONN {
+                        let ip = addr.ip();
+                        if !crate::net::is_lan_peer(ip) || active.load(Ordering::Acquire) >= MAX_CONN {
                             continue; // 直接關閉
                         }
+                        let ok_ip = per_ip.lock().is_ok_and(|mut m| {
+                            let c = m.entry(ip).or_insert(0);
+                            if *c >= 4 {
+                                false
+                            } else {
+                                *c += 1;
+                                true
+                            }
+                        });
+                        if !ok_ip {
+                            continue;
+                        }
                         active.fetch_add(1, Ordering::AcqRel);
-                        let (tok, tx, sh, wk, act, st) = (token.clone(), tx.clone(), shared2.clone(), wake.clone(), active.clone(), stop2.clone());
-                        let act2 = active.clone();
+                        let (tok, tx, sh, wk, act, st, pip) = (token.clone(), tx.clone(), shared2.clone(), wake.clone(), active.clone(), stop2.clone(), per_ip.clone());
+                        let (act2, pip2) = (active.clone(), per_ip.clone());
                         let r = std::thread::Builder::new().name("remote-conn".into()).spawn(move || {
                             if !st.load(Ordering::Acquire) {
                                 handle(s, &tok, &tx, &sh, &*wk);
                             }
                             act.fetch_sub(1, Ordering::AcqRel);
+                            if let Ok(mut m) = pip.lock() {
+                                if let Some(c) = m.get_mut(&ip) {
+                                    *c = c.saturating_sub(1);
+                                    if *c == 0 {
+                                        m.remove(&ip);
+                                    }
+                                }
+                            }
                         });
                         if r.is_err() {
                             act2.fetch_sub(1, Ordering::AcqRel);
+                            if let Ok(mut m) = pip2.lock() {
+                                if let Some(c) = m.get_mut(&ip) {
+                                    *c = c.saturating_sub(1);
+                                    if *c == 0 {
+                                        m.remove(&ip);
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
@@ -340,7 +370,38 @@ pub fn start(port: u16, token: String, wake: Arc<dyn Fn() + Send + Sync>) -> Res
 struct Request {
     method: String,
     path: String,
+    host: String,
+    origin: String,
+    sec_fetch_site: String,
+    content_type: String,
     body: String,
+}
+
+fn valid_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        let Some(end) = rest.find(']') else { return false };
+        &rest[..end]
+    } else {
+        h.split(':').next().unwrap_or("")
+    };
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let o = origin.trim();
+    if o.is_empty() {
+        return true;
+    }
+    let rest = o
+        .get(..8)
+        .filter(|h| h.eq_ignore_ascii_case("https://"))
+        .map(|_| &o[8..])
+        .or_else(|| o.get(..7).filter(|h| h.eq_ignore_ascii_case("http://")).map(|_| &o[7..]));
+    rest.is_some_and(|r| r.eq_ignore_ascii_case(host.trim()))
 }
 
 fn read_request(s: &mut TcpStream) -> Option<Request> {
@@ -367,11 +428,21 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
-    let len = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let (mut len, mut host, mut origin, mut sec_fetch_site, mut content_type) = (0usize, String::new(), String::new(), String::new(), String::new());
+    for (k, v) in lines.filter_map(|l| l.split_once(':')) {
+        let (k, v) = (k.trim(), v.trim());
+        if k.eq_ignore_ascii_case("content-length") {
+            len = v.parse::<usize>().unwrap_or(0);
+        } else if k.eq_ignore_ascii_case("host") {
+            host = v.to_string();
+        } else if k.eq_ignore_ascii_case("origin") {
+            origin = v.to_string();
+        } else if k.eq_ignore_ascii_case("sec-fetch-site") {
+            sec_fetch_site = v.to_string();
+        } else if k.eq_ignore_ascii_case("content-type") {
+            content_type = v.to_string();
+        }
+    }
     if len > 4096 {
         return None;
     }
@@ -387,12 +458,17 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(len);
-    Some(Request { method, path, body: String::from_utf8(body).ok()? })
+    Some(Request { method, path, host, origin, sec_fetch_site, content_type, body: String::from_utf8(body).ok()? })
 }
 
 fn respond(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
+    let csp = if ctype.starts_with("text/html") {
+        "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n{csp}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = s.write_all(head.as_bytes());
@@ -444,6 +520,10 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let Some(req) = read_request(&mut s) else { return };
+    if !valid_host(&req.host) || req.sec_fetch_site.eq_ignore_ascii_case("cross-site") || !origin_matches_host(&req.origin, &req.host) {
+        respond(&mut s, "403 Forbidden", "text/plain", b"forbidden");
+        return;
+    }
     let path = req.path.split('?').next().unwrap_or("");
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let not_found = |s: &mut TcpStream| {
@@ -483,14 +563,20 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
             let body = shared.lock().map(|g| g.lyrics.clone()).unwrap_or_default();
             respond(&mut s, "200 OK", "application/json", if body.is_empty() { b"{}" } else { body.as_bytes() });
         }
-        ("POST", ["api", t, "cmd"]) if same(t, token) => match parse_cmd(&req.body) {
-            Some(c) => {
-                let _ = tx.send(c);
-                wake();
-                respond(&mut s, "204 No Content", "text/plain", b"");
+        ("POST", ["api", t, "cmd"]) if same(t, token) => {
+            if !req.content_type.to_ascii_lowercase().starts_with("application/json") {
+                respond(&mut s, "415 Unsupported Media Type", "text/plain", b"json required");
+                return;
             }
-            None => respond(&mut s, "400 Bad Request", "text/plain", b"bad command"),
-        },
+            match parse_cmd(&req.body) {
+                Some(c) => {
+                    let _ = tx.send(c);
+                    wake();
+                    respond(&mut s, "204 No Content", "text/plain", b"");
+                }
+                None => respond(&mut s, "400 Bad Request", "text/plain", b"bad command"),
+            }
+        }
         _ => not_found(&mut s),
     }
 }
@@ -523,6 +609,8 @@ pub struct NetUi {
     /// 上次檢查防火牆的網卡與時間
     fw_asked: Option<(String, Instant)>,
     fw: Arc<Mutex<FwShared>>,
+    /// 允許防火牆規則涵蓋公用網路(如手機熱點;預設僅私人 / 網域網路)
+    fw_allow_public: bool,
 }
 
 #[derive(Default)]
@@ -608,16 +696,20 @@ impl NetUi {
             match state {
                 Some(crate::firewall::State::Blocked) => {
                     crate::ui_kit::warn(ui, t!("Windows 防火牆會擋下這個網路的連線(熱點通常被視為「公用」網路),手機會連不上。", "Windows Firewall blocks connections on this network (hotspots usually count as 'Public'), so the phone can't connect."));
-                    let hint = t!("需要系統管理員權限。只加入一條規則:允許同一個子網路的裝置連到這個播放器", "Needs administrator permission. Adds one rule: devices on the same subnet may connect to this player");
+                    ui.checkbox(
+                        &mut self.fw_allow_public,
+                        t!("同時允許公用網路(手機熱點需要;公用 Wi-Fi 上會有其他陌生裝置)", "Also allow Public networks (needed for hotspots; untrusted devices may share public Wi-Fi)"),
+                    );
+                    let hint = t!("需要系統管理員權限。預設只允許私人 / 網域網路的同子網路裝置連到這個播放器", "Needs administrator permission. By default only allows same-subnet devices on Private/Domain networks");
                     if ui.add_enabled_ui(!asking, |ui| crate::ui_kit::primary_button(ui, t!("允許連線…", "Allow connections…"))).inner.on_hover_text(hint).clicked() {
                         if let Ok(mut g) = self.fw.lock() {
                             g.asking = true;
                         }
-                        let (fw, wake) = (self.fw.clone(), wake.clone());
+                        let (fw, wake, inc_pub) = (self.fw.clone(), wake.clone(), self.fw_allow_public);
                         self.fw_asked = None; // 完成後立刻重新檢查
                         std::thread::spawn(move || {
-                            let ok = crate::firewall::allow_elevated();
-                            dbg_t(&format!("firewall rule: {ok}"));
+                            let ok = crate::firewall::allow_elevated(inc_pub);
+                            dbg_t(&format!("firewall rule (public={inc_pub}): {ok}"));
                             if let Ok(mut g) = fw.lock() {
                                 g.asking = false;
                             }
@@ -991,15 +1083,26 @@ mod tests {
         srv.shared.lock().unwrap().lyrics = r#"{"has":true,"lines":[]}"#.into();
         let get = |path: &str, body: Option<&str>| -> String {
             let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            let host = format!("127.0.0.1:{}", srv.port);
             let req = match body {
-                Some(b) => format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
-                None => format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"),
+                Some(b) => format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
+                None => format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
             };
             c.write_all(req.as_bytes()).unwrap();
             let mut out = String::new();
             let _ = c.read_to_string(&mut out);
             out
         };
+        let raw = |req: &str| -> String {
+            let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            c.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            let _ = c.read_to_string(&mut out);
+            out
+        };
+        assert!(raw("GET /api/t0ken-for-test-xxxxxxxx/state HTTP/1.1\r\nHost: evil.example\r\n\r\n").starts_with("HTTP/1.1 403"));
+        assert!(raw(&format!("POST /api/t0ken-for-test-xxxxxxxx/cmd HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nSec-Fetch-Site: cross-site\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}", srv.port)).starts_with("HTTP/1.1 403"));
+        assert!(raw(&format!("POST /api/t0ken-for-test-xxxxxxxx/cmd HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\n{{\"a\":\"mute\"}}", srv.port)).starts_with("HTTP/1.1 415"));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/state", None).ends_with(r#"{"pos":1}"#));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/lyrics", None).ends_with(r#"{"has":true,"lines":[]}"#));
         assert!(get("/api/wrong/state", None).starts_with("HTTP/1.1 404"));
