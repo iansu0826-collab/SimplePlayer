@@ -988,7 +988,7 @@ pub fn confirm_dialog(
                 } else {
                     primary_button(ui, confirm_label)
                 };
-                if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                if ok.clicked() || (!destructive && ui.input(|i| i.key_pressed(Key::Enter))) {
                     decision = Some(true);
                 }
                 if secondary_button(ui, t!("取消", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {

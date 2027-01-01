@@ -105,7 +105,7 @@ impl App {
 
         // 有對話框或設定開啟(或停靠清單正在用鍵盤導覽)時:保留 Tab / Shift+Tab 焦點外框與 Enter / Space 按鈕操作!
         if self.any_dialog_open() {
-            if key(ctx, Modifiers::NONE, Key::Escape) && self.close_topmost_dialog() {
+            if self.bm_prompt.is_none() && key(ctx, Modifiers::NONE, Key::Escape) && self.close_topmost_dialog() {
                 return;
             }
             // 對話框開啟時仍允許帶 Ctrl / F1 的全域快捷鍵(不攔截 Tab、Space、Enter 與方向鍵,讓鍵盤操作元件順暢)
