@@ -304,13 +304,22 @@ impl App {
                 });
                 ui.separator();
                 let filter = self.history_filter.trim().to_lowercase();
-                let items: Vec<&Item> = self
-                    .history
-                    .items()
-                    .iter()
-                    .filter(|i| filter.is_empty() || i.title.to_lowercase().contains(&filter) || i.path.to_lowercase().contains(&filter))
-                    .collect();
-                if items.is_empty() {
+                let mut buckets: [Vec<&Item>; 4] = Default::default();
+                let mut total = 0usize;
+                for it in self.history.items() {
+                    if !filter.is_empty() && !it.title.to_lowercase().contains(&filter) && !it.path.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let idx = match group_of(it.at, now, offset) {
+                        Group::Today => 0,
+                        Group::Yesterday => 1,
+                        Group::ThisWeek => 2,
+                        Group::Earlier => 3,
+                    };
+                    buckets[idx].push(it);
+                    total += 1;
+                }
+                if total == 0 {
                     crate::ui_kit::empty_state(
                         ui,
                         crate::ui_kit::Icon::History,
@@ -328,17 +337,16 @@ impl App {
                     Head(Group),
                     Item(&'a Item),
                 }
-                let mut rows: Vec<(f32, Row)> = Vec::with_capacity(items.len() + 4);
+                let mut rows: Vec<(f32, Row)> = Vec::with_capacity(total + 4);
                 let mut y = 0.0;
-                for g in Group::ALL {
-                    let mut first = true;
-                    for it in items.iter().filter(|i| group_of(i.at, now, offset) == g) {
-                        if std::mem::take(&mut first) {
-                            rows.push((y, Row::Head(g)));
-                            y += head_h;
+                for (g, bucket) in Group::ALL.into_iter().zip(buckets) {
+                    if !bucket.is_empty() {
+                        rows.push((y, Row::Head(g)));
+                        y += head_h;
+                        for it in bucket {
+                            rows.push((y, Row::Item(it)));
+                            y += row_h + gap;
                         }
-                        rows.push((y, Row::Item(it)));
-                        y += row_h + gap;
                     }
                 }
                 let missing = self.history_missing.lock();

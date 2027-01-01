@@ -434,7 +434,7 @@ const T = "{{TOKEN}}", L = {{STRINGS}};
 const $ = id => document.getElementById(id);
 const api = p => "/api/" + T + "/" + p;
 let st = null, stAt = 0, dragging = false, volDrag = false, listVer = -1, lyVer = -1, names = [];
-let lyData = null, curTab = "ctrl", activeLine = -1, userScrollUntil = 0;
+let lyData = null, curTab = "ctrl", activeLine = -1, userScrollUntil = 0, rafId = 0;
 let styleDrag = false, lastStyleKey = "";
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 const COLORS = ["#ff4545","#f97316","#f59e0b","#10b981","#06b6d4","#3b82f6","#8b5cf6","#ec4899","#ffffff"];
@@ -473,6 +473,7 @@ function switchTab(t) {
     if (!lyData) loadLyrics();
     setTimeout(() => scrollToLine(activeLine, true), 60);
   }
+  syncRaf();
 }
 document.querySelectorAll(".nav button").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 try { const savedTab = localStorage.getItem("sp_tab"); if (["ctrl","lyrics","list"].includes(savedTab)) switchTab(savedTab); } catch (e) {}
@@ -826,13 +827,25 @@ function updateActiveVisuals(tRaw) {
   }
 }
 
-function tickFrame() {
-  if (!document.hidden && st && !st.paused && curTab === "lyrics") {
-    updateActiveVisuals(livePos());
-  }
-  requestAnimationFrame(tickFrame);
+function needRaf() {
+  return curTab === "lyrics" && st && !st.paused && !document.hidden;
 }
-requestAnimationFrame(tickFrame);
+
+function tickFrame() {
+  rafId = 0;
+  if (!needRaf()) return;
+  updateActiveVisuals(livePos());
+  rafId = requestAnimationFrame(tickFrame);
+}
+
+function syncRaf() {
+  if (needRaf()) {
+    if (!rafId) rafId = requestAnimationFrame(tickFrame);
+  } else if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
 
 let polling = false;
 async function poll() {
@@ -891,12 +904,13 @@ async function poll() {
   if (st.lv !== listVer) { listVer = st.lv; if (curTab === "list") loadList(); }
   if (st.lyv !== lyVer) { lyVer = st.lyv; loadLyrics(); }
   if (curTab === "lyrics") updateActiveVisuals(livePos());
+  syncRaf();
   markCur();
 }
 
 poll();
 setInterval(() => { if (!document.hidden) poll(); }, 500);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+document.addEventListener("visibilitychange", () => { syncRaf(); if (!document.hidden) poll(); });
 </script>
 </body>
 </html>

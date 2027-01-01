@@ -7,9 +7,16 @@ const MENU_PAGE_ID = "sp-open-page";
 // 記錄 content script 在右鍵當下偵測到的影片卡片網址 (對應 hover 預覽等非標準 <a> 情況)
 const lastCardByTab = new Map();
 // 記錄同一網址最近一次預解析時間(10 秒內不重複送)與最近一次 Bilibili __playinfo__
+const MAX_CACHE = 64;
 const lastPrefetchAt = new Map();
 const lastBiliPlayinfo = new Map();
 const biliInFlight = new Map();
+
+function setCapped(map, key, val) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  if (map.size > MAX_CACHE) map.delete(map.keys().next().value);
+}
 
 function parseBiliPlayinfoFromHtml(html) {
   const marker = "window.__playinfo__=";
@@ -68,7 +75,7 @@ function fetchBiliPlayinfoForUrl(matchedUrl) {
       if (!resp.ok) return null;
       const html = await resp.text();
       const data = parseBiliPlayinfoFromHtml(html);
-      if (data) lastBiliPlayinfo.set(matchedUrl, { data, at: Date.now() });
+      if (data) setCapped(lastBiliPlayinfo, matchedUrl, { data, at: Date.now() });
       return data;
     } catch {
       return null;
@@ -239,11 +246,11 @@ function isBilibiliSender(sender) {
     const now = Date.now();
     const hadPi = lastBiliPlayinfo.has(matched.url) && now - lastBiliPlayinfo.get(matched.url).at < 10000;
     if (biliPi) {
-      lastBiliPlayinfo.set(matched.url, { data: biliPi, at: now });
+      setCapped(lastBiliPlayinfo, matched.url, { data: biliPi, at: now });
     }
     const prev = lastPrefetchAt.get(matched.url) || 0;
     if (now - prev < 10000 && (!biliPi || hadPi)) return false;
-    lastPrefetchAt.set(matched.url, now);
+    setCapped(lastPrefetchAt, matched.url, now);
     if (!biliPi && matched.site === "Bilibili" && /\/video\/BV[A-Za-z0-9]{10}/i.test(matched.url)) {
       // 跨任意分頁背景預取已登入 __playinfo__，完成後再交給播放器
       fetchBiliPlayinfoForUrl(matched.url).then((pi) => {

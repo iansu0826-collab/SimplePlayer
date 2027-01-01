@@ -541,10 +541,20 @@ impl eframe::App for App {
                 self.track_watchdog();
                 self.net_tick();
             }
+            if self.yt_bitrates.len() > 256 {
+                let cur = self.cur_path.as_ref();
+                self.yt_bitrates.retain(|k, _| cur == Some(k));
+            }
+            if self.sub_generated.len() > 128 || self.sub_sources.len() > 128 || self.sub_titles.len() > 128 {
+                self.sub_generated.clear();
+                self.sub_sources.clear();
+                self.sub_titles.clear();
+            }
         }
         self.af_debug_tick();
         // SP_DEBUG_SUBTEXT:每秒印出畫面上的字幕(主 / 雙語原文),測試跳轉後字幕有沒有顯示
-        if std::env::var_os("SP_DEBUG_SUBTEXT").is_some() && self.st.loaded && self.ip_debug_last.elapsed() >= Duration::from_secs(1) {
+        static DBG_SUBTEXT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *DBG_SUBTEXT.get_or_init(|| std::env::var_os("SP_DEBUG_SUBTEXT").is_some()) && self.st.loaded && self.ip_debug_last.elapsed() >= Duration::from_secs(1) {
             self.ip_debug_last = Instant::now();
             let g = |k: &str| self.mpv.get_string(k).unwrap_or_default().replace('\n', " ");
             eprintln!("subtext pos={:.1} sid={} sec={} main={:?} second={:?}", self.st.pos, self.sid, self.secondary_sid, g("sub-text"), g("secondary-sub-text"));
@@ -929,7 +939,6 @@ impl App {
         painter.rect_filled(r, 0.0, pal.overlay_scrim);
         painter.rect_stroke(r.shrink(12.0), f32::from(th.radius.lg), Stroke::new(3.0, pal.accent), egui::StrokeKind::Inside);
         painter.text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(th.type_scale[4]), pal.overlay_text);
-        ctx.request_repaint();
     }
 
     /// R1:儲存 request_screenshot 抓到的本視窗 framebuffer PNG(不拍使用者桌面)

@@ -385,8 +385,10 @@ fn chat(port: u16, key: &str, lang: &str, asr: bool, lines: &[String], context: 
         "max_tokens": 120 * lines.len() + 200,
         "chat_template_kwargs": {"enable_thinking": false},
     });
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let busy = ENGINE.begin();
-    let res = local_agent(Duration::from_secs(300))
+    let res = AGENT
+        .get_or_init(|| local_agent(Duration::from_secs(300)))
         .post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
         .header("Authorization", &format!("Bearer {key}"))
         .header("Content-Type", "application/json")

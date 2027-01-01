@@ -923,8 +923,10 @@ fn transcribe(port: u16, samples: &[i16], t0: f64, lang: &str) -> Result<Transcr
     let wav = wav_bytes(samples);
     let boundary = format!("----sp{:x}", crate::util::now_ms());
     let body = multipart(&boundary, &wav, &[("response_format", "verbose_json"), ("temperature", "0.0"), ("language", lang)]);
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let busy = ENGINE.begin();
-    let res = localtr::local_agent(Duration::from_secs(900))
+    let res = AGENT
+        .get_or_init(|| localtr::local_agent(Duration::from_secs(900)))
         .post(&format!("http://127.0.0.1:{port}/inference"))
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .send(&body[..]);
