@@ -2,6 +2,7 @@
 //! 用關鍵影格 seek 加 `screenshot-raw` 取得縮圖。只處理最新請求。
 
 use crate::mpv::{self, Api, Mpv};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,17 +52,20 @@ pub struct ThumbWorker {
     pub rx: Receiver<Thumb>,
     join: Option<std::thread::JoinHandle<()>>,
     width: i32,
+    quit: Arc<AtomicBool>,
 }
 
 impl ThumbWorker {
     pub fn spawn(api: Arc<Api>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, cmd_rx) = mpsc::channel::<Cmd>();
         let (res_tx, rx) = mpsc::channel::<Thumb>();
+        let quit = Arc::new(AtomicBool::new(false));
+        let quit_w = quit.clone();
         let join = std::thread::Builder::new()
             .name("thumb".into())
-            .spawn(move || worker(api, cmd_rx, res_tx, wake))
+            .spawn(move || worker(api, cmd_rx, res_tx, wake, quit_w))
             .ok();
-        Self { tx, rx, join, width: THUMB_W }
+        Self { tx, rx, join, width: THUMB_W, quit }
     }
 
     pub fn set_source(&self, p: Option<Source>) {
@@ -86,6 +90,7 @@ impl ThumbWorker {
 
 impl Drop for ThumbWorker {
     fn drop(&mut self) {
+        self.quit.store(true, Ordering::Release);
         let _ = self.tx.send(Cmd::Quit);
         if let Some(j) = self.join.take() {
             let _ = j.join();
@@ -135,31 +140,40 @@ fn make_mpv(api: &Arc<Api>, width: i32) -> Option<Mpv> {
     Some(m)
 }
 
-/// 等待特定事件,逾時回傳 false。
-fn wait_for(m: &Mpv, want: i32, total: Duration) -> bool {
+fn wait_for_loop(total: Duration, quit: &AtomicBool, mut poll: impl FnMut(f64) -> Option<bool>) -> bool {
     let deadline = std::time::Instant::now() + total;
     loop {
+        if quit.load(Ordering::Acquire) {
+            return false;
+        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             return false;
         }
-        let ev = m.wait_event(left.as_secs_f64().min(0.25));
-        match ev.event_id {
-            id if id == want => return true,
-            mpv::EV_SHUTDOWN => return false,
-            mpv::EV_END_FILE => {
-                // 載入失敗時會收到 end-file(reason = error)
-                let err = !ev.data.is_null() && unsafe { (*(ev.data as *const mpv::EventEndFile)).reason == mpv::END_REASON_ERROR };
-                if want == mpv::EV_FILE_LOADED || err {
-                    return false;
-                }
-            }
-            _ => {}
+        if let Some(done) = poll(left.as_secs_f64().min(0.25)) {
+            return done;
         }
     }
 }
 
-fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn() + Send + Sync>) {
+/// 等待特定事件,逾時或收到退出旗標時回傳 false。
+fn wait_for(m: &Mpv, want: i32, total: Duration, quit: &AtomicBool) -> bool {
+    wait_for_loop(total, quit, |slice| {
+        let ev = m.wait_event(slice);
+        match ev.event_id {
+            id if id == want => Some(true),
+            mpv::EV_SHUTDOWN => Some(false),
+            mpv::EV_END_FILE => {
+                // 載入失敗時會收到 end-file(reason = error)
+                let err = !ev.data.is_null() && unsafe { (*(ev.data as *const mpv::EventEndFile)).reason == mpv::END_REASON_ERROR };
+                if want == mpv::EV_FILE_LOADED || err { Some(false) } else { None }
+            }
+            _ => None,
+        }
+    })
+}
+
+fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn() + Send + Sync>, quit: Arc<AtomicBool>) {
     let mut width = THUMB_W;
     let mut hw_on = false; // 目前這個檔案已啟用硬解
     let mut mpv: Option<Mpv> = None;
@@ -222,7 +236,10 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
         if !loaded {
             let res = if p.is_stream() { m.command(&["loadfile", &p.path, "replace", "-1", &p.opts]) } else { m.command(&["loadfile", &p.path]) };
             let timeout = Duration::from_secs(if p.is_stream() { 15 } else { 8 });
-            if res.is_err() || !wait_for(m, mpv::EV_FILE_LOADED, timeout) {
+            if res.is_err() || !wait_for(m, mpv::EV_FILE_LOADED, timeout, &quit) {
+                if quit.load(Ordering::Acquire) {
+                    return;
+                }
                 dead = true;
                 continue;
             }
@@ -238,7 +255,10 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
         if m.command(&["seek", &ts, "absolute+keyframes"]).is_err() {
             continue;
         }
-        wait_for(m, mpv::EV_PLAYBACK_RESTART, Duration::from_secs(if p.is_stream() { 6 } else { 3 }));
+        wait_for(m, mpv::EV_PLAYBACK_RESTART, Duration::from_secs(if p.is_stream() { 6 } else { 3 }), &quit);
+        if quit.load(Ordering::Acquire) {
+            return;
+        }
         match m.screenshot_raw() {
             Ok((w, h, rgba)) => {
                 if tx.send(Thumb { secs: t, w, h, rgba }).is_err() {
@@ -255,5 +275,40 @@ fn worker(api: Arc<Api>, rx: Receiver<Cmd>, tx: Sender<Thumb>, wake: Arc<dyn Fn(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_aborts_immediately_when_quit_set() {
+        let quit = AtomicBool::new(true);
+        let mut polls = 0usize;
+        let t0 = std::time::Instant::now();
+        let ok = wait_for_loop(Duration::from_secs(15), &quit, |_| {
+            polls += 1;
+            None
+        });
+        assert!(!ok);
+        assert_eq!(polls, 0);
+        assert!(t0.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn wait_for_aborts_promptly_when_quit_signaled_mid_wait() {
+        let quit = AtomicBool::new(false);
+        let mut polls = 0usize;
+        let t0 = std::time::Instant::now();
+        let ok = wait_for_loop(Duration::from_secs(15), &quit, |slice| {
+            assert!(slice <= 0.25);
+            polls += 1;
+            quit.store(true, Ordering::Release);
+            None
+        });
+        assert!(!ok);
+        assert_eq!(polls, 1);
+        assert!(t0.elapsed() < Duration::from_millis(100));
     }
 }
