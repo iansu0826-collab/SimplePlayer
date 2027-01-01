@@ -143,6 +143,10 @@ impl StallTracker {
         self.last_seek_at = Some(now);
     }
 
+    pub fn has_sought(&self) -> bool {
+        self.last_seek_at.is_some()
+    }
+
     /// `paused-for-cache` 變化時呼叫。若剛剛開始一次計入統計的新停頓,回傳 `true`。
     pub fn on_buffering(&mut self, buffering: bool, now: Instant, pos: f64) -> bool {
         if buffering {

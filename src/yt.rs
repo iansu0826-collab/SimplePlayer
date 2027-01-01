@@ -197,7 +197,7 @@ impl App {
             return; // 只對匯入的 YouTube 清單做
         }
         let format = self.ytdl_fmt();
-        let next = self.next_index();
+        let next = self.next_auto_index();
         let window: Vec<PathBuf> = [Some(self.idx), next, self.idx.checked_sub(1)].into_iter().flatten().filter_map(|i| self.playlist.get(i).cloned()).collect();
         // 不在範圍內、太舊、畫質設定改了、用過失敗的:停掉並刪檔
         let before = self.yt_prefetch.len();
@@ -371,7 +371,7 @@ impl App {
                 self.yt_fail_streak = 0;
             }
         }
-        let next = self.next_index().and_then(|i| self.playlist.get(i)).cloned();
+        let next = self.next_auto_index().and_then(|i| self.playlist.get(i)).cloned();
         let want = matches!(self.settings.end_action.as_str(), "next" | "loop_all")
             && !self.sleep.end_of_file()
             && self.st.loaded
@@ -395,7 +395,11 @@ impl App {
         let mut opts = self.direct_opts(&next, &d);
         // 下一部自己的開始位置與自動選軌(這些選項在 mpv 自己接到下一部時就要生效);
         // 已靠 prefetch-playlist 提前緩衝,關閉 cache-pause-initial 避免換曲瞬間卡在 core-idle 不動
-        let start = self.resume.get(&next.to_string_lossy()).filter(|s| *s > 5.0).map(|s| format!("{s:.3}")).unwrap_or_else(|| "none".into());
+        let start = if self.play_tab_remembers_progress() {
+            "none".into()
+        } else {
+            self.resume.get(&next.to_string_lossy()).filter(|s| *s > 5.0).map(|s| format!("{s:.3}")).unwrap_or_else(|| "none".into())
+        };
         opts.push_str(&format!(",start={start},aid=auto,sid=auto,cache-pause-initial=no"));
         // mpv 自己接到下一部時會用 af 選項重建濾鏡:即時調整過的等化器要先寫回選項
         self.refresh_af_if_stale();
@@ -415,8 +419,9 @@ impl App {
         let requested = std::mem::take(&mut self.mpv_next_requested);
         dbg_t(&format!("mpv next: started ({})", if requested { "user" } else { "auto" }));
         if !requested {
-            // mpv 播完自己接下去:清單的位置跟著往下
-            let at = self.next_index().filter(|&i| self.playlist[i] == next);
+            // mpv 播完自己接下去:先把剛播完的那一首記為已播,再把清單位置跟著往下
+            self.mark_current_played();
+            let at = self.next_auto_index().filter(|&i| self.playlist[i] == next);
             match at.or_else(|| self.playlist.iter().position(|p| *p == next)) {
                 Some(i) => self.idx = i,
                 None => {
@@ -446,6 +451,7 @@ impl App {
         }
         self.yt_fail_streak += 1;
         self.yt_ok_secs = 0;
+        dbg_t(&format!("yt_skip_failed: {} (streak={}, errors={:?})", cur.display(), self.yt_fail_streak, self.last_errors));
         self.osd(tf!("無法播放,已跳過:{}", "Can't play, skipped: {}", clip_text(&title, 60)));
         self.play_index(next);
         true

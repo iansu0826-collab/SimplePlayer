@@ -775,10 +775,18 @@ struct App {
     audio_stall: netstat::TrackStall,
     /// 最近一次 FILE_LOADED 的時間、當下位置與換曲啟動自動喚醒次數(防呆:避免自動接下一首時卡在 core-idle / 殘留 pause)
     loaded_at: Option<Instant>,
+    /// 本檔 FILE_LOADED 的時間與起始秒數(偵測 EDL !delay_open 失敗瞬間跳到片尾的假 EOF)
+    file_loaded_at: Option<Instant>,
+    file_start_pos: f64,
     start_kick_pos: f64,
     start_kick_count: u8,
     /// 下一次 loadfile 的開始位置(秒數或 "none"),以 per-file 選項帶給 mpv
     load_start: String,
+    /// 目前 mpv 正在播放的 playlist_entry_id(比對 EV_END_FILE,過濾上一首殘留的錯誤事件)
+    cur_entry_id: Option<i64>,
+    /// YouTube 清單歌曲開檔失敗後的自動重試次數與下次重試時間
+    yt_open_retries: u8,
+    yt_open_retry_due: Option<(PathBuf, Instant)>,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
     yt_prefetch_used: Option<PathBuf>,
     /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
@@ -1283,9 +1291,14 @@ impl App {
             video_stall: Default::default(),
             audio_stall: Default::default(),
             loaded_at: None,
+            file_loaded_at: None,
+            file_start_pos: 0.0,
             start_kick_pos: 0.0,
             start_kick_count: 0,
             load_start: "none".into(),
+            cur_entry_id: None,
+            yt_open_retries: 0,
+            yt_open_retry_due: None,
             yt_prefetch_used: None,
             vcodec: String::new(),
             stream_retry: None,

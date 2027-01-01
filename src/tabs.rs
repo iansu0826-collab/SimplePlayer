@@ -30,6 +30,17 @@ pub struct SortDone {
     pub sorted: Vec<PathBuf>,
 }
 
+/// YouTube 播放清單同步時的排序方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtSyncOrder {
+    /// 保留本機順序,新歌依 YouTube 清單中的位置插入
+    #[default]
+    InsertByPosition,
+    /// 完全依 YouTube 清單最新順序排列
+    Remote,
+}
+
 pub struct Tab {
     pub name: String,
     /// 使用者自己改過名字:之後開新檔案不再自動命名
@@ -41,9 +52,13 @@ pub struct Tab {
     pub idx: usize,
     /// 一起看:鏡像主持人清單的分頁(不存檔;找不到的本機檔案以「只有檔名」的相對路徑佔位)
     pub wt: bool,
-    /// 已經播放過的項目(清單裡顯示標記;設定「記憶播放紀錄」時隨清單保存)
+    /// 已經播放過的項目(清單裡顯示標記;開啟「記憶播放進度」時隨清單保存)
     pub played: std::collections::HashSet<PathBuf>,
-    /// 目前這一項(idx)上次播到的位置(秒)
+    /// 此清單獨立設定:是否記憶已播歌曲(開啟時只記曲目、不記單首秒數,點選歌曲一律從頭播放)
+    pub remember_progress: bool,
+    /// 此清單獨立設定:自動播放時是否跳過已播過的歌曲(僅 remember_progress 開啟時生效)
+    pub skip_played: bool,
+    /// 目前這一項(idx)上次播到的位置(秒;remember_progress 開啟時不使用)
     pub last_pos: f64,
     /// 排序 / 手動調整之前的原始順序(「恢復原始排序」用)
     pub orig: Option<Vec<PathBuf>>,
@@ -51,6 +66,8 @@ pub struct Tab {
     pub yt_list: Option<(String, bool)>,
     /// 開啟時自動同步最新內容
     pub yt_sync: bool,
+    /// 同步時的排序方式
+    pub yt_sync_order: YtSyncOrder,
     /// 上次同步的時間(不存檔)
     pub last_sync: Option<Instant>,
 }
@@ -66,10 +83,13 @@ impl Tab {
             idx: 0,
             wt: false,
             played: Default::default(),
+            remember_progress: false,
+            skip_played: false,
             last_pos: 0.0,
             orig: None,
             yt_list: None,
             yt_sync: false,
+            yt_sync_order: YtSyncOrder::default(),
             last_sync: None,
         }
     }
@@ -97,18 +117,58 @@ pub(crate) fn restore_order(items: &[PathBuf], orig: &[PathBuf]) -> Vec<PathBuf>
 }
 
 /// YouTube 同步:遠端清單 `remote`(順序即最新順序)併進本機清單。
-/// 本機順序保留;遠端已經沒有的項目移除;新增的接在最後。回傳 (新清單, 新增數, 移除數)
-pub(crate) fn merge_sync(items: &[PathBuf], remote: &[PathBuf]) -> (Vec<PathBuf>, usize, usize) {
+/// - `YtSyncOrder::Remote`:直接依遠端順序排列
+/// - `YtSyncOrder::InsertByPosition`:保留既有項目的本機順序,移除遠端已沒有的項目,
+///   新加入的項目依其在遠端的位置插入(排在所有舊曲之前就插最上面、最後就接最底下、中間則接在前一首舊曲之後)
+///
+/// 回傳 (新清單, 新增數, 移除數)
+pub(crate) fn merge_sync(items: &[PathBuf], remote: &[PathBuf], order: YtSyncOrder) -> (Vec<PathBuf>, usize, usize) {
     let rset: std::collections::HashSet<&PathBuf> = remote.iter().collect();
     let mut out: Vec<PathBuf> = items.iter().filter(|p| rset.contains(*p)).cloned().collect();
     let removed = items.len() - out.len();
     let have: std::collections::HashSet<PathBuf> = out.iter().cloned().collect();
-    let mut added = 0;
-    for p in remote {
-        if !have.contains(p) {
-            out.push(p.clone());
-            added += 1;
+    if order == YtSyncOrder::Remote {
+        let added = remote.iter().filter(|p| !have.contains(*p)).count();
+        return (remote.to_vec(), added, removed);
+    }
+    if out.is_empty() {
+        return (remote.to_vec(), remote.len(), removed);
+    }
+    let last_existing = remote.iter().rposition(|p| have.contains(p)).unwrap_or(0);
+    let mut added = 0usize;
+    let mut seen_new: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut anchor: Option<&PathBuf> = None;
+    let mut i = 0usize;
+    while i < remote.len() {
+        if have.contains(&remote[i]) {
+            anchor = Some(&remote[i]);
+            i += 1;
+            continue;
         }
+        // 收集這一段連續的新歌(依遠端順序維持相對排列)
+        let mut run = Vec::new();
+        let mut j = i;
+        while j < remote.len() && !have.contains(&remote[j]) {
+            if seen_new.insert(remote[j].clone()) {
+                run.push(remote[j].clone());
+            }
+            j += 1;
+        }
+        added += run.len();
+        if !run.is_empty() {
+            if anchor.is_none() {
+                // 位於遠端所有既有項目之前(例如網頁版加在最上面)→ 插到最前面
+                out.splice(0..0, run);
+            } else if i > last_existing {
+                // 位於遠端所有既有項目之後 → 接在最後面
+                out.extend(run);
+            } else if let Some(pos) = anchor.and_then(|a| out.iter().position(|x| x == a)) {
+                out.splice(pos + 1..pos + 1, run);
+            } else {
+                out.extend(run);
+            }
+        }
+        i = j;
     }
     (out, added, removed)
 }
@@ -124,8 +184,10 @@ struct FileTab {
     /// YouTube watch 網址 → 標題
     titles: Vec<(String, String)>,
     idx: usize,
-    /// 播放紀錄:已播放的項目、目前項目的播放位置
+    /// 播放紀錄:已播放的項目、目前項目的播放位置、各清單獨立記憶進度與自動跳過已播設定
     played: Vec<String>,
+    remember_progress: Option<bool>,
+    skip_played: bool,
     pos: f64,
     /// 原始順序(排序前)
     orig: Vec<String>,
@@ -133,6 +195,7 @@ struct FileTab {
     yt_list: String,
     yt_music: bool,
     yt_sync: bool,
+    yt_sync_order: YtSyncOrder,
     /// 沒有勾選保存的分頁(只出現在重新啟動交接檔與 last_playlist.json)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unsaved: bool,
@@ -225,16 +288,22 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
             idx,
             wt: false,
             played: Default::default(),
+            remember_progress: false,
+            skip_played: false,
             last_pos: 0.0,
             orig: None,
             yt_list: None,
             yt_sync: false,
+            yt_sync_order: YtSyncOrder::default(),
             last_sync: None,
         };
         // 播放紀錄:只留清單裡的項目
         let in_list: std::collections::HashSet<&PathBuf> = tab.items.iter().collect();
         tab.played = ft.played.iter().take(MAX_ITEMS).map(PathBuf::from).filter(|p| in_list.contains(p)).collect();
-        tab.last_pos = if ft.pos.is_finite() && ft.pos > 0.0 && ft.pos < 86_400.0 * 7.0 { ft.pos } else { 0.0 };
+        // 舊檔沒有 remember_progress 欄位時,若原本就有已播紀錄則推斷為開啟,否則關閉
+        tab.remember_progress = ft.remember_progress.unwrap_or(!tab.played.is_empty());
+        tab.skip_played = ft.skip_played && tab.remember_progress;
+        tab.last_pos = if !tab.remember_progress && ft.pos.is_finite() && ft.pos > 0.0 && ft.pos < 86_400.0 * 7.0 { ft.pos } else { 0.0 };
         if !ft.orig.is_empty() {
             let o: Vec<PathBuf> = ft.orig.iter().filter(|s| valid_item(s)).take(MAX_ITEMS).map(PathBuf::from).collect();
             if !o.is_empty() {
@@ -244,6 +313,7 @@ pub(crate) fn parse_file(text: &str) -> (Vec<Tab>, usize) {
         if ytlist::valid_list_id(&ft.yt_list) {
             tab.yt_list = Some((ft.yt_list.clone(), ft.yt_music));
             tab.yt_sync = ft.yt_sync;
+            tab.yt_sync_order = ft.yt_sync_order;
         }
         tabs.push(tab);
     }
@@ -279,12 +349,15 @@ fn to_file(tabs: &[&Tab], active: usize, keep_history: bool) -> FileData {
                 items: t.items.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
                 titles: t.titles.iter().map(|(p, s)| (p.to_string_lossy().into_owned(), s.clone())).collect(),
                 idx: t.idx,
-                played: if keep_history { t.played.iter().filter(|p| in_list.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
-                pos: if keep_history { t.last_pos } else { 0.0 },
+                played: if t.remember_progress { t.played.iter().filter(|p| in_list.contains(p)).map(|p| p.to_string_lossy().into_owned()).collect() } else { Vec::new() },
+                remember_progress: Some(t.remember_progress),
+                skip_played: t.skip_played && t.remember_progress,
+                pos: if t.remember_progress || !keep_history { 0.0 } else { t.last_pos },
                 orig: t.orig.as_ref().map(|o| o.iter().map(|p| p.to_string_lossy().into_owned()).collect()).unwrap_or_default(),
                 yt_list: t.yt_list.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
                 yt_music: t.yt_list.as_ref().is_some_and(|(_, m)| *m),
                 yt_sync: t.yt_sync && t.yt_list.is_some(),
+                yt_sync_order: t.yt_sync_order,
                 unsaved: !t.saved,
             })
             .collect(),
@@ -472,8 +545,10 @@ impl App {
             }
             t.idx = self.idx;
             t.titles = self.yt_titles.clone();
-            // 目前這一項的播放位置(正在播的就是 idx 那一項才記)
-            if self.st.loaded && self.st.dur > 0.0 && self.cur_path.is_some() && self.cur_path.as_ref() == self.playlist.get(self.idx) {
+            // 目前這一項的播放位置(正在播的就是 idx 那一項才記;開啟「記憶播放進度」時不記單首秒數)
+            if t.remember_progress {
+                t.last_pos = 0.0;
+            } else if self.st.loaded && self.st.dur > 0.0 && self.cur_path.is_some() && self.cur_path.as_ref() == self.playlist.get(self.idx) {
                 t.last_pos = if self.st.pos > 5.0 && self.st.pos < self.st.dur - 10.0 { self.st.pos } else { 0.0 };
             }
         }
@@ -583,9 +658,32 @@ impl App {
         }
     }
 
-    /// 播放紀錄:播了 10 秒以上(或看完九成)的項目記為「已播放」;保存的分頁會定期存目前位置
+    /// 播放中的分頁是否開啟「記憶播放進度」(只記已播曲目,不記單首秒數)
+    pub(crate) fn play_tab_remembers_progress(&self) -> bool {
+        self.tabs.get(self.play_tab).is_some_and(|t| t.remember_progress)
+    }
+
+    /// 播放中的分頁是否開啟「自動播放跳過已播歌曲」
+    pub(crate) fn play_tab_skips_played(&self) -> bool {
+        self.tabs.get(self.play_tab).is_some_and(|t| t.remember_progress && t.skip_played)
+    }
+
+    /// 播完目前這一首時補記為「已播放」(短於 10 秒的曲目也要算已播)
+    pub(crate) fn mark_current_played(&mut self) {
+        let Some(cur) = self.cur_path.clone() else { return };
+        if self.playlist.get(self.idx) != Some(&cur) {
+            return;
+        }
+        let Some(t) = self.tabs.get_mut(self.play_tab) else { return };
+        if t.remember_progress && t.played.insert(cur) && t.saved {
+            self.tabs_dirty = Some(Instant::now());
+        }
+    }
+
+    /// 播放紀錄:開啟「記憶播放進度」的清單,播了 10 秒以上(或看完九成)記為「已播放」;
+    /// 未開啟「記憶播放進度」但全域 pl_history 開啟的保存分頁,維持定期存目前位置
     fn track_played(&mut self) {
-        if !self.settings.pl_history || !self.st.loaded || self.st.dur <= 0.0 {
+        if !self.st.loaded || self.st.dur <= 0.0 {
             return;
         }
         let Some(cur) = self.cur_path.clone() else { return };
@@ -593,8 +691,14 @@ impl App {
             return;
         }
         let Some(t) = self.tabs.get_mut(self.play_tab) else { return };
-        if (self.st.pos >= 10.0 || self.st.pos >= self.st.dur * 0.9) && t.played.insert(cur) && t.saved {
-            self.tabs_dirty = Some(Instant::now());
+        if t.remember_progress {
+            if (self.st.pos >= 10.0 || self.st.pos >= self.st.dur * 0.9) && t.played.insert(cur) && t.saved {
+                self.tabs_dirty = Some(Instant::now());
+            }
+            return;
+        }
+        if !self.settings.pl_history {
+            return;
         }
         // 保存的分頁:播放中每 30 秒存一次位置(關閉程式時也會存)
         static LAST_POS_SAVE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -608,18 +712,45 @@ impl App {
         }
     }
 
-    /// 開啟這一項時,清單記住的播放位置(只用一次;只有保存的清單還原後的那一項)
+    /// 開啟這一項時,清單記住的播放位置(只用一次;開啟「記憶播放進度」的清單一律從頭播,回傳 None)
     pub(crate) fn take_tab_pos(&mut self, path: &Path) -> Option<f64> {
-        if !self.settings.pl_history {
+        let t = self.tabs.get_mut(self.play_tab)?;
+        if t.remember_progress || !self.settings.pl_history {
             return None;
         }
-        let t = self.tabs.get_mut(self.play_tab)?;
         if t.last_pos > 5.0 && t.items.get(t.idx).map(|p| p.as_path()) == Some(path) {
             let v = t.last_pos;
             t.last_pos = 0.0;
             return Some(v);
         }
         None
+    }
+
+    pub(crate) fn set_tab_remember_progress(&mut self, tab: usize, on: bool) {
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.remember_progress = on;
+            if on {
+                t.last_pos = 0.0;
+            }
+            if t.saved {
+                self.tabs_dirty = Some(Instant::now());
+            }
+            if tab == self.play_tab {
+                self.start_prefetch_next();
+            }
+        }
+    }
+
+    pub(crate) fn set_tab_skip_played(&mut self, tab: usize, on: bool) {
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.skip_played = on;
+            if t.saved {
+                self.tabs_dirty = Some(Instant::now());
+            }
+            if tab == self.play_tab {
+                self.start_prefetch_next();
+            }
+        }
     }
 
     /// 清除目前正在看的分頁的播放紀錄
@@ -630,6 +761,9 @@ impl App {
             if t.saved {
                 self.tabs_dirty = Some(Instant::now());
             }
+            if tab == self.play_tab {
+                self.start_prefetch_next();
+            }
             self.osd(t!("已清除播放紀錄", "Play history cleared"));
         }
     }
@@ -639,9 +773,12 @@ impl App {
         if let Some(t) = self.tabs.get_mut(self.play_tab) {
             t.orig = None;
             t.played.clear();
+            t.remember_progress = false;
+            t.skip_played = false;
             t.last_pos = 0.0;
             t.yt_list = None;
             t.yt_sync = false;
+            t.yt_sync_order = YtSyncOrder::default();
         }
     }
 
@@ -728,7 +865,7 @@ impl App {
         }
     }
 
-    /// 同步結果:遠端沒有的項目移除、新增的接在最後,本機順序保留;原始順序更新成遠端的順序
+    /// 同步結果:依分頁的 `yt_sync_order` 合併遠端清單;原始順序更新成遠端的順序
     pub(crate) fn apply_yt_sync(&mut self, r: ytlist::Fetched) {
         if r.partial {
             return; // 第一頁:等完整清單
@@ -746,11 +883,13 @@ impl App {
         let remote: Vec<PathBuf> = r.entries.iter().map(|e| PathBuf::from(r.list.watch(&e.id))).collect();
         let playing = tab == self.play_tab;
         let items: Vec<PathBuf> = if playing { self.playlist.clone() } else { self.tabs[tab].items.clone() };
-        let (merged, added, removed) = merge_sync(&items, &remote);
+        let order = self.tabs[tab].yt_sync_order;
+        let (merged, added, removed) = merge_sync(&items, &remote, order);
+        let reordered = merged != items;
         let titles: HashMap<PathBuf, String> = r.entries.iter().map(|e| (PathBuf::from(r.list.watch(&e.id)), e.title.clone())).collect();
-        dbg_t(&format!("yt sync done: +{added} -{removed} (remote {})", remote.len()));
+        dbg_t(&format!("yt sync done ({order:?}): +{added} -{removed} reordered={reordered} (remote {})", remote.len()));
         self.tabs[tab].orig = Some(remote);
-        if added > 0 || removed > 0 {
+        if added > 0 || removed > 0 || reordered {
             if playing {
                 let cur = self.cur_path.clone().filter(|c| merged.contains(c)).or_else(|| self.playlist.get(self.idx).cloned());
                 self.playlist = merged;
@@ -768,7 +907,11 @@ impl App {
             if self.tabs[tab].saved {
                 self.tabs_dirty = Some(Instant::now());
             }
-            self.osd(tf!("已同步:新增 {added} 部、移除 {removed} 部", "Synced: {added} added, {removed} removed"));
+            if added > 0 || removed > 0 {
+                self.osd(tf!("已同步:新增 {added} 部、移除 {removed} 部", "Synced: {added} added, {removed} removed"));
+            } else {
+                self.osd(t!("已依 YouTube 順序更新清單", "Playlist order synced with YouTube"));
+            }
         } else {
             // 標題可能改了
             if playing {
@@ -1251,14 +1394,28 @@ mod tests {
     }
 
     #[test]
-    fn sync_merge_keeps_local_order() {
+    fn sync_merge_modes() {
         let p = |s: &str| PathBuf::from(s);
+        // 1) InsertByPosition:新歌加在遠端最上面 → 插到最上面,本機既有順序保留
         let items = vec![p("c"), p("a"), p("x"), p("b")];
-        let remote = vec![p("a"), p("b"), p("c"), p("n1"), p("n2")];
-        let (m, add, rem) = merge_sync(&items, &remote);
+        let remote = vec![p("top1"), p("top2"), p("a"), p("mid"), p("b"), p("c"), p("end")];
+        let (m, add, rem) = merge_sync(&items, &remote, YtSyncOrder::InsertByPosition);
+        assert_eq!(m, vec![p("top1"), p("top2"), p("c"), p("a"), p("mid"), p("b"), p("end")]);
+        assert_eq!((add, rem), (4, 1));
+        // 新歌全在最後面時接在最後
+        let remote_end = vec![p("a"), p("b"), p("c"), p("n1"), p("n2")];
+        let (m, add, rem) = merge_sync(&items, &remote_end, YtSyncOrder::InsertByPosition);
         assert_eq!(m, vec![p("c"), p("a"), p("b"), p("n1"), p("n2")]);
         assert_eq!((add, rem), (2, 1));
-        assert_eq!(merge_sync(&remote, &remote), (remote.clone(), 0, 0));
+        assert_eq!(merge_sync(&remote_end, &remote_end, YtSyncOrder::InsertByPosition), (remote_end.clone(), 0, 0));
+        // 2) Remote:完全依 YouTube 最新順序排列(含純調整順序)
+        let (m, add, rem) = merge_sync(&items, &remote, YtSyncOrder::Remote);
+        assert_eq!(m, remote);
+        assert_eq!((add, rem), (4, 1));
+        let reordered = vec![p("b"), p("c"), p("a")];
+        let (m, add, rem) = merge_sync(&[p("a"), p("b"), p("c")], &reordered, YtSyncOrder::Remote);
+        assert_eq!(m, reordered);
+        assert_eq!((add, rem), (0, 0));
     }
 
     #[test]
@@ -1267,24 +1424,35 @@ mod tests {
         let mut t = Tab::new("A".into());
         t.saved = true;
         t.items = vec![mk("1"), mk("2")];
+        t.remember_progress = true;
+        t.skip_played = true;
         t.played.insert(mk("1"));
         t.played.insert(mk("gone")); // 不在清單裡:不保存
-        t.last_pos = 123.5;
+        t.last_pos = 123.5; // 開啟記憶進度時不保存單首秒數
         t.idx = 1;
         t.orig = Some(vec![mk("2"), mk("1")]);
         t.yt_list = Some(("PLabcdefghij".into(), true));
         t.yt_sync = true;
+        t.yt_sync_order = YtSyncOrder::Remote;
         let text = serde_json::to_string(&to_file(&[&t], 0, true)).unwrap();
         let (back, _) = parse_file(&text);
         let b = &back[0];
+        assert!(b.remember_progress && b.skip_played);
         assert_eq!(b.played.len(), 1);
-        assert_eq!(b.last_pos, 123.5);
+        assert_eq!(b.last_pos, 0.0);
         assert_eq!(b.orig.as_ref().unwrap().len(), 2);
         assert_eq!(b.yt_list, Some(("PLabcdefghij".into(), true)));
         assert!(b.yt_sync);
-        // 關閉「記憶播放紀錄」:不保存
-        let off = serde_json::to_string(&to_file(&[&t], 0, false)).unwrap();
+        assert_eq!(b.yt_sync_order, YtSyncOrder::Remote);
+        // 關閉該清單的「記憶播放進度」:不保存 played,但一般影片清單仍可保存 pos
+        t.remember_progress = false;
+        let off = serde_json::to_string(&to_file(&[&t], 0, true)).unwrap();
         let (back, _) = parse_file(&off);
-        assert!(back[0].played.is_empty() && back[0].last_pos == 0.0);
+        assert!(!back[0].remember_progress && !back[0].skip_played && back[0].played.is_empty());
+        assert_eq!(back[0].last_pos, 123.5);
+        // 舊格式沒有 remember_progress 欄位:有 played 時自動推斷為開啟
+        let legacy = r#"{"version":1,"active":0,"tabs":[{"name":"Old","items":["C:\\v\\1.mp4"],"played":["C:\\v\\1.mp4"]}]}"#;
+        let (back, _) = parse_file(legacy);
+        assert!(back[0].remember_progress && back[0].played.len() == 1);
     }
 }

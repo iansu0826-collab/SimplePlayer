@@ -188,6 +188,9 @@ impl App {
 
     pub(crate) fn save_resume(&mut self) {
         self.record_history();
+        if self.play_tab_remembers_progress() {
+            return;
+        }
         if let Some(p) = &self.cur_path {
             let ps = p.to_string_lossy().into_owned();
             if self.st.loaded && self.st.dur > 30.0 && self.st.pos > 5.0 && self.st.pos < self.st.dur - 10.0 && !crate::sites::is_live_url(&ps) {

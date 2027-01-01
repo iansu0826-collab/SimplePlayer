@@ -62,8 +62,12 @@ pub(crate) enum TabAction {
     RestoreOrder(usize),
     /// 清除播放紀錄
     ClearPlayed(usize),
-    /// YouTube 清單:設定自動同步 / 立即同步
+    /// 此清單獨立設定:記憶播放進度 / 自動播放跳過已播歌曲
+    RememberProgress(usize, bool),
+    SkipPlayed(usize, bool),
+    /// YouTube 清單:設定自動同步 / 同步排序方式 / 立即同步
     YtSync(usize, bool),
+    YtSyncOrder(usize, crate::tabs::YtSyncOrder),
     YtSyncNow(usize),
 }
 
@@ -513,12 +517,22 @@ impl App {
             TabAction::Sort(k) => self.sort_view_tab(k),
             TabAction::RestoreOrder(i) => self.restore_original_order(i),
             TabAction::ClearPlayed(i) => self.clear_played(i),
+            TabAction::RememberProgress(i, on) => self.set_tab_remember_progress(i, on),
+            TabAction::SkipPlayed(i, on) => self.set_tab_skip_played(i, on),
             TabAction::YtSync(i, on) => {
                 if let Some(t) = self.tabs.get_mut(i) {
                     t.yt_sync = on;
                     if on {
                         t.last_sync = None; // 馬上同步一次
                     }
+                    if t.saved {
+                        self.tabs_dirty = Some(Instant::now());
+                    }
+                }
+            }
+            TabAction::YtSyncOrder(i, order) => {
+                if let Some(t) = self.tabs.get_mut(i) {
+                    t.yt_sync_order = order;
                     if t.saved {
                         self.tabs_dirty = Some(Instant::now());
                     }
@@ -911,6 +925,36 @@ impl App {
                 ui.spinner();
             }
             let vt = self.view_tab;
+            // 各清單獨立「記憶播放進度」設定(僅記已播曲目,不記單首秒數;支援自動跳過已播與手動清除)
+            if let Some(t) = self.tabs.get(vt).filter(|t| !t.wt) {
+                let (mut rem, mut skip, played_n, total_n) = (t.remember_progress, t.skip_played, t.played.len(), if vt == self.play_tab { self.playlist.len() } else { t.items.len() });
+                let prog_lbl = if rem {
+                    tf!("進度 {played_n}/{total_n}", "Progress {played_n}/{total_n}")
+                } else {
+                    t!("進度", "Progress").to_string()
+                };
+                ui.menu_button(prog_lbl, |ui| {
+                    if ui
+                        .checkbox(&mut rem, t!("記憶播放進度(僅記已播曲目)", "Remember progress (played tracks only)"))
+                        .on_hover_text(t!("記錄已播過的項目並標示打勾,但不記錄單首秒數(再次選擇一律從頭播放)", "Marks played items without saving per-track timestamps (re-selecting always starts from 0:00)"))
+                        .changed()
+                    {
+                        tab_act = Some(TabAction::RememberProgress(vt, rem));
+                    }
+                    if ui
+                        .add_enabled(rem, egui::Checkbox::new(&mut skip, t!("自動播放跳過已播歌曲", "Skip played tracks on autoplay")))
+                        .on_hover_text(t!("播完自動接下一首時跳過已播項目;清單循環且全部播完時自動重設", "Skips played items when auto-advancing; resets on repeat-all once everything is played"))
+                        .changed()
+                    {
+                        tab_act = Some(TabAction::SkipPlayed(vt, skip));
+                    }
+                    ui.separator();
+                    if ui.add_enabled(played_n > 0, egui::Button::new(t!("清除已播紀錄", "Clear played history"))).clicked() {
+                        tab_act = Some(TabAction::ClearPlayed(vt));
+                        ui.close();
+                    }
+                });
+            }
             let mut saved = self.tabs.get(vt).map(|t| t.saved).unwrap_or(false);
             let primary = crate::is_primary();
             let hint = if primary {
@@ -921,21 +965,39 @@ impl App {
             if ui.add_enabled(primary, egui::Checkbox::new(&mut saved, t!("保存", "Save"))).on_hover_text(hint).on_disabled_hover_text(hint).changed() {
                 tab_act = Some(TabAction::Save(vt, saved));
             }
-            // YouTube / YouTube Music 清單:自動同步最新內容
+            // YouTube / YouTube Music 清單:自動同步、排序方式與立即同步
             if let Some(t) = self.tabs.get(vt).filter(|t| t.yt_list.is_some()) {
-                let mut sync = t.yt_sync;
-                let busy = self.yt_sync_job.is_some();
-                if ui
-                    .checkbox(&mut sync, t!("同步", "Sync"))
-                    .on_hover_text(t!("開啟清單時自動從 YouTube 同步最新內容(新增的影片加在最後、已移除的從清單拿掉)", "Sync with YouTube when the list is opened (new videos are added at the end, removed ones are dropped)"))
-                    .changed()
-                {
-                    tab_act = Some(TabAction::YtSync(vt, sync));
-                }
+                let (mut sync, order, busy) = (t.yt_sync, t.yt_sync_order, self.yt_sync_job.is_some());
+                ui.menu_button(if sync { t!("同步(自動)", "Sync (auto)") } else { t!("同步", "Sync") }, |ui| {
+                    if ui
+                        .checkbox(&mut sync, t!("自動同步", "Auto-sync"))
+                        .on_hover_text(t!("開啟清單時自動從 YouTube 同步最新內容", "Automatically sync with YouTube when this playlist is opened"))
+                        .changed()
+                    {
+                        tab_act = Some(TabAction::YtSync(vt, sync));
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(t!("同步排序方式", "Sync order")).small().weak());
+                    if ui
+                        .radio(order == crate::tabs::YtSyncOrder::InsertByPosition, t!("保留本機順序,新歌依位置插入", "Keep local order, insert new at position"))
+                        .clicked()
+                    {
+                        tab_act = Some(TabAction::YtSyncOrder(vt, crate::tabs::YtSyncOrder::InsertByPosition));
+                    }
+                    if ui
+                        .radio(order == crate::tabs::YtSyncOrder::Remote, t!("完全依 YouTube 順序排列", "Match YouTube order"))
+                        .clicked()
+                    {
+                        tab_act = Some(TabAction::YtSyncOrder(vt, crate::tabs::YtSyncOrder::Remote));
+                    }
+                    ui.separator();
+                    if ui.add_enabled(!busy, egui::Button::new(t!("立即同步", "Sync now"))).clicked() {
+                        tab_act = Some(TabAction::YtSyncNow(vt));
+                        ui.close();
+                    }
+                });
                 if busy {
                     ui.spinner();
-                } else if ui.small_button(t!("立即同步", "Sync now")).clicked() {
-                    tab_act = Some(TabAction::YtSyncNow(vt));
                 }
             }
         });
@@ -1032,7 +1094,7 @@ impl App {
                                 .unwrap_or_else(|| p.to_string_lossy().into_owned()),
                         };
                         let is_cur = Some(i) == cur;
-                        let played = self.settings.pl_history && !is_cur && self.tabs.get(self.view_tab).is_some_and(|t| t.played.contains(p));
+                        let played = !is_cur && self.tabs.get(self.view_tab).is_some_and(|t| t.remember_progress && t.played.contains(p));
                         let is_sel = self.pl_selected.contains(&i);
                         let missing = wt_tab && crate::together::is_placeholder(p);
                         let is_url = is_url_path(p);

@@ -21,6 +21,63 @@ fn next_index(idx: usize, len: usize, end_action: &str) -> Option<usize> {
     }
 }
 
+/// 自動播放跳過已播歌曲:從 `idx + 1` 往後找第一首未播項目;`loop_all` 時繞回 `0..idx` 繼續找
+pub(crate) fn next_unplayed_index(idx: usize, len: usize, end_action: &str, mut is_played: impl FnMut(usize) -> bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    for i in (idx + 1)..len {
+        if !is_played(i) {
+            return Some(i);
+        }
+    }
+    if end_action == "loop_all" {
+        for i in 0..idx.min(len) {
+            if !is_played(i) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// `music.youtube.com/watch?v=<id>` 交給 mpv 的 ytdl_hook 時統一用 `www.youtube.com/watch?v=<id>`
+/// (和背景預先解析一致;程式內的 cur_path / 清單仍維持 music.youtube.com 以保留音樂畫面)
+pub(crate) fn yt_load_url(path: &Path) -> String {
+    if let Some(id) = path
+        .to_str()
+        .and_then(|s| s.strip_prefix("https://music.youtube.com/watch?v="))
+        .filter(|id| crate::ytlist::valid_video_id(id))
+    {
+        return crate::ytlist::watch_url(id);
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// 判斷 EV_END_FILE 是否為上一首(已取代)殘留在 mpv 事件佇列的過期事件
+pub(crate) fn is_stale_end_file(cur_entry_id: Option<i64>, ev_entry_id: i64) -> bool {
+    match cur_entry_id {
+        None => true,
+        Some(cur) => ev_entry_id != 0 && ev_entry_id != cur,
+    }
+}
+
+/// 網址播放、知道影片長度且停在離結尾 3 秒以上,或是剛載入還沒拿到長度就在 1 秒前就觸發 EOF → 串流中斷 / 過早 EOF,不是真的播完
+pub(crate) fn is_stream_interrupted(is_url: bool, loaded: bool, pos: f64, dur: f64) -> bool {
+    is_url && loaded && ((dur <= 0.0 && pos < 1.0) || (dur > 10.0 && pos < dur - 3.0))
+}
+
+/// 偵測 EDL(`!delay_open` + `length=dur`)在開檔當下串流失敗造成的假 EOF:
+/// mpv 不會報 END_REASON_ERROR,而是瞬間把 time-pos 跳到 duration 並送出 eof-reached=yes。
+/// 若未曾手動跳轉、且依載入後經過時間與播放速度根本不可能播完整首歌 → 一定是假 EOF。
+pub(crate) fn is_premature_edl_eof(is_url: bool, loaded: bool, dur: f64, start_pos: f64, elapsed_secs: f64, speed: f64, has_sought: bool) -> bool {
+    if !is_url || !loaded || dur <= 10.0 || has_sought {
+        return false;
+    }
+    let max_possible = elapsed_secs.max(0.0) * speed.max(1.0) + 5.0;
+    start_pos + max_possible < dur
+}
+
 /// 單檔循環(`loop`)由 mpv 的 loop-file 處理,不會走到這裡
 fn eof_step(idx: usize, len: usize, end_action: &str) -> EofStep {
     match (end_action, next_index(idx, len, end_action)) {
@@ -59,6 +116,8 @@ impl App {
         let Some(path) = self.playlist.get(self.idx).cloned() else { return };
         // 換了一部:旋轉 / 裁切回到原狀(同一部串流重連時保留);字幕速度校正只適用於原本那部
         if self.cur_path.as_ref() != Some(&path) {
+            self.yt_open_retries = 0;
+            self.yt_open_retry_due = None;
             self.reset_transform();
             if self.sync.speed != 0.0 && self.sync.speed != 1.0 {
                 self.mpv.set_f64("sub-speed", 1.0);
@@ -74,19 +133,23 @@ impl App {
         self.reload_target_pos = None;
         let ps = path.to_string_lossy().into_owned();
         let mut resumed = None;
-        if let Some(sec) = self.resume.get(&ps) {
-            if sec > 5.0 {
-                self.load_start = format!("{sec:.3}");
-                resumed = Some(sec);
+        // 開啟「記憶播放進度」的清單只記已播曲目,不記錄也不套用單首秒數(每次選歌都從 00:00 開始)
+        if !self.play_tab_remembers_progress() {
+            if let Some(sec) = self.resume.get(&ps) {
+                if sec > 5.0 {
+                    self.load_start = format!("{sec:.3}");
+                    resumed = Some(sec);
+                }
+            }
+            if resumed.is_none() {
+                // 清單還原後的那一項:接著上次的位置
+                if let Some(sec) = self.take_tab_pos(&path) {
+                    self.load_start = format!("{sec:.3}");
+                    resumed = Some(sec);
+                }
             }
         }
-        if resumed.is_none() {
-            // 清單還原後的那一項:接著上次的位置
-            if let Some(sec) = self.take_tab_pos(&path) {
-                self.load_start = format!("{sec:.3}");
-                resumed = Some(sec);
-            }
-        }
+        self.file_start_pos = resumed.unwrap_or(0.0);
         if resumed.is_none() {
             // 前一部的續播位置或串流重連的位置(開啟失敗時不會被清掉)不能帶到這一部
             self.load_start = "none".into();
@@ -132,9 +195,11 @@ impl App {
         // aid=auto,sid=auto,不再於 EV_START_FILE 瞬間同步重設以免打斷音訊管線初始化
         let auto_advanced = self.advancing.take().as_ref() == Some(&path);
         self.loaded_at = None;
+        self.file_loaded_at = None;
         self.start_kick_count = 0;
         self.start_kick_pos = 0.0;
         if !auto_advanced {
+            self.cur_entry_id = None;
             self.mpv.set_str("aid", "auto");
             self.mpv.set_str("sid", "auto");
         }
@@ -148,7 +213,9 @@ impl App {
         if auto_advanced {
             // mpv 已經自己接到這部(排好的下一部):不必再開
         } else if self.mpv_next.as_ref() == Some(&path) {
-            // 下一部已經排進 mpv 的清單(串流可能已經開好):直接切過去
+            // 下一部已經排進 mpv 的清單(串流可能已經開好):直接切過去;
+            // 先記下 yt_prefetch_used,若切換當下失敗才能正確回退成一般 ytdl_hook 重開
+            self.yt_prefetch_used = Some(path.clone());
             self.mpv_next_requested = true;
             self.mpv.command_async(&["playlist-next", "force"]);
         } else if let Err(e) = self.loadfile(&path) {
@@ -223,6 +290,7 @@ impl App {
                 dbg_t(&format!("loadfile url (fakeyt q={eff}): {actual}"));
                 return self.mpv.command(&["loadfile", &actual, "replace", "-1", &opts]);
             }
+            let open_url = yt_load_url(path);
             match self.prefetch_plan(path) {
                 Some(features::LoadPlan::Direct { url, opts, subs }) => {
                     dbg_t("loadfile url (prefetched, direct)");
@@ -231,10 +299,11 @@ impl App {
                 }
                 Some(features::LoadPlan::Hook(opts)) => {
                     dbg_t("loadfile url (prefetched, via yt-dlp)");
-                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &format!("{opts},{start}")])
+                    self.mpv.command(&["loadfile", &open_url, "replace", "-1", &format!("{opts},{start}")])
                 }
                 None => {
-                    dbg_t("loadfile url (prefetched: false)");
+                    let fallback_client = self.yt_open_retries >= 2 && features::is_youtube(path);
+                    dbg_t(&format!("loadfile url (prefetched: false, retry={}, fallback_client={fallback_client})", self.yt_open_retries));
                     // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
                     let mut opts = format!(
                         "access-references=yes,{},stream-lavf-o={},{start}",
@@ -243,24 +312,31 @@ impl App {
                     );
                     self.bili_cookie_used = false;
                     self.yt_cookie_used = false;
+                    let raw_base = if fallback_client { features::ytdl_raw_base_with_args(None) } else { features::ytdl_raw_base() };
                     if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
                         if let Some(c) = features::bili_cookie_opt(&self.settings) {
-                            let raw = format!("{},{c}", features::ytdl_raw_base());
+                            let raw = format!("{raw_base},{c}");
                             opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
                             dbg_t("loadfile: bilibili with login cookies");
                             self.bili_cookie_used = true;
                         }
                     }
                     // YouTube:有設定登入狀態時帶給 yt-dlp(YouTube 要求「確認你不是機器人」時);只用在 YouTube 網址
-                    if features::is_youtube(path) && !self.yt_cookie_failed {
-                        if let Some(c) = features::yt_cookies(&self.settings) {
-                            let raw = format!("{},{}", features::ytdl_raw_base(), c.raw_opt());
-                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
-                            dbg_t("loadfile: youtube with login cookies");
-                            self.yt_cookie_used = true;
+                    if features::is_youtube(path) {
+                        if !self.yt_cookie_failed {
+                            if let Some(c) = features::yt_cookies(&self.settings) {
+                                let raw = format!("{raw_base},{}", c.raw_opt());
+                                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                                dbg_t("loadfile: youtube with login cookies");
+                                self.yt_cookie_used = true;
+                            } else if fallback_client {
+                                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
+                            }
+                        } else if fallback_client {
+                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
                         }
                     }
-                    self.mpv.command(&["loadfile", &ps, "replace", "-1", &opts])
+                    self.mpv.command(&["loadfile", &open_url, "replace", "-1", &opts])
                 }
             }
         } else {
@@ -278,6 +354,18 @@ impl App {
     /// 清單的下一部(整份清單循環時,最後一部的下一部是第一部)
     pub(crate) fn next_index(&self) -> Option<usize> {
         next_index(self.idx, self.playlist.len(), &self.settings.end_action)
+    }
+
+    /// 自動播放(播完接下一首、預先解析、預排 mpv_next)用的下一部:開啟「自動播放跳過已播歌曲」時略過已播項目
+    pub(crate) fn next_auto_index(&self) -> Option<usize> {
+        if self.play_tab_skips_played() {
+            let played = self.tabs.get(self.play_tab).map(|t| &t.played);
+            next_unplayed_index(self.idx, self.playlist.len(), &self.settings.end_action, |i| {
+                played.is_some_and(|set| set.contains(&self.playlist[i]))
+            })
+        } else {
+            self.next_index()
+        }
     }
 
     pub(crate) fn next_file(&mut self) {
@@ -464,6 +552,30 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn on_eof(&mut self) {
+        // EDL(!delay_open)開檔瞬間失敗:mpv 會把 time-pos 跳到 duration 並送 eof-reached=yes。
+        // 先攔截這種物理上不可能播完的假 EOF,避免誤判成播完而靜悄悄跳下一首
+        if self.premature_edl_eof() {
+            let elapsed = self.file_loaded_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+            dbg_t(&format!(
+                "premature EDL EOF detected ({elapsed:.2}s after load, pos={:.1}/{:.1}, prefetch_used={})",
+                self.st.pos,
+                self.st.dur,
+                self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path
+            ));
+            self.st.pos = self.file_start_pos;
+            if self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path {
+                if let Some(p) = self.yt_prefetch_used.take() {
+                    self.prefetch_mark_bad(&p);
+                }
+                self.load_current();
+                return;
+            }
+            if self.retry_stream() {
+                return;
+            }
+            self.on_stream_retries_exhausted();
+            return;
+        }
         // 網址播放在還沒播完的地方就「結束」:串流中斷(例如 YouTube 回 HTTP 403、網路斷線、網址過期)。
         // mpv 會把它當成播完,keep-open 又讓畫面停在那裡,使用者看不到任何錯誤;改成自動重連
         if self.stream_interrupted() {
@@ -474,12 +586,38 @@ impl App {
             return;
         }
         self.yt_fail_streak = 0;
+        self.mark_current_played();
         // 睡眠定時「播完這部」:暫停或關閉,不接著播下一部
         if self.sleep_on_eof() {
             return;
         }
         // 一起看(加入的人):不自己接下一部,跟著主持人
         if self.wt_on_eof() {
+            return;
+        }
+        if self.play_tab_skips_played() && matches!(self.settings.end_action.as_str(), "next" | "loop_all") {
+            if let Some(i) = self.next_auto_index() {
+                self.play_index(i);
+            } else if self.settings.end_action == "loop_all" {
+                // 全部歌曲皆已播過且為清單循環:自動清除已播紀錄並重新循環
+                if let Some(t) = self.tabs.get_mut(self.play_tab) {
+                    t.played.clear();
+                    if t.saved {
+                        self.tabs_dirty = Some(Instant::now());
+                    }
+                }
+                self.osd(t!("清單已全部播完,重設進度並重新循環", "All tracks played; resetting progress for next loop"));
+                if self.playlist.len() <= 1 {
+                    let _ = self.mpv.command(&["seek", "0", "absolute+exact"]);
+                    self.mpv.set_flag("pause", false);
+                    self.st.pos = 0.0;
+                    self.st.paused = false;
+                } else {
+                    self.play_index(0);
+                }
+            } else {
+                self.osd(t!("清單中的項目皆已播過", "All items in this playlist have been played"));
+            }
             return;
         }
         match eof_step(self.idx, self.playlist.len(), &self.settings.end_action) {
@@ -644,10 +782,17 @@ impl App {
         }
     }
 
-    /// 網址播放、知道影片長度,而且停在離結尾 3 秒以上的地方 → 串流中斷,不是真的播完
+    /// 網址播放時判斷是否為串流中斷(不是真的播完)
     pub(crate) fn stream_interrupted(&self) -> bool {
         let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
-        url && self.st.loaded && self.st.dur > 10.0 && self.st.pos < self.st.dur - 3.0
+        is_stream_interrupted(url, self.st.loaded, self.st.pos, self.st.dur)
+    }
+
+    /// 網址播放時判斷是否為 EDL 剛開檔就瞬間跳到片尾的假 EOF
+    pub(crate) fn premature_edl_eof(&self) -> bool {
+        let url = self.cur_path.as_deref().map(is_url_path).unwrap_or(false);
+        let Some(elapsed) = self.file_loaded_at.map(|t| t.elapsed().as_secs_f64()) else { return false };
+        is_premature_edl_eof(url, self.st.loaded, self.st.dur, self.file_start_pos, elapsed, self.st.speed, self.net.stalls.has_sought())
     }
 
     /// 排程從中斷的位置退避重新載入(第 1/2/3 次分別等 2/6/15 秒)。
@@ -682,6 +827,7 @@ impl App {
 
     /// 取消等待中的串流重連排程(使用者按播放 / 換片時)
     pub(crate) fn cancel_stream_retry(&mut self, why: &str) {
+        self.yt_open_retry_due = None;
         if self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
             dbg_t(&format!("stream retry cancelled ({why})"));
             self.stream_retry = None;
@@ -689,8 +835,42 @@ impl App {
         }
     }
 
+    /// YouTube 清單歌曲開檔失敗時先短暫退避重試(最多 2 次:第 1 次改用標準 ytdl_hook,第 2 次改用 yt-dlp 預設用戶端),
+    /// 避免暫時性解析延遲 / 403 就直接跳歌。回傳 true 表示已排程重試。
+    pub(crate) fn schedule_yt_open_retry(&mut self) -> bool {
+        const MAX_YT_OPEN_RETRIES: u8 = 2;
+        let Some(cur) = self.cur_path.clone() else { return false };
+        if !self.yt_titles.contains_key(&cur) || self.yt_open_retries >= MAX_YT_OPEN_RETRIES {
+            return false;
+        }
+        self.yt_open_retries += 1;
+        let n = self.yt_open_retries;
+        self.prefetch_mark_bad(&cur);
+        self.yt_open_retry_due = Some((cur, Instant::now() + Duration::from_millis(1500)));
+        dbg_t(&format!("yt open failed, scheduling retry {n}/{MAX_YT_OPEN_RETRIES} in 1.5s; last_errors={:?}", self.last_errors));
+        self.osd(tf!("載入失敗,正在重試…({n}/{MAX_YT_OPEN_RETRIES})", "Loading failed, retrying… ({n}/{MAX_YT_OPEN_RETRIES})"));
+        true
+    }
+
     /// 每格檢查退避排程是否到時(開檔失敗後 `st.loaded == false` 時也要能觸發)
     pub(crate) fn retry_tick(&mut self, ctx: &egui::Context) {
+        if self.yt_open_retry_due.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            if self.yt_open_retry_due.as_ref().is_some_and(|(_, due)| Instant::now() >= *due) {
+                let (path, _) = self.yt_open_retry_due.take().unwrap();
+                if self.cur_path.as_ref() == Some(&path) {
+                    dbg_t(&format!("yt open retry {} executing for {}", self.yt_open_retries, path.display()));
+                    self.cur_entry_id = None;
+                    self.st.loaded = false;
+                    self.last_errors.clear();
+                    if let Err(e) = self.loadfile(&path) {
+                        self.error = Some(format!("{}\n\n{}", path.display(), e));
+                    }
+                    self.mpv.set_flag("pause", false);
+                    self.st.paused = false;
+                }
+            }
+        }
         if self.stream_retry.as_ref().is_some_and(|r| r.due.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -828,5 +1008,71 @@ mod repeat_tests {
         assert_eq!(next_repeat("loop_all"), "loop");
         assert_eq!(next_repeat("loop"), "next");
         assert_eq!(next_repeat("stop"), "loop_all");
+    }
+
+    #[test]
+    fn next_unplayed_skips_played_and_wraps() {
+        // [0:played, 1:unplayed, 2:played, 3:unplayed]
+        let played = [true, false, true, false];
+        assert_eq!(next_unplayed_index(0, 4, "next", |i| played[i]), Some(1));
+        assert_eq!(next_unplayed_index(1, 4, "next", |i| played[i]), Some(3));
+        // 最後一首後面沒有未播項目:next 停止,loop_all 繞回 0..idx 找未播(索引 1)
+        assert_eq!(next_unplayed_index(3, 4, "next", |i| played[i]), None);
+        assert_eq!(next_unplayed_index(3, 4, "loop_all", |i| played[i]), Some(1));
+        // 全部都播過:回傳 None(由 on_eof 依模式停止或重設循環)
+        assert_eq!(next_unplayed_index(1, 4, "loop_all", |_| true), None);
+        assert_eq!(next_unplayed_index(0, 0, "loop_all", |_| false), None);
+    }
+
+    #[test]
+    fn yt_load_url_normalizes_music_watch() {
+        assert_eq!(
+            yt_load_url(Path::new("https://music.youtube.com/watch?v=dQw4w9WgXcQ")),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+        // 非法 ID 或一般網址原樣保留
+        assert_eq!(
+            yt_load_url(Path::new("https://music.youtube.com/watch?v=bad")),
+            "https://music.youtube.com/watch?v=bad"
+        );
+        assert_eq!(
+            yt_load_url(Path::new("https://www.youtube.com/watch?v=dQw4w9WgXcQ")),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+    }
+
+    #[test]
+    fn stale_end_file_detection() {
+        assert!(is_stale_end_file(None, 5));
+        assert!(is_stale_end_file(Some(6), 5));
+        assert!(!is_stale_end_file(Some(6), 6));
+        assert!(!is_stale_end_file(Some(6), 0));
+    }
+
+    #[test]
+    fn premature_eof_without_duration_counts_as_interrupted() {
+        // 剛載入還沒拿到 duration 就觸發 EOF:視為串流中斷(自動重連),不能當成播完跳歌
+        assert!(is_stream_interrupted(true, true, 0.0, 0.0));
+        assert!(is_stream_interrupted(true, true, 12.0, 200.0));
+        // 正常播到結尾
+        assert!(!is_stream_interrupted(true, true, 198.5, 200.0));
+        // 本機檔案不視為串流中斷
+        assert!(!is_stream_interrupted(false, true, 0.0, 0.0));
+    }
+
+    #[test]
+    fn premature_edl_eof_catches_instant_jump_to_end() {
+        // 4 分鐘的歌剛載入 0.22 秒就跳到片尾:必為假 EOF
+        assert!(is_premature_edl_eof(true, true, 249.0, 0.0, 0.22, 1.0, false));
+        // 正常播滿 249 秒:不是假 EOF
+        assert!(!is_premature_edl_eof(true, true, 249.0, 0.0, 249.0, 1.0, false));
+        // 2 倍速播滿 125 秒:不是假 EOF
+        assert!(!is_premature_edl_eof(true, true, 249.0, 0.0, 125.0, 2.0, false));
+        // 從 230 秒續播 19 秒到結尾:不是假 EOF
+        assert!(!is_premature_edl_eof(true, true, 249.0, 230.0, 19.0, 1.0, false));
+        // 使用者手動拉到片尾:不是假 EOF
+        assert!(!is_premature_edl_eof(true, true, 249.0, 0.0, 1.0, 1.0, true));
+        // 本機檔案:不是假 EOF
+        assert!(!is_premature_edl_eof(false, true, 249.0, 0.0, 0.2, 1.0, false));
     }
 }

@@ -152,6 +152,11 @@ pub fn yt_extractor_args() -> String {
 
 /// 傳給 yt-dlp 的固定參數(mpv 的 ytdl-raw-options,key=value 清單)。
 pub fn ytdl_raw_base() -> String {
+    ytdl_raw_base_with_args(Some(&yt_extractor_args()))
+}
+
+/// 同 `ytdl_raw_base`,但可略過自訂 `extractor-args`(重試時退回 yt-dlp 內建預設用戶端)
+pub fn ytdl_raw_base_with_args(extractor_args: Option<&str>) -> String {
     let js = match tool_path("deno") {
         // yt-dlp 需要 JavaScript 執行環境才能完整支援 YouTube
         Some(p) => format!("js-runtimes={}", mpv_escape(&format!("deno:{}", p.display()))),
@@ -160,7 +165,10 @@ pub fn ytdl_raw_base() -> String {
         None => "no-js-runtimes=".to_string(),
     };
     // 自動字幕(含 YouTube 的機器翻譯)也要;語言清單含逗號,用 mpv 的 %長度% 跳脫
-    format!("{js},write-auto-subs=,sub-langs={},extractor-args={}", mpv_escape(YT_SUB_LANGS), mpv_escape(&yt_extractor_args()))
+    match extractor_args {
+        Some(ea) => format!("{js},write-auto-subs=,sub-langs={},extractor-args={}", mpv_escape(YT_SUB_LANGS), mpv_escape(ea)),
+        None => format!("{js},write-auto-subs=,sub-langs={}", mpv_escape(YT_SUB_LANGS)),
+    }
 }
 
 /// 與執行檔同資料夾的工具(deno.exe、yt-dlp)。

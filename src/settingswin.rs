@@ -1153,8 +1153,8 @@ impl App {
             ui.separator();
             if toggle_row(
                 ui,
-                t!("記憶播放清單的播放紀錄", "Remember playlist play history"),
-                t!("保存的清單重新開啟後,標示播過的項目,並從上次的位置接著播", "Saved playlists keep their played marks and resume from the last position"),
+                t!("保存清單時記憶上次播放位置", "Remember last playback position for saved playlists"),
+                t!("保存的清單重新開啟後從上次的秒數接著播(若在清單個別開啟「記憶播放進度」,則只記已播曲目、一律從頭播放)", "Saved playlists resume from the last timestamp (playlists with per-list 'Remember progress' enabled only track played items and always start from 0:00)"),
                 &mut self.settings.pl_history,
                 def.pl_history,
             ) {

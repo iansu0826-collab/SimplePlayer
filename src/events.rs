@@ -22,6 +22,10 @@ impl App {
             match id {
                 mpv::EV_NONE | mpv::EV_SHUTDOWN => break,
                 mpv::EV_START_FILE => {
+                    if !data.is_null() {
+                        let sf = unsafe { &*(data as *const mpv::EventStartFile) };
+                        self.cur_entry_id = Some(sf.playlist_entry_id);
+                    }
                     // 排好的下一部被 mpv 接上了(播完自動接,或按了「下一部」)
                     if self.mpv_next.is_some() {
                         if let Some(pos) = self.mpv.get_i64("playlist-pos") {
@@ -31,11 +35,15 @@ impl App {
                 }
                 mpv::EV_FILE_LOADED => {
                     dbg_t("FILE_LOADED");
+                    self.yt_open_retries = 0;
+                    self.yt_open_retry_due = None;
                     // 非同步:這時 mpv 核心正在初始化解碼器,同步呼叫會卡住 UI 與第一個畫面。
                     // 音軌、章節由 track-list / chapter-list 的屬性變更事件帶入。
                     self.mpv.set_str_async("start", "none");
                     self.st.loaded = true;
-                    self.loaded_at = Some(Instant::now());
+                    let now = Instant::now();
+                    self.loaded_at = Some(now);
+                    self.file_loaded_at = Some(now);
                     self.start_kick_pos = self.st.pos;
                     self.start_kick_count = 0;
                     // 若前一首因 keep-open=yes 留下殘留 pause,在非暫停狀態下強制解除
@@ -128,7 +136,12 @@ impl App {
                 mpv::EV_END_FILE => {
                     if !data.is_null() {
                         let ef = unsafe { &*(data as *const mpv::EventEndFile) };
-                        if ef.reason == mpv::END_REASON_ERROR && self.retry_after_open_failure() {
+                        if playback::is_stale_end_file(self.cur_entry_id, ef.playlist_entry_id) {
+                            dbg_t(&format!(
+                                "ignoring stale EV_END_FILE (reason={}, entry={}, cur={:?})",
+                                ef.reason, ef.playlist_entry_id, self.cur_entry_id
+                            ));
+                        } else if ef.reason == mpv::END_REASON_ERROR && self.retry_after_open_failure() {
                             // 串流中斷後的重開又失敗:已在 retry_after_open_failure 處理
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path {
                             // 用預先解析的結果開失敗(例如串流網址已失效):改用一般方式重開一次
@@ -157,6 +170,8 @@ impl App {
                             } else {
                                 t!("使用 YouTube 登入狀態開啟失敗,已改用未登入播放", "Opening with the YouTube sign-in state failed; playing signed out")
                             });
+                        } else if ef.reason == mpv::END_REASON_ERROR && self.schedule_yt_open_retry() {
+                            // YouTube 清單歌曲首次開檔失敗:先退避重試再決定是否跳歌
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_skip_failed() {
                             // YouTube 清單裡的影片無法播放(私人、地區限制等):已自動跳到下一部
                         } else if ef.reason == mpv::END_REASON_ERROR {
@@ -308,7 +323,14 @@ impl App {
                             }
                             ("sub-delay", mpv::FMT_DOUBLE) => self.sub_delay = *(ev.data as *const f64),
                             ("audio-delay", mpv::FMT_DOUBLE) => self.audio_delay = *(ev.data as *const f64),
-                            ("eof-reached", mpv::FMT_FLAG) if *(ev.data as *const i32) != 0 => self.on_eof(),
+                            ("eof-reached", mpv::FMT_FLAG) if *(ev.data as *const i32) != 0 => {
+                                if !self.st.loaded {
+                                    dbg_t("ignoring stale eof-reached while not loaded");
+                                } else {
+                                    dbg_t(&format!("eof-reached: pos={:.2} dur={:.2}", self.st.pos, self.st.dur));
+                                    self.on_eof();
+                                }
+                            }
                             _ => {}
                         }
                     }
