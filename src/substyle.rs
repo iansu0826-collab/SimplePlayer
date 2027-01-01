@@ -140,6 +140,9 @@ fn estimate_lines(text: &str, s: &SubStyle, scale: f32, aspect: f32) -> u32 {
             })
             .sum();
         n += ((w / avail).ceil() as u32).max(1);
+        if n >= 6 {
+            break;
+        }
     }
     n.clamp(1, 6)
 }

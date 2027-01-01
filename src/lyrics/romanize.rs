@@ -228,13 +228,35 @@ pub fn translate_lyrics(lines: &[String], lang: &str, backend: &LyricsTranslator
     Ok(out)
 }
 
+/// 依行數與字元上限分批,避免百分比編碼後(特別是中日韓文字)超過網址長度限制
+fn chunk_lines(lines: &[String]) -> Vec<&[String]> {
+    const MAX_LINES: usize = 25;
+    const MAX_CHARS: usize = 400;
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < lines.len() {
+        let mut end = start;
+        let mut chars = 0usize;
+        while end < lines.len() && end - start < MAX_LINES {
+            let len = lines[end].chars().count() + usize::from(end > start);
+            if end > start && chars + len > MAX_CHARS {
+                break;
+            }
+            chars += len;
+            end += 1;
+        }
+        chunks.push(&lines[start..end]);
+        start = end;
+    }
+    chunks
+}
+
 /// 使用公開翻譯介面(與 Better Lyrics 相同的 translate.googleapis.com/translate_a/single 端點)批次翻譯歌詞
 fn google_free_translate(lines: &[String], lang: &str) -> Result<Vec<String>, String> {
     let agent = crate::util::agent(Duration::from_secs(20));
     let sl = if lang.is_empty() { "auto" } else { lang };
     let mut out = Vec::with_capacity(lines.len());
-    // 每批合併最多 25 行(避免網址過長)
-    for chunk in lines.chunks(25) {
+    for chunk in chunk_lines(lines) {
         let joined = chunk.join("\n");
         let mut resp = agent
             .get("https://translate.googleapis.com/translate_a/single")
@@ -297,5 +319,22 @@ mod tests {
     fn skips_latin_and_chinese() {
         assert_eq!(romanize_line("Never gonna give you up"), "");
         assert_eq!(romanize_line("塞納河畔 左岸的咖啡"), "");
+    }
+
+    #[test]
+    fn chunks_by_line_and_char_budget() {
+        let short: Vec<String> = (0..30).map(|_| "abc".into()).collect();
+        let c = chunk_lines(&short);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].len(), c[1].len()), (25, 5));
+
+        let long: Vec<String> = (0..5).map(|_| "あ".repeat(250)).collect();
+        let c = chunk_lines(&long);
+        assert_eq!(c.len(), 5);
+
+        let huge = vec!["あ".repeat(500), "い".into()];
+        let c = chunk_lines(&huge);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].len(), c[1].len()), (1, 1));
     }
 }

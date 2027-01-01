@@ -117,7 +117,8 @@ impl App {
     /// 偵錯:每秒印出濾鏡輸出的瞬間響度(-120 以下 = 沒有聲音)
     /// 偵錯(SP_DEBUG_IP):每秒印出 mpv 的畫面同步 / 插幀狀態
     pub(crate) fn ip_debug_tick(&mut self) {
-        if std::env::var_os("SP_DEBUG_IP").is_none() || !self.st.loaded || self.ip_debug_last.elapsed() < Duration::from_secs(1) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("SP_DEBUG_IP").is_some()) || !self.st.loaded || self.ip_debug_last.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.ip_debug_last = Instant::now();
@@ -140,7 +141,8 @@ impl App {
     }
 
     pub(crate) fn af_debug_tick(&mut self) {
-        if std::env::var_os("SP_DEBUG_AF").is_none() || !self.st.loaded {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("SP_DEBUG_AF").is_some()) || !self.st.loaded {
             return;
         }
         if self.af_debug_last.elapsed() < Duration::from_secs(1) {

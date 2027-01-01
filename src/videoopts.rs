@@ -97,7 +97,9 @@ impl App {
         if tm != self.settings.tone_mapping || peak != self.settings.target_peak || cp != cp_before {
             self.settings.tone_mapping = tm;
             self.settings.target_peak = peak;
-            self.settings.hdr_compute_peak = if cp { "yes" } else { "auto" }.into();
+            if cp != cp_before {
+                self.settings.hdr_compute_peak = if cp { "yes" } else { "auto" }.into();
+            }
             changed = true;
         }
         ui.separator();

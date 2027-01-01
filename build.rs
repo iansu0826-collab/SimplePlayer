@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=icon.ico");
     // 內嵌 exe 圖示(Windows)。失敗不影響編譯,只是 exe 沒有圖示。
     #[cfg(windows)]
     {

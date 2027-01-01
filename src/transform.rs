@@ -44,7 +44,8 @@ fn line_black(px: impl Iterator<Item = [u8; 3]>, n: usize) -> bool {
 
 /// 偵測黑邊。回傳要保留的範圍(座標為偶數);沒有黑邊、或畫面太暗無法判斷時回傳 Err(原因)。
 pub fn detect_bars(w: usize, h: usize, rgba: &[u8]) -> Result<Crop, &'static str> {
-    if w < 16 || h < 16 || rgba.len() < w * h * 4 {
+    let need = w.checked_mul(h).and_then(|n| n.checked_mul(4));
+    if w < 16 || h < 16 || need.is_none_or(|n| rgba.len() < n) {
         return Err(t!("畫面尺寸異常", "Unexpected frame size"));
     }
     let px = |x: usize, y: usize| {
@@ -306,5 +307,12 @@ mod tests {
         assert!(valid_aspect("-1"));
         assert!(valid_aspect("16:9"));
         assert!(!valid_aspect("lavfi"));
+    }
+
+    #[test]
+    fn detect_bars_overflow() {
+        assert!(detect_bars(usize::MAX, 16, &[0; 64]).is_err());
+        assert!(detect_bars(16, usize::MAX, &[0; 64]).is_err());
+        assert!(detect_bars(usize::MAX / 2, 16, &[0; 64]).is_err());
     }
 }

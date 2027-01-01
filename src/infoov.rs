@@ -70,6 +70,8 @@ impl App {
         self.info.last = None;
         self.info.cpu_prev = None;
         self.info.cpu_pct = None;
+        self.info.frames = 0;
+        self.info.fps_t0 = None;
     }
 
     /// 讀取要顯示的資訊(顯示中每 0.5 秒一次)

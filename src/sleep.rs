@@ -17,6 +17,7 @@ pub struct SleepState {
     pub mode: Option<SleepMode>,
     /// 音量淡出中:開始淡出前的音量
     pub(crate) fade_from: Option<f64>,
+    fade_last: Option<(Instant, f64)>,
 }
 
 /// 選單上的預設分鐘數
@@ -103,6 +104,7 @@ impl App {
     }
 
     fn sleep_restore_volume(&mut self) {
+        self.sleep.fade_last = None;
         if let Some(v) = self.sleep.fade_from.take() {
             self.mpv.set_f64("volume", v);
             self.st.volume = v;
@@ -119,7 +121,15 @@ impl App {
         }
         if self.settings.sleep_fade && remaining < FADE_SECS && self.st.loaded && !self.st.paused {
             let base = *self.sleep.fade_from.get_or_insert(self.st.volume);
-            self.mpv.set_f64("volume", base * fade_ratio(remaining));
+            let vol = base * fade_ratio(remaining);
+            let send = match self.sleep.fade_last {
+                Some((t, last_v)) => (vol - last_v).abs() >= 0.5 || t.elapsed() >= Duration::from_millis(200),
+                None => true,
+            };
+            if send {
+                self.mpv.set_f64("volume", vol);
+                self.sleep.fade_last = Some((Instant::now(), vol));
+            }
             ctx.request_repaint_after(Duration::from_millis(200));
         } else {
             // 淡出中被暫停:先恢復音量
