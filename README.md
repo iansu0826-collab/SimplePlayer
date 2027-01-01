@@ -17,10 +17,10 @@
 
 把整個資料夾放在 Windows 上,**雙擊 `build.bat`**。它會依序:
 
-1. 沒有 Rust 就用 rustup 自動安裝,並更新 stable。
+1. 沒有 Rust 就用 rustup 自動安裝(下載 `rustup-init.exe` 時比對官方 SHA-256),並更新 stable。
 2. 檢查 Visual Studio C++ Build Tools(Rust 連結需要),沒有就用 winget 安裝(約 2~4 GB,需同意系統授權視窗)。
 3. 自動下載 libmpv(`libmpv-2.dll`,來源為 GitHub 上的 mpv-winbuild 發行版,用官方 GitHub 的 7zr 解壓;所有下載的檔案都要符合 GitHub 公布的 SHA-256,沒有公布就不使用)。
-4. 自動下載 ANGLE(`libEGL.dll`、`libGLESv2.dll`,取自 Electron 官方發行檔,約 110 MB 下載只保留 2 個檔案;失敗時會嘗試從已安裝的 VS Code 複製)。
+4. 自動下載 ANGLE(`libEGL.dll`、`libGLESv2.dll`,取自 Electron 官方發行檔,約 110 MB 下載只保留 2 個檔案,驗證 GitHub 公布的 SHA-256)。
 5. 詢問是否下載 YouTube 支援:`yt-dlp`(官方免解壓版,放在 `yt-dlp` 資料夾;比單一執行檔版每次啟動快約 1 秒)與 `deno.exe`(yt-dlp 需要 Deno 這個 JavaScript 執行環境才能完整支援 YouTube),約 140 MB;30 秒內沒回應會自動下載。
 6. `cargo build --release`,並把 `SimplePlayer.exe` 與上述檔案放到 `dist\SimplePlayer\`。
 
@@ -259,7 +259,7 @@ SimplePlayer.exe [影片或資料夾...]
 
 ## 設定與資料
 
-設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`、`bookmarks.json`、`history.json`;最近播放的未保存清單在 `last_playlist.json`,清除播放記錄或續播記錄時一併刪除)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json` 與 `resume.json` 以「重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,並用跨程式的鎖避免同時寫入;`playlists.json` 只由第一個視窗寫入。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
+設定、續播記錄與保存的播放清單存在 `%APPDATA%\SimplePlayer\`(`settings.json`、`resume.json`、`playlists.json`、`bookmarks.json`、`history.json`、`lyrics_choice.json`;最近播放的未保存清單在 `last_playlist.json`,清除播放記錄或續播記錄時一併刪除)。`playlists.json` 讀回時每個項目都會檢查:只接受白名單協定的網址或絕對路徑(`lavfi://` 等特殊協定、相對路徑會被丟掉),並限制分頁數、筆數、名稱長度與檔案大小(32MB)。設定視窗的「進階」分頁可「清除續播記錄」。多個播放器同時開著時,`settings.json`、`resume.json`、`history.json`、`bookmarks.json` 與 `lyrics_choice.json` 以「鎖定 → 重新讀取 → 合併本視窗的變更 → 寫回」的方式存檔,鎖定逾時時中止寫入並保留變更重試,損壞的 `bookmarks.json` 不會被清空覆寫;`playlists.json` 只由第一個視窗寫入。字幕快取(`%LOCALAPPDATA%\SimplePlayer\sub-cache\` 與 `subs\`)於啟動時清理超過 30 天或超過 256 MiB 總上限的舊檔。Bilibili / YouTube 登入若使用 cookies.txt,設定裡只記錄檔案路徑;這個檔案等於登入憑證,請放在只有自己能存取的地方,不要放進專案資料夾。讀取時會驗證格式與範圍,損毀的檔案會回到預設值。
 
 首頁、最近播放與播放清單的縮圖存在 `%LOCALAPPDATA%\SimplePlayer\thumbs\`,只有播放過的影片才會產生。刪除某筆記錄或「清除全部」時,縮圖會一起刪除;關閉「記錄」後不再保存。
 
@@ -282,7 +282,7 @@ mpv 編譯好的 shader 快取在 `%LOCALAPPDATA%\SimplePlayer\shader-cache\`(�
 - **預先解析的結果檔**:存在 `%LOCALAPPDATA%\SimplePlayer\yt-prefetch\`(檔名含播放器的 PID 與驗證過的影片 ID),內容必須是同一部影片才採用。檔案含有綁定本機 IP 的串流網址,用完、切換、正常結束時就刪除;異常結束留下的,下次啟動時清掉。每次啟動的 yt-dlp 放在自己的 Windows Job Object 裡,取消、結束或播放器當掉時連同子行程一起結束,不會留在背景執行。
 - **來自影片檔的文字**(章節、音軌標題)截斷長度;截圖與複製畫面有尺寸上限(約 7000 萬像素)。
 - **設定檔 / 續播記錄**:超過 2MB 視為損毀;每個值都檢查型別與範圍,不合格就回到預設值。
-- **編譯腳本**:所有下載都走 HTTPS;GitHub 發行檔會比對 GitHub 公布的 SHA-256。
+- **編譯腳本**:所有下載都走 HTTPS;GitHub 發行檔比對 GitHub 公布的 SHA-256,`rustup-init.exe` 比對官方 `.sha256`。
 - 影片解碼由 libmpv / FFmpeg 負責,這是最大的攻擊面:請定期在「偏好設定 → 進階 → 播放核心」檢查更新(或刪除 `libs\libmpv-2.dll` 後重新執行 build.bat),不要開啟來路不明的影片。程式內更新只從 GitHub 的 HTTPS 下載、比對 GitHub 公布的 SHA-256(沒有公布就不更新),換上前先確認新的 DLL 能載入。
 
 ## 已知限制

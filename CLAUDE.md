@@ -52,7 +52,7 @@ python tools/perf.py start --media target/media 舊=<exe> 新=<exe>             
 
 ### mpv 與繪圖
 
-- `src/mpv.rs` 是 libmpv FFI。屬性以 `observe` 送來,`src/events.rs` 更新 `self.st`(`PState`);每幀不要同步查詢屬性。非同步請求的編號(`features.rs` 的 `*_UD`)必須唯一,有單元測試檢查。
+- `src/mpv.rs` 是 libmpv FFI。屬性以 `observe` 送來,`src/events.rs` 更新 `self.st`(`PState`);每幀不要同步查詢屬性。`Mpv::wait_event` 回傳值拷貝 `Option<Event>`,`RenderContext` 持有 `Arc<Mpv>` 確保釋放順序。非同步請求的編號(`features.rs` 的 `*_UD`)必須唯一,有單元測試檢查。
 - mpv 畫到一張 FBO 貼圖,`video_ui()` 再把貼圖貼到畫面,介面疊在上面。
 - 音樂畫面(`audioview.rs`、`musicbg.rs`)蓋住整個影片區:封面仍由 mpv 畫,靠 `video-margin-ratio-*` 縮到 `audio_layout()` 算出的方框,再從貼圖重貼到動態背景上。用於純音訊檔、「只播放聲音」與 YouTube Music(`audio_mode()`)。
 - 全螢幕轉場(`fsanim.rs`、`fsoverlay.rs`)不動畫視窗大小,而是切換後在全螢幕裡縮放內容,切換瞬間用截圖遮罩蓋住。進度由 `fs_view()` 提供,影片和音樂畫面共用;在影片區畫滿版內容的新功能也要依它配置,否則轉場會直接跳過去。
@@ -68,7 +68,7 @@ python tools/perf.py start --media target/media 舊=<exe> 新=<exe>             
 
 ### 多個播放器與資料檔
 
-執行個體用具名 Mutex 編號,第一個關閉後由其他視窗接手(`on_promoted`)。`settings.json`、`resume.json`、`history.json` 可能有多個程式同時寫,採「鎖定 → 重讀 → 合併自己的變更 → 寫回」;`playlists.json` 只由第一個視窗寫。合併寫回一律用 `store::update_file()`:檔案讀不到(被其他程式鎖住)時傳回 None,不能當成空的寫回去,要留著變更下次再存。資料檔讀回時都要驗證並夾到合理範圍,新欄位要讓舊檔案能讀(`#[serde(default)]`)。
+執行個體用具名 Mutex 編號,第一個關閉後由其他視窗接手(`on_promoted`)。`settings.json`、`resume.json`、`history.json`、`bookmarks.json`、`lyrics_choice.json` 可能有多個程式同時寫,採「鎖定 → 重讀 → 合併自己的變更 → 寫回」;`playlists.json` 只由第一個視窗寫。`store::with_file_lock()` 逾時回傳 `None`(不略過鎖定直接寫檔),合併寫回一律用 `store::update_file()`(或對損壞 JSON 拒絕覆寫):讀不到或鎖逾時皆傳回 `None`,不能當成空的寫回去,要留著變更下次再存。資料檔讀回時都要驗證並夾到合理範圍,新欄位要讓舊檔案能讀(`#[serde(default)]`)。
 
 ## 慣例
 
