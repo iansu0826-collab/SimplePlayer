@@ -302,6 +302,18 @@ impl App {
             msgs.push(m);
         }
         for (ch, paths) in msgs {
+            // 瀏覽器右鍵預解析:不搶視窗焦點、不中斷播放,直接背景解析串流進快取
+            if ch == crate::ipc::Channel::Prefetch {
+                for p in paths {
+                    if is_url_path(&p) {
+                        let q = self.effective_stream_quality().to_string();
+                        let avoid = features::avoid_av1(&self.settings, &self.gl_renderer);
+                        let bili_cookies = (!self.bili_cookie_failed).then(|| features::bili_cookies(&self.settings)).flatten();
+                        crate::streamfast::spawn_prefetch(p, q, avoid, bili_cookies);
+                    }
+                }
+                continue;
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if paths.is_empty() {

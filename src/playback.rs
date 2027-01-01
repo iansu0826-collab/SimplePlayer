@@ -271,6 +271,8 @@ impl App {
     pub(crate) fn loadfile(&mut self, path: &Path) -> Result<(), String> {
         let ps = path.to_string_lossy().into_owned();
         self.yt_prefetch_used = None;
+        self.sf_gen += 1;
+        self.sf_pending_start = None;
         // replace 會清掉 mpv 清單裡排好的下一部
         self.mpv_next = None;
         self.mpv_next_requested = false;
@@ -302,45 +304,107 @@ impl App {
                     self.mpv.command(&["loadfile", &open_url, "replace", "-1", &format!("{opts},{start}")])
                 }
                 None => {
-                    let fallback_client = self.yt_open_retries >= 2 && features::is_youtube(path);
-                    dbg_t(&format!("loadfile url (prefetched: false, retry={}, fallback_client={fallback_client})", self.yt_open_retries));
-                    // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
-                    let mut opts = format!(
-                        "access-references=yes,{},stream-lavf-o={},{start}",
-                        features::stream_cache_opts(self.net.pause_wait),
-                        features::mpv_escape(&features::lavf_opts(&[]))
-                    );
-                    self.bili_cookie_used = false;
-                    self.yt_cookie_used = false;
-                    let raw_base = if fallback_client { features::ytdl_raw_base_with_args(None) } else { features::ytdl_raw_base() };
-                    if crate::danmaku::is_bilibili(&ps) && !self.bili_cookie_failed {
-                        if let Some(c) = features::bili_cookie_opt(&self.settings) {
-                            let raw = format!("{raw_base},{c}");
-                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
-                            dbg_t("loadfile: bilibili with login cookies");
-                            self.bili_cookie_used = true;
+                    // 優先走純 Rust 直連解析(快取命中 0ms;未命中或並行進行中則非同步完成後直接 edl:// 開播,失敗無縫退回 ytdl_hook)
+                    if self.yt_open_retries == 0 {
+                        let q = self.effective_stream_quality().to_string();
+                        let avoid = features::avoid_av1(&self.settings, &self.gl_renderer);
+                        if let Some(r) = crate::streamfast::peek_ready(path, &q, avoid) {
+                            dbg_t("loadfile url (streamfast cache hit, 0ms)");
+                            return self.load_streamfast_direct(path, r, &start);
+                        }
+                        let bili_cookies = (!self.bili_cookie_failed).then(|| features::bili_cookies(&self.settings)).flatten();
+                        if crate::streamfast::spawn_resolve(
+                            self.sf_gen,
+                            path.to_path_buf(),
+                            q,
+                            avoid,
+                            bili_cookies,
+                            self.sf_tx.clone(),
+                            self.wake.clone(),
+                        ) {
+                            dbg_t("loadfile url (streamfast async resolving)");
+                            self.sf_pending_start = Some(start);
+                            return Ok(());
                         }
                     }
-                    // YouTube:有設定登入狀態時帶給 yt-dlp(YouTube 要求「確認你不是機器人」時);只用在 YouTube 網址
-                    if features::is_youtube(path) {
-                        if !self.yt_cookie_failed {
-                            if let Some(c) = features::yt_cookies(&self.settings) {
-                                let raw = format!("{raw_base},{}", c.raw_opt());
-                                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
-                                dbg_t("loadfile: youtube with login cookies");
-                                self.yt_cookie_used = true;
-                            } else if fallback_client {
-                                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
-                            }
-                        } else if fallback_client {
-                            opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
-                        }
-                    }
-                    self.mpv.command(&["loadfile", &open_url, "replace", "-1", &opts])
+                    self.loadfile_ytdl_hook(path, &ps, &open_url, &start)
                 }
             }
         } else {
             self.mpv.command(&["loadfile", &ps, "replace", "-1", &start])
+        }
+    }
+
+    fn load_streamfast_direct(&mut self, path: &Path, r: crate::streamfast::Resolved, start: &str) -> Result<(), String> {
+        if let Some(tiers) = r.bitrates {
+            self.yt_bitrates.insert(path.to_path_buf(), tiers);
+        }
+        self.yt_prefetch_used = Some(path.to_path_buf());
+        let opts = self.direct_opts(path, &r.direct);
+        self.yt_pending_subs.insert(path.to_path_buf(), r.direct.subs);
+        self.mpv.command(&["loadfile", &r.direct.url, "replace", "-1", &format!("{opts},{start}")])
+    }
+
+    fn loadfile_ytdl_hook(&mut self, path: &Path, ps: &str, open_url: &str, start: &str) -> Result<(), String> {
+        let fallback_client = self.yt_open_retries >= 2 && features::is_youtube(path);
+        dbg_t(&format!("loadfile url (prefetched: false, retry={}, fallback_client={fallback_client})", self.yt_open_retries));
+        // Bilibili:有設定登入狀態時帶給 yt-dlp(1080p 以上、CC 字幕);只用在 Bilibili 網址
+        let mut opts = format!(
+            "access-references=yes,{},stream-lavf-o={},{start}",
+            features::stream_cache_opts(self.net.pause_wait),
+            features::mpv_escape(&features::lavf_opts(&[]))
+        );
+        self.bili_cookie_used = false;
+        self.yt_cookie_used = false;
+        let raw_base = if fallback_client { features::ytdl_raw_base_with_args(None) } else { features::ytdl_raw_base() };
+        if crate::danmaku::is_bilibili(ps) && !self.bili_cookie_failed {
+            if let Some(c) = features::bili_cookie_opt(&self.settings) {
+                let raw = format!("{raw_base},{c}");
+                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                dbg_t("loadfile: bilibili with login cookies");
+                self.bili_cookie_used = true;
+            }
+        }
+        // YouTube:有設定登入狀態時帶給 yt-dlp(YouTube 要求「確認你不是機器人」時);只用在 YouTube 網址
+        if features::is_youtube(path) {
+            if !self.yt_cookie_failed {
+                if let Some(c) = features::yt_cookies(&self.settings) {
+                    let raw = format!("{raw_base},{}", c.raw_opt());
+                    opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw)));
+                    dbg_t("loadfile: youtube with login cookies");
+                    self.yt_cookie_used = true;
+                } else if fallback_client {
+                    opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
+                }
+            } else if fallback_client {
+                opts.push_str(&format!(",ytdl-raw-options={}", features::mpv_escape(&raw_base)));
+            }
+        }
+        self.mpv.command(&["loadfile", open_url, "replace", "-1", &opts])
+    }
+
+    pub(crate) fn poll_streamfast(&mut self) {
+        while let Ok(r) = self.sf_rx.try_recv() {
+            if r.gen != self.sf_gen || self.cur_path.as_ref() != Some(&r.path) {
+                continue; // 已經換別部了
+            }
+            let start = self.sf_pending_start.take().unwrap_or_else(|| "start=none".into());
+            match r.resolved {
+                Some(res) => {
+                    dbg_t(&format!("streamfast resolved in {:.0} ms -> direct loadfile", r.ms));
+                    if let Err(e) = self.load_streamfast_direct(&r.path, res, &start) {
+                        self.error = Some(format!("{}\n\n{}", r.path.display(), e));
+                    }
+                }
+                None => {
+                    dbg_t(&format!("streamfast fallback to ytdl_hook after {:.0} ms", r.ms));
+                    let ps = r.path.to_string_lossy().into_owned();
+                    let open_url = yt_load_url(&r.path);
+                    if let Err(e) = self.loadfile_ytdl_hook(&r.path, &ps, &open_url, &start) {
+                        self.error = Some(format!("{}\n\n{}", r.path.display(), e));
+                    }
+                }
+            }
         }
     }
 
@@ -566,6 +630,7 @@ impl App {
             if self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path {
                 if let Some(p) = self.yt_prefetch_used.take() {
                     self.prefetch_mark_bad(&p);
+                    crate::streamfast::mark_bad(&p);
                 }
                 self.load_current();
                 return;

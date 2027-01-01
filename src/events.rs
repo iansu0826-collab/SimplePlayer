@@ -144,10 +144,11 @@ impl App {
                         } else if ef.reason == mpv::END_REASON_ERROR && self.retry_after_open_failure() {
                             // 串流中斷後的重開又失敗:已在 retry_after_open_failure 處理
                         } else if ef.reason == mpv::END_REASON_ERROR && self.yt_prefetch_used.is_some() && self.yt_prefetch_used == self.cur_path {
-                            // 用預先解析的結果開失敗(例如串流網址已失效):改用一般方式重開一次
-                            dbg_t("yt prefetch result failed, reloading normally");
+                            // 用預先解析 / 直連的結果開失敗(例如串流網址已失效):改用一般方式重開一次
+                            dbg_t("yt prefetch/streamfast result failed, reloading normally");
                             if let Some(p) = self.yt_prefetch_used.take() {
                                 self.prefetch_mark_bad(&p);
+                                crate::streamfast::mark_bad(&p);
                             }
                             self.load_current();
                         } else if ef.reason == mpv::END_REASON_ERROR && self.bili_cookie_used && !self.bili_cookie_failed {

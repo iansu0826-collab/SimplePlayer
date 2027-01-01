@@ -259,8 +259,9 @@ impl App {
         self.prefetch_dir_cleaned = false;
     }
 
-    /// 用這個網址的預先解析結果開失敗了(或串流中斷要重新取得網址):之後不再用它
+    /// 用這個網址的預先解析 / 直連結果開失敗了(或串流中斷要重新取得網址):之後不再用它
     pub(crate) fn prefetch_mark_bad(&mut self, path: &Path) {
+        crate::streamfast::mark_bad(path);
         for p in self.yt_prefetch.iter_mut().filter(|p| p.url == path) {
             p.bad = true;
         }

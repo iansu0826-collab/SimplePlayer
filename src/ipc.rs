@@ -16,11 +16,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAGIC: &str = "SPv1";
+const MAGIC_PREFETCH: &str = "SPv1-PREFETCH";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Channel {
     Main,
     Burst,
+    /// 背景預解析通知(共用 Main 管道,不搶視窗焦點、不中斷目前播放)
+    Prefetch,
 }
 
 /// 收到的轉交:從哪條通道來、檔案清單
@@ -29,7 +32,7 @@ pub type Msg = (Channel, Vec<PathBuf>);
 impl Channel {
     fn suffix(self) -> &'static str {
         match self {
-            Channel::Main => "",
+            Channel::Main | Channel::Prefetch => "",
             Channel::Burst => "-burst",
         }
     }
@@ -47,8 +50,8 @@ pub enum Serve {
 }
 const MAX_MSG: usize = 64 * 1024 * 1024; // 64MB:幾萬個路徑也夠用
 
-fn encode(paths: &[PathBuf]) -> Vec<u8> {
-    let mut s = String::from(MAGIC);
+fn encode_for(ch: Channel, paths: &[PathBuf]) -> Vec<u8> {
+    let mut s = String::from(if ch == Channel::Prefetch { MAGIC_PREFETCH } else { MAGIC });
     s.push('\n');
     for p in paths {
         let t = p.to_string_lossy();
@@ -60,19 +63,31 @@ fn encode(paths: &[PathBuf]) -> Vec<u8> {
     s.into_bytes()
 }
 
+#[cfg(test)]
+fn encode(paths: &[PathBuf]) -> Vec<u8> {
+    encode_for(Channel::Main, paths)
+}
+
 const MAX_PATHS: usize = 100_000;
 
-fn decode(buf: &[u8]) -> Option<Vec<PathBuf>> {
+fn decode_for(buf: &[u8], default_ch: Channel) -> Option<(Channel, Vec<PathBuf>)> {
     // 超過上限的訊息整份丟棄(不要開啟被截斷的半份清單)
     if buf.len() > MAX_MSG {
         return None;
     }
     let s = std::str::from_utf8(buf).ok()?;
     let mut lines = s.lines();
-    if lines.next()? != MAGIC {
-        return None;
-    }
-    Some(lines.filter(|l| !l.is_empty()).take(MAX_PATHS).map(PathBuf::from).collect())
+    let ch = match lines.next()? {
+        MAGIC => default_ch,
+        MAGIC_PREFETCH => Channel::Prefetch,
+        _ => return None,
+    };
+    Some((ch, lines.filter(|l| !l.is_empty()).take(MAX_PATHS).map(PathBuf::from).collect()))
+}
+
+#[cfg(test)]
+fn decode(buf: &[u8]) -> Option<Vec<PathBuf>> {
+    decode_for(buf, Channel::Main).map(|(_, v)| v)
 }
 
 #[cfg(windows)]
@@ -223,9 +238,11 @@ mod imp {
                 crate::dbg_t("ipc: pipe server is not trusted, not forwarding");
                 return false;
             }
-            // 讓已開啟的播放器可以把自己的視窗帶到最前面
-            AllowSetForegroundWindow(u32::MAX);
-            let data = encode(paths);
+            // 讓已開啟的播放器可以把自己的視窗帶到最前面(預解析不搶焦點)
+            if ch != Channel::Prefetch {
+                AllowSetForegroundWindow(u32::MAX);
+            }
+            let data = encode_for(ch, paths);
             let mut off = 0usize;
             let mut ok = true;
             while off < data.len() {
@@ -328,9 +345,9 @@ mod imp {
                             }
                         }
                         // 關閉中也照樣處理已送來的檔案,不會漏掉剛好在關閉前送達的那一批
-                        if let Some(paths) = decode(&buf) {
+                        if let Some((msg_ch, paths)) = decode_for(&buf, ch) {
                             state.touch();
-                            if tx.send((ch, paths)).is_err() {
+                            if tx.send((msg_ch, paths)).is_err() {
                                 break;
                             }
                             wake();
@@ -435,7 +452,7 @@ mod imp {
             return false;
         }
         match UnixStream::connect(path) {
-            Ok(mut s) => s.write_all(&encode(paths)).is_ok(),
+            Ok(mut s) => s.write_all(&encode_for(ch, paths)).is_ok(),
             Err(_) => false,
         }
     }
@@ -481,9 +498,9 @@ mod imp {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     // 多讀 1 位元組,用來判斷是否超過上限(超過就整份丟棄)
                     let _ = stream.take(MAX_MSG as u64 + 1).read_to_end(&mut buf);
-                    if let Some(paths) = decode(&buf) {
+                    if let Some((msg_ch, paths)) = decode_for(&buf, ch) {
                         last = std::time::Instant::now();
-                        if tx.send((ch, paths)).is_err() {
+                        if tx.send((msg_ch, paths)).is_err() {
                             break;
                         }
                         wake();
@@ -512,6 +529,8 @@ mod tests {
             .collect();
         assert_eq!(decode(&encode(&paths)), Some(paths));
         assert_eq!(decode(&encode(&[])), Some(vec![]));
+        let pf = vec![PathBuf::from("https://www.youtube.com/watch?v=dQw4w9WgXcQ")];
+        assert_eq!(decode_for(&encode_for(Channel::Prefetch, &pf), Channel::Main), Some((Channel::Prefetch, pf)));
     }
 
     #[test]

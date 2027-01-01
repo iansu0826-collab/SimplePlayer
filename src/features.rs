@@ -130,9 +130,14 @@ impl Cookies {
     }
 }
 
+/// Bilibili 網址要交給 yt-dlp / streamfast 的登入狀態;沒設定、或設定的檔案不存在時是 None
+pub fn bili_cookies(settings: &Settings) -> Option<Cookies> {
+    Cookies::from_setting(&settings.bili_cookies, &settings.bili_cookies_file)
+}
+
 /// Bilibili 網址要帶給 yt-dlp 的登入參數(ytdl-raw-options 的 key=value);沒設定、或設定的檔案不存在時是 None
 pub fn bili_cookie_opt(settings: &Settings) -> Option<String> {
-    Cookies::from_setting(&settings.bili_cookies, &settings.bili_cookies_file).map(|c| c.raw_opt())
+    bili_cookies(settings).map(|c| c.raw_opt())
 }
 
 /// YouTube 網址要交給 yt-dlp 的登入狀態;沒設定、或設定的檔案不存在時是 None

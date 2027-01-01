@@ -6,6 +6,79 @@ const MENU_PAGE_ID = "sp-open-page";
 
 // 記錄 content script 在右鍵當下偵測到的影片卡片網址 (對應 hover 預覽等非標準 <a> 情況)
 const lastCardByTab = new Map();
+// 記錄同一網址最近一次預解析時間(10 秒內不重複送)與最近一次 Bilibili __playinfo__
+const lastPrefetchAt = new Map();
+const lastBiliPlayinfo = new Map();
+const biliInFlight = new Map();
+
+function parseBiliPlayinfoFromHtml(html) {
+  const marker = "window.__playinfo__=";
+  const idx = html.indexOf(marker);
+  if (idx < 0) return null;
+  const rest = html.slice(idx + marker.length);
+  const end = rest.indexOf("</script>");
+  if (end < 0) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rest.slice(0, end));
+  } catch {
+    return null;
+  }
+  const dash = parsed?.data?.dash;
+  if (!dash || !Array.isArray(dash.video) || !Array.isArray(dash.audio)) return null;
+  const pick = (arr) =>
+    arr
+      .slice(0, 16)
+      .map((it) => ({
+        url: it.baseUrl || it.base_url || (Array.isArray(it.backupUrl) ? it.backupUrl[0] : "") || "",
+        codecs: typeof it.codecs === "string" ? it.codecs : "",
+        width: Number(it.width) || 0,
+        height: Number(it.height) || 0,
+        bandwidth: Number(it.bandwidth) || 0
+      }))
+      .filter((it) => it.url.startsWith("https://"));
+  const video = pick(dash.video);
+  const audio = pick(dash.audio);
+  if (!video.length || !audio.length) return null;
+  const tm = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = tm ? tm[1].replace(/_哔哩哔哩_bilibili$|_嗶哩哔哩_bilibili$/, "").trim() : "";
+  return { title, duration: Number(dash.duration) || 0, video, audio };
+}
+
+function fetchBiliPlayinfoForUrl(matchedUrl) {
+  let u;
+  try {
+    u = new URL(matchedUrl);
+  } catch {
+    return Promise.resolve(null);
+  }
+  const m = u.pathname.match(/^\/video\/(BV[A-Za-z0-9]{10})/i);
+  if (!m) return Promise.resolve(null);
+  const cached = lastBiliPlayinfo.get(matchedUrl);
+  if (cached && Date.now() - cached.at < 20000) return Promise.resolve(cached.data);
+  if (biliInFlight.has(matchedUrl)) return biliInFlight.get(matchedUrl);
+  const p = u.searchParams.get("p");
+  const fetchUrl =
+    p && /^\d+$/.test(p) && Number(p) > 1
+      ? `https://www.bilibili.com/video/${m[1]}/?p=${p}`
+      : `https://www.bilibili.com/video/${m[1]}/`;
+  const req = (async () => {
+    try {
+      const resp = await fetch(fetchUrl, { credentials: "include" });
+      if (!resp.ok) return null;
+      const html = await resp.text();
+      const data = parseBiliPlayinfoFromHtml(html);
+      if (data) lastBiliPlayinfo.set(matchedUrl, { data, at: Date.now() });
+      return data;
+    } catch {
+      return null;
+    } finally {
+      biliInFlight.delete(matchedUrl);
+    }
+  })();
+  biliInFlight.set(matchedUrl, req);
+  return req;
+}
 
 function setupContextMenus() {
   chrome.contextMenus.removeAll(() => {
@@ -68,7 +141,7 @@ function sendNative(payload) {
   });
 }
 
-async function openUrlInSimplePlayer(rawUrl, { newWindow = false, tabId = -1, showSuccessToast = false } = {}) {
+async function openUrlInSimplePlayer(rawUrl, { newWindow = false, tabId = -1, showSuccessToast = false, biliPlayinfo = null } = {}) {
   const matched = extractSupportedUrl(rawUrl);
   if (!matched) {
     const msg = "這不是支援的影片網址(YouTube、Bilibili、Twitch、Niconico)";
@@ -76,12 +149,23 @@ async function openUrlInSimplePlayer(rawUrl, { newWindow = false, tabId = -1, sh
     return { ok: false, error: msg };
   }
 
+  const cachedPi = lastBiliPlayinfo.get(matched.url);
+  let pi = biliPlayinfo || (cachedPi && Date.now() - cachedPi.at < 20000 ? cachedPi.data : null);
+  if (!pi && matched.site === "Bilibili" && /\/video\/BV[A-Za-z0-9]{10}/i.test(matched.url)) {
+    // 跨頁(搜尋/空間/外部網站)或快速點擊時，由 background 帶瀏覽器已登入 Cookie 承接或抓取 __playinfo__
+    pi = await Promise.race([
+      fetchBiliPlayinfoForUrl(matched.url),
+      new Promise((r) => setTimeout(() => r(null), 1200))
+    ]);
+  }
   const { autoPause } = await getSettings();
-  const resp = await sendNative({
+  const payload = {
     action: "open",
     url: matched.url,
     new_window: Boolean(newWindow)
-  });
+  };
+  if (pi) payload.bili_playinfo = pi;
+  const resp = await sendNative(payload);
 
   if (resp.ok) {
     if (autoPause) {
@@ -137,12 +221,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === "prefetch-url") {
+    const matched = extractSupportedUrl(msg.url);
+    if (!matched) return false;
+    const now = Date.now();
+    const hadPi = lastBiliPlayinfo.has(matched.url) && now - lastBiliPlayinfo.get(matched.url).at < 10000;
+    if (msg.biliPlayinfo) {
+      lastBiliPlayinfo.set(matched.url, { data: msg.biliPlayinfo, at: now });
+    }
+    const prev = lastPrefetchAt.get(matched.url) || 0;
+    if (now - prev < 10000 && (!msg.biliPlayinfo || hadPi)) return false;
+    lastPrefetchAt.set(matched.url, now);
+    if (!msg.biliPlayinfo && matched.site === "Bilibili" && /\/video\/BV[A-Za-z0-9]{10}/i.test(matched.url)) {
+      // 跨任意分頁背景預取已登入 __playinfo__，完成後再交給播放器
+      fetchBiliPlayinfoForUrl(matched.url).then((pi) => {
+        const payload = { action: "prefetch", url: matched.url };
+        if (pi) payload.bili_playinfo = pi;
+        sendNative(payload);
+      });
+      return false;
+    }
+    const payload = { action: "prefetch", url: matched.url };
+    if (msg.biliPlayinfo) payload.bili_playinfo = msg.biliPlayinfo;
+    sendNative(payload);
+    return false;
+  }
+
   if (msg.type === "open-url") {
     const tabId = typeof msg.tabId === "number" ? msg.tabId : sender.tab?.id ?? -1;
     openUrlInSimplePlayer(msg.url, {
       newWindow: Boolean(msg.newWindow),
       tabId,
-      showSuccessToast: Boolean(msg.showToast)
+      showSuccessToast: Boolean(msg.showToast),
+      biliPlayinfo: msg.biliPlayinfo || null
     }).then(sendResponse);
     return true;
   }

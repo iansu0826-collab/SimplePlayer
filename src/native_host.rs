@@ -16,7 +16,7 @@ pub const HOST_NAME: &str = "com.simpleplayer.bridge";
 /// 對應 `browser-extension/manifest.json` 內固定公鑰產生的擴充功能 ID
 pub const EXT_ID: &str = "dijopmjppfpaaplmhegipncbblloejph";
 
-const MAX_MSG_LEN: usize = 16 * 1024;
+const MAX_MSG_LEN: usize = 128 * 1024;
 const MAX_URL_LEN: usize = 2048;
 
 
@@ -157,6 +157,19 @@ fn handle_request(msg: &Value) -> Value {
                 "exe": exe,
             })
         }
+        "prefetch" => {
+            let raw_url = msg.get("url").and_then(Value::as_str).unwrap_or("");
+            let url = match validate_url(raw_url) {
+                Ok(u) => u,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            if let Some(pi) = msg.get("bili_playinfo") {
+                let _ = crate::streamfast::save_bili_handoff(&url, pi);
+            }
+            // 只在播放器已經開啟時透過 IPC 送出預解析,絕不因為按右鍵就跳出新視窗
+            let sent = crate::ipc::try_forward(crate::ipc::Channel::Prefetch, &[PathBuf::from(&url)]);
+            json!({ "ok": true, "prefetched": sent })
+        }
         "open" => {
             let raw_url = msg.get("url").and_then(Value::as_str).unwrap_or("");
             let new_window = msg.get("new_window").and_then(Value::as_bool).unwrap_or(false);
@@ -164,6 +177,9 @@ fn handle_request(msg: &Value) -> Value {
                 Ok(u) => u,
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
+            if let Some(pi) = msg.get("bili_playinfo") {
+                let _ = crate::streamfast::save_bili_handoff(&url, pi);
+            }
             match open_in_player(&url, new_window) {
                 Ok(mode) => json!({ "ok": true, "mode": mode }),
                 Err(e) => json!({ "ok": false, "error": e }),

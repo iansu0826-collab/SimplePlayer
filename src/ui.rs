@@ -497,6 +497,7 @@ impl eframe::App for App {
         self.poll_scan();
         self.poll_ipc(&ctx);
         self.poll_yt();
+        self.poll_streamfast();
         self.poll_sort();
         self.poll_sub_jobs();
         self.sb.poll();

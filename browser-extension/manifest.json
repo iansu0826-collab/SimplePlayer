@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "簡易播放器開啟工具 (SimplePlayer)",
   "short_name": "簡易播放器",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "在 YouTube、Bilibili、Twitch 或 Niconico 影片上按右鍵，直接於簡易播放器（SimplePlayer）中開啟播放。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv0lU9cHe4HjuSvNEw37k4R1sFRTOwRWP/mML1x5R8A9f8BdE3a4mhUavWGWPMYTV+JKL4e15Km2q4y6j560eRk2kHrWok5p/U30NY+HcWITHW5DTSkNrYygqVf9yID30wstHU/5cTPrQuIhx+GJ0tKk7Ogj4kQajU67Oc6hf7xVdM/VhWZjaM6BEr6wL9sgcCt2fWQkvVuLOOe/V7bVTr4GrO7rxEJvvxYxo5Ji9OuBRiuAbrQSuNo308nNFnR2WcGnkdV1z5gqhyM24cwj2bJHQjlyFXn3Sae2dhIil25V1mLXbKKpc46GHVQcsgIW6qwhXCnEnU4KVD0MO1frNKQIDAQAB",
   "permissions": [
@@ -10,6 +10,9 @@
     "nativeMessaging",
     "storage",
     "activeTab"
+  ],
+  "host_permissions": [
+    "https://www.bilibili.com/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -24,6 +27,16 @@
       "js": [
         "content.js"
       ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://*.bilibili.com/video/*"
+      ],
+      "js": [
+        "bili_bridge.js"
+      ],
+      "world": "MAIN",
       "run_at": "document_idle"
     }
   ],

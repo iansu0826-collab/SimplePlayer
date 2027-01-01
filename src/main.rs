@@ -23,6 +23,7 @@ mod infoov;
 mod settingswin;
 mod ytdirect;
 mod ytlist;
+mod streamfast;
 mod tabs;
 mod sort;
 mod subs;
@@ -789,6 +790,11 @@ struct App {
     yt_open_retry_due: Option<(PathBuf, Instant)>,
     /// 目前這部是用預先解析的結果開的(失敗時改用一般方式重開一次)
     yt_prefetch_used: Option<PathBuf>,
+    /// 純 Rust 快速直連解析(streamfast)的世代編號、回傳通道與待套用 start 選項
+    sf_gen: u64,
+    sf_tx: std::sync::mpsc::Sender<streamfast::AsyncResult>,
+    sf_rx: std::sync::mpsc::Receiver<streamfast::AsyncResult>,
+    sf_pending_start: Option<String>,
     /// 目前影片的視訊編碼(current-tracks/video/codec),偵測 AV1 硬體解碼用
     vcodec: String,
     /// 串流中斷時的自動重連排程(含退避等待)
@@ -1117,6 +1123,7 @@ impl App {
         let (clip_tx, clip_rx) = std::sync::mpsc::channel();
         let (scan_tx, scan_rx) = std::sync::mpsc::channel();
         let (yt_tx, yt_rx) = std::sync::mpsc::channel();
+        let (sf_tx, sf_rx) = std::sync::mpsc::channel();
         let (sort_tx, sort_rx) = std::sync::mpsc::channel();
         let (sub_tx, sub_rx) = std::sync::mpsc::channel();
         // 30 天沒用到的字幕快取(轉換 / 翻譯結果)
@@ -1300,6 +1307,10 @@ impl App {
             yt_open_retries: 0,
             yt_open_retry_due: None,
             yt_prefetch_used: None,
+            sf_gen: 0,
+            sf_tx,
+            sf_rx,
+            sf_pending_start: None,
             vcodec: String::new(),
             stream_retry: None,
             net: Default::default(),
@@ -1666,6 +1677,16 @@ fn main() {
     let slot = acquire_slot(want_slot);
     INSTANCE_SLOT.store(slot, std::sync::atomic::Ordering::Relaxed);
     dbg_t(&format!("single-instance check done (slot {slot})"));
+    let startup_bili_cookies = features::bili_cookies(&settings);
+    // 若設定了 Bilibili 瀏覽器 Cookies，背景預先載入一份到記憶體（絕不落地快取）供直連解析即時使用
+    if let Some(c) = startup_bili_cookies.clone() {
+        streamfast::warm_bili_cookies(c);
+    }
+    // 冷啟動並行加速:若是單一 YouTube / Bilibili 網址,在載入 libmpv 與建立視窗前立刻於背景啟動直連解析
+    if files.len() == 1 && features::is_url_path(&files[0]) {
+        let avoid = features::avoid_av1(&settings, &settings.av1_hw_gpu);
+        streamfast::spawn_prefetch(files[0].clone(), settings.stream_quality.clone(), avoid, startup_bili_cookies);
+    }
     // 上次下載好的新版 libmpv:載入之前換上
     mpvupdate::apply_pending();
     let api = match mpv::load_api() {

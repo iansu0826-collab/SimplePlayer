@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 // 門檻常數(集中管理)
 // ---------------------------------------------------------------------------
 
-/// 網路串流基礎緩衝門檻(秒):高於 mpv 預設的 1 秒,減少弱網路時反覆「播一下、停一下」
-pub const PAUSE_WAIT_BASE: f64 = 2.0;
+/// 網路串流基礎緩衝門檻(秒):方案 A 採 1.0 秒穩健起播,弱網路反覆停頓時自動拉高至 5 / 10 秒
+pub const PAUSE_WAIT_BASE: f64 = 1.0;
 /// 60 秒內停頓 ≥ 2 次時調高至 5 秒
 pub const PAUSE_WAIT_MID: f64 = 5.0;
 /// 60 秒內停頓 ≥ 4 次時調高至 10 秒(上限,避免每次恢復要等太久)
@@ -422,6 +422,14 @@ impl TierBitrates {
 
     pub fn is_empty(&self) -> bool {
         self.bps.iter().all(|&v| v <= 0.0)
+    }
+
+    pub fn set(&mut self, q: &str, v: f64) {
+        if let Some(idx) = quality_rank(q) {
+            if v.is_finite() && v > 0.0 {
+                self.bps[idx] = v;
+            }
+        }
     }
 }
 
@@ -1426,10 +1434,10 @@ mod tests {
 
     #[test]
     fn dynamic_pause_wait_raises_and_steps_down() {
-        // 基礎 2 秒 → 2 次升 5 秒 → 4 次升 10 秒(上限)
-        assert_eq!(pause_wait_for(0, 2.0, Duration::ZERO), 2.0);
-        assert_eq!(pause_wait_for(1, 2.0, Duration::ZERO), 2.0);
-        assert_eq!(pause_wait_for(2, 2.0, Duration::ZERO), 5.0);
+        // 基礎 1 秒 → 2 次升 5 秒 → 4 次升 10 秒(上限)
+        assert_eq!(pause_wait_for(0, 1.0, Duration::ZERO), 1.0);
+        assert_eq!(pause_wait_for(1, 1.0, Duration::ZERO), 1.0);
+        assert_eq!(pause_wait_for(2, 1.0, Duration::ZERO), 5.0);
         assert_eq!(pause_wait_for(4, 5.0, Duration::ZERO), 10.0);
         assert_eq!(pause_wait_for(9, 10.0, Duration::ZERO), 10.0);
 
@@ -1437,11 +1445,11 @@ mod tests {
         assert_eq!(pause_wait_for(0, 10.0, Duration::from_secs(119)), 10.0);
         assert_eq!(pause_wait_for(1, 10.0, Duration::from_secs(180)), 10.0);
 
-        // 連續 2 分鐘無停頓:一步一步降回(10 → 5 → 2)
+        // 連續 2 分鐘無停頓:一步一步降回(10 → 5 → 1)
         let step1 = pause_wait_for(0, 10.0, Duration::from_secs(120));
         assert_eq!(step1, 5.0);
         let step2 = pause_wait_for(0, step1, Duration::from_secs(120));
-        assert_eq!(step2, 2.0);
+        assert_eq!(step2, 1.0);
     }
 
     #[test]

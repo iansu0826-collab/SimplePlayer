@@ -126,10 +126,24 @@
   //     直接把「在簡易播放器中開啟」無縫加入其中！)
   // ==========================================================================
 
+  function readBiliPlayinfo() {
+    if (!IS_BILI || !location.pathname.startsWith("/video/")) return null;
+    let res = null;
+    const onRes = (ev) => {
+      res = ev.detail || null;
+    };
+    window.addEventListener("sp-res-bili-playinfo", onRes, { once: true });
+    window.dispatchEvent(new Event("sp-req-bili-playinfo"));
+    window.removeEventListener("sp-res-bili-playinfo", onRes);
+    return res;
+  }
+
   function openCurrentInPlayer(url) {
+    const biliPlayinfo = url === location.href ? readBiliPlayinfo() : null;
     chrome.runtime.sendMessage({
       type: "open-url",
       url,
+      biliPlayinfo,
       showToast: true
     });
   }
@@ -241,18 +255,25 @@
     "contextmenu",
     (e) => {
       // 1. 回報卡片網址給 background.js (供原生右鍵選單 fallback 使用)
-      const cardUrl = findCardVideoUrl(e.target);
+      const target = e.target;
+      const directLink = target instanceof Element ? target.closest("a[href]")?.href || null : null;
+      const cardUrl = findCardVideoUrl(target);
       chrome.runtime.sendMessage({ type: "context-card-url", url: cardUrl }).catch(() => {});
 
-      // 2. 若右鍵落在播放器區域且未按 Shift，排程注入到網站自訂右鍵選單
+      // 2. 右鍵彈出選單當下立即通知背景預解析(不搶焦點、不另開視窗；跨頁 Bilibili 由 background 帶 Cookie 預取)
+      const prefetchUrl = directLink || cardUrl || location.href;
+      if (prefetchUrl) {
+        const biliPlayinfo = prefetchUrl === location.href ? readBiliPlayinfo() : null;
+        chrome.runtime.sendMessage({ type: "prefetch-url", url: prefetchUrl, biliPlayinfo }).catch(() => {});
+      }
+
+      // 3. 若右鍵落在播放器區域且未按 Shift，排程注入到網站自訂右鍵選單
       if (e.shiftKey) return;
-      const target = e.target;
       if (!(target instanceof Element)) return;
 
       if (IS_YT) {
         const inPlayer = target.closest("#movie_player, .html5-video-player, ytd-player");
         if (inPlayer) {
-          const directLink = target.closest("a[href]")?.href || null;
           const url = directLink || cardUrl || location.href;
           requestAnimationFrame(() => injectYouTubeMenu(url));
           setTimeout(() => injectYouTubeMenu(url), 40);
@@ -262,7 +283,6 @@
           ".bpx-player-video-area, .bpx-player-container, #bilibili-player, .bilibili-player-area"
         );
         if (inPlayer) {
-          const directLink = target.closest("a[href]")?.href || null;
           const url = directLink || cardUrl || location.href;
           requestAnimationFrame(() => injectBilibiliMenu(url));
           setTimeout(() => injectBilibiliMenu(url), 40);
