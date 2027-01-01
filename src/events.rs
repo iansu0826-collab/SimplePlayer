@@ -15,10 +15,8 @@ impl App {
 
     pub(crate) fn poll_events(&mut self, ctx: &egui::Context) {
         for _ in 0..200 {
-            let (id, data, err, ud) = {
-                let e = self.mpv.wait_event(0.0);
-                (e.event_id, e.data, e.error, e.reply_userdata)
-            };
+            let Some(e) = self.mpv.wait_event(0.0) else { break };
+            let (id, data, err, ud) = (e.event_id, e.data, e.error, e.reply_userdata);
             match id {
                 mpv::EV_NONE | mpv::EV_SHUTDOWN => break,
                 mpv::EV_START_FILE => {

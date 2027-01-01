@@ -159,7 +159,15 @@ mod imp {
             let size = (16 * dpi / 96).clamp(16, 64);
             let mut icons = [HICON::default(); 4];
             for (i, g) in [Glyph::Prev, Glyph::Play, Glyph::Pause, Glyph::Next].into_iter().enumerate() {
-                icons[i] = make_icon(g, size).ok_or("CreateIconIndirect failed")?;
+                let Some(icon) = make_icon(g, size) else {
+                    for prev in &icons[..i] {
+                        if !prev.is_invalid() {
+                            let _ = unsafe { DestroyIcon(*prev) };
+                        }
+                    }
+                    return Err("CreateIconIndirect failed".into());
+                };
+                icons[i] = icon;
             }
             Ok(Self { list, hwnd, icons, added: false, buttons: None, progress: None })
         }

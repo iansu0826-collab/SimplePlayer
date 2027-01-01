@@ -840,7 +840,7 @@ impl Feeder {
         let mut finished = false;
         if let Some(m) = &self.mpv {
             loop {
-                let ev = m.wait_event(0.0);
+                let Some(ev) = m.wait_event(0.0) else { break };
                 match ev.event_id {
                     mpv::EV_NONE => break,
                     mpv::EV_SHUTDOWN => {

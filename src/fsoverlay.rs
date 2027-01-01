@@ -135,15 +135,25 @@ mod imp {
             }
             let m: RECT = mi.rcMonitor;
             let (mw, mh) = (m.right - m.left, m.bottom - m.top);
-            if mw <= 0 || mh <= 0 {
+            let Some(expected_len) = (mw > 0 && mh > 0).then(|| (mw as usize).checked_mul(mh as usize)?.checked_mul(4)).flatten() else {
+                return None;
+            };
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
                 return None;
             }
-            let screen = GetDC(std::ptr::null_mut());
             let mem = CreateCompatibleDC(screen);
-            let bmp = CreateCompatibleBitmap(screen, mw, mh);
+            let bmp = if mem.is_null() { std::ptr::null_mut() } else { CreateCompatibleBitmap(screen, mw, mh) };
+            if mem.is_null() || bmp.is_null() {
+                if !mem.is_null() {
+                    DeleteDC(mem);
+                }
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return None;
+            }
             let old = SelectObject(mem, bmp as HGDIOBJ);
             PatBlt(mem, 0, 0, mw, mh, BLACKNESS);
-            if let Some(b) = bg.filter(|b| b.w == mw && b.h == mh && b.rgba.len() == (mw * mh * 4) as usize) {
+            if let Some(b) = bg.filter(|b| b.w == mw && b.h == mh && b.rgba.len() == expected_len) {
                 let mut bgra = b.rgba.clone();
                 for px in bgra.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);

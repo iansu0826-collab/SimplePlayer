@@ -576,8 +576,12 @@ fn read_back(gl: &glow::Context, s: Staged) -> Option<Shot> {
 /// 繪圖回呼一開始(FBO 還是上一個畫面)與關閉程式(`f` = None)時呼叫
 pub(crate) fn save_pending(gl: &glow::Context, st: &mut GlState, back: Option<glow::Framebuffer>, f: Option<&FrameInfo>) {
     if !std::mem::take(&mut st.thumb.leave) {
-        // 封面的邊界、縮放等是非同步套用的:畫面沒有重畫時也要跟上最新的範圍
-        if let Some(f) = f.filter(|f| f.path == st.thumb.tag) {
+        if f.is_none() {
+            if let Some(s) = st.thumb.staged.take() {
+                unsafe { gl.delete_buffer(s.buf); }
+            }
+        } else if let Some(f) = f.filter(|f| f.path == st.thumb.tag) {
+            // 封面的邊界、縮放等是非同步套用的:畫面沒有重畫時也要跟上最新的範圍
             st.thumb.view = f.view;
         }
         return;

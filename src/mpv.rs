@@ -47,6 +47,7 @@ pub const END_REASON_EOF: c_int = 0;
 pub const END_REASON_ERROR: c_int = 4;
 
 #[repr(C)]
+#[derive(Copy, Clone)]
 pub struct Event {
     pub event_id: c_int,
     pub error: c_int,
@@ -540,8 +541,9 @@ impl Mpv {
         out
     }
 
-    pub fn wait_event(&self, timeout: f64) -> &Event {
-        unsafe { &*(self.api.mpv_wait_event)(self.h, timeout) }
+    pub fn wait_event(&self, timeout: f64) -> Option<Event> {
+        let p = unsafe { (self.api.mpv_wait_event)(self.h, timeout) };
+        (!p.is_null()).then(|| unsafe { *p })
     }
 
     /// 設定喚醒回呼。`data` 必須在 mpv 存活期間保持有效。
@@ -637,9 +639,13 @@ unsafe fn parse_screenshot_node(node: &Node) -> Result<(usize, usize, Vec<u8>), 
 // OpenGL render context
 // ---------------------------------------------------------------------------
 
+type GetProc = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
+
 pub struct RenderContext {
     api: Arc<Api>,
     ctx: RenderCtx,
+    get_proc: *mut GetProc,
+    _mpv: Arc<Mpv>,
     /// 渲染目標 FBO 的 GL internalformat(0 = 未知),讓 mpv 的 dither-depth=auto 知道位元深度
     fbo_format: std::sync::atomic::AtomicI32,
 }
@@ -648,21 +654,24 @@ pub struct RenderContext {
 unsafe impl Send for RenderContext {}
 
 unsafe extern "C" fn gl_get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
-    let f = &*(ctx as *const &dyn Fn(&CStr) -> *const c_void);
+    if ctx.is_null() || name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let f = &*(ctx as *const GetProc);
     f(CStr::from_ptr(name)) as *mut c_void
 }
 
 impl RenderContext {
     /// 必須在 GL context 為 current 的情況下呼叫。
-    /// `get_proc` 是 'static:mpv 文件說它只在建立期間使用,但改成永久有效的指標,
-    /// 就算日後的 mpv 版本在其他時機呼叫也不會讀到已釋放的記憶體。
-    pub fn new(mpv: &Mpv, get_proc: &'static dyn Fn(&CStr) -> *const c_void) -> Result<Self, String> {
+    /// 持有 `Arc<Mpv>` 確保 `mpv_render_context_free` 一定在 `mpv_terminate_destroy` 之前執行;
+    /// `get_proc` 由 `RenderContext` 持有,於 `mpv_render_context_free` 之後(或建立失敗時)釋放。
+    pub fn new(mpv: Arc<Mpv>, get_proc: GetProc) -> Result<Self, String> {
         let api = mpv.api.clone();
         let mut ctx: RenderCtx = std::ptr::null_mut();
-        let holder: &'static &'static dyn Fn(&CStr) -> *const c_void = Box::leak(Box::new(get_proc));
+        let holder = Box::into_raw(Box::new(get_proc));
         let mut init = OpenGlInitParams {
             get_proc_address: gl_get_proc,
-            get_proc_address_ctx: holder as *const &'static dyn Fn(&CStr) -> *const c_void as *mut c_void,
+            get_proc_address_ctx: holder as *mut c_void,
         };
         let api_type = cstr("opengl");
         let mut params = [
@@ -672,9 +681,10 @@ impl RenderContext {
         ];
         let r = unsafe { (api.mpv_render_context_create)(&mut ctx, mpv.h, params.as_mut_ptr()) };
         if r < 0 || ctx.is_null() {
+            unsafe { drop(Box::from_raw(holder)) };
             return Err(tf!("mpv_render_context_create 失敗: {}", "mpv_render_context_create failed: {}", mpv.err_str(r)));
         }
-        Ok(Self { api, ctx, fbo_format: std::sync::atomic::AtomicI32::new(0) })
+        Ok(Self { api, ctx, get_proc: holder, _mpv: mpv, fbo_format: std::sync::atomic::AtomicI32::new(0) })
     }
 
     pub unsafe fn set_update_callback(&self, cb: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
@@ -726,6 +736,9 @@ impl Drop for RenderContext {
         unsafe {
             (self.api.mpv_render_context_set_update_callback)(self.ctx, None, std::ptr::null_mut());
             (self.api.mpv_render_context_free)(self.ctx);
+            if !self.get_proc.is_null() {
+                drop(Box::from_raw(self.get_proc));
+            }
         }
     }
 }

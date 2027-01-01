@@ -959,7 +959,7 @@ impl App {
 
         // ---- mpv ----
         dbg_t("settings loaded (2nd) + GL strings");
-        let mpv = Mpv::new(api.clone())?;
+        let mpv = Arc::new(Mpv::new(api.clone())?);
         let hw = hwdec_value(&settings.hwdec);
         for (k, v) in [
             ("config", "no"),
@@ -1055,10 +1055,7 @@ impl App {
         }
         let (tex_raw, fbo_raw) = (tex_raw.unwrap(), fbo_raw.unwrap());
 
-        // 載入器留存到程式結束(只配置一次)
-        let get_proc: &'static std::sync::Arc<dyn Fn(&std::ffi::CStr) -> *const c_void + Send + Sync> =
-            Box::leak(Box::new(get_proc));
-        let render = RenderContext::new(&mpv, &**get_proc)?;
+        let render = RenderContext::new(mpv.clone(), get_proc)?;
         render.set_fbo_format(fbo_fmt.internal());
         dbg_t("mpv render context created");
         let redraw = Arc::new(AtomicBool::new(true));
@@ -1141,7 +1138,7 @@ impl App {
         dbg_t("registry checks done");
         let settings_keymap = settings.keymap.clone();
         let mut app = App {
-            mpv: Arc::new(mpv),
+            mpv,
             gl: gl_state,
             redraw,
             tex_id: None,

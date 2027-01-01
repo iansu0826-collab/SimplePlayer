@@ -42,8 +42,8 @@ mod imp {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterWindowMessageW, WM_APPCOMMAND, WM_COMMAND};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterWindowMessageW, WM_APPCOMMAND, WM_COMMAND, WM_NCDESTROY};
 
     const SUBCLASS_ID: usize = 0x5350_484b; // "SPHK"
     const THBN_CLICKED: u32 = 0x1800;
@@ -64,7 +64,9 @@ mod imp {
     }
 
     unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
-        if msg == WM_APPCOMMAND {
+        if msg == WM_NCDESTROY {
+            unsafe { RemoveWindowSubclass(hwnd, Some(proc_), SUBCLASS_ID) };
+        } else if msg == WM_APPCOMMAND {
             // GET_APPCOMMAND_LPARAM:高位字去掉裝置旗標(FAPPCOMMAND_MASK = 0xF000)
             let cmd = ((lp as usize >> 16) & 0x0fff) as u16;
             if let Some(m) = media_from_appcommand(cmd) {

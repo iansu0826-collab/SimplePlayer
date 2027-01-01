@@ -174,7 +174,7 @@ fn encode_worker(api: Arc<mpv::Api>, opts: Vec<(&'static str, String)>, src: Str
             let _ = m.command(&["stop"]);
             return Err(t!("已取消", "Cancelled").into());
         }
-        let ev = m.wait_event(0.2);
+        let Some(ev) = m.wait_event(0.2) else { continue };
         match ev.event_id {
             mpv::EV_SHUTDOWN => return Err(t!("編碼中斷", "Encoding interrupted").into()),
             mpv::EV_END_FILE => {

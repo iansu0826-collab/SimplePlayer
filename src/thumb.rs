@@ -159,7 +159,7 @@ fn wait_for_loop(total: Duration, quit: &AtomicBool, mut poll: impl FnMut(f64) -
 /// 等待特定事件,逾時或收到退出旗標時回傳 false。
 fn wait_for(m: &Mpv, want: i32, total: Duration, quit: &AtomicBool) -> bool {
     wait_for_loop(total, quit, |slice| {
-        let ev = m.wait_event(slice);
+        let ev = m.wait_event(slice)?;
         match ev.event_id {
             id if id == want => Some(true),
             mpv::EV_SHUTDOWN => Some(false),
