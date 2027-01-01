@@ -757,6 +757,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         self.set_awake(Default::default());
         self.save_resume();
+        self.bookmarks.flush();
         self.settings.save();
         // 保存的播放清單分頁(含播放中分頁目前的位置)
         if self.tabs.iter().any(|t| t.saved) || self.tabs_dirty.is_some() {

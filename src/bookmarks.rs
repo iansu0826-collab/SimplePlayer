@@ -52,11 +52,15 @@ impl BookmarkDb {
         store::data_dir().join("bookmarks.json")
     }
 
-    fn parse(text: Option<&str>) -> Vec<Entry> {
-        let raw: Vec<Entry> = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    fn parse(text: Option<&str>) -> Option<Vec<Entry>> {
+        let raw: Vec<Entry> = match text {
+            None => Vec::new(),
+            Some(t) => serde_json::from_str(t).ok()?,
+        };
         let mut out: Vec<Entry> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for mut e in raw.into_iter().take(MAX_VIDEOS * 2) {
-            if e.path.is_empty() || e.path.len() > 32_768 || e.path.contains('\0') || out.iter().any(|o| o.path == e.path) {
+            if e.path.is_empty() || e.path.len() > 32_768 || e.path.contains('\0') || seen.contains(&e.path) {
                 continue;
             }
             e.marks.retain(|m| m.t.is_finite() && (0.0..1e7).contains(&m.t));
@@ -67,11 +71,12 @@ impl BookmarkDb {
             e.marks.dedup_by(|a, b| (a.t - b.t).abs() < SAME);
             e.marks.truncate(MAX_PER_VIDEO);
             if !e.marks.is_empty() {
+                seen.insert(e.path.clone());
                 out.push(e);
             }
         }
         Self::prune(&mut out);
-        out
+        Some(out)
     }
 
     fn prune(data: &mut Vec<Entry>) {
@@ -82,7 +87,7 @@ impl BookmarkDb {
     }
 
     pub fn load() -> Self {
-        Self { data: Self::parse(store::read_limited(&Self::path()).as_deref()), ops: Vec::new() }
+        Self { data: Self::parse(store::read_limited(&Self::path()).as_deref()).unwrap_or_default(), ops: Vec::new() }
     }
 
     /// 套用一個變更;回傳 false = 沒有作用(例如已達上限)
@@ -148,18 +153,34 @@ impl BookmarkDb {
         ok
     }
 
+    pub fn flush(&mut self) {
+        if !self.ops.is_empty() {
+            self.save();
+        }
+    }
+
     /// 合併寫入:讀取磁碟上最新的(其他播放器可能改過),套用本視窗的變更後寫回
     fn save(&mut self) {
         let ops = std::mem::take(&mut self.ops);
         let path = Self::path();
-        let merged = store::update_file("bookmarks", &path, |text| {
-            let mut data = Self::parse(text);
+        let merged = store::with_file_lock("bookmarks", || {
+            let text = store::read_data(&path, 2 * 1024 * 1024)
+                .inspect_err(|e| crate::dbg_t(&format!("store: can't read bookmarks, not overwriting: {e}")))
+                .ok()?;
+            let mut data = match Self::parse(text.as_deref()) {
+                Some(d) => d,
+                None => {
+                    crate::dbg_t("bookmarks: malformed JSON on disk, not overwriting");
+                    return None;
+                }
+            };
             let t = now();
             for op in &ops {
                 Self::apply(&mut data, op, t);
             }
-            data
-        });
+            store::write_atomic(&path, &serde_json::to_string(&data).ok()?).then_some(data)
+        })
+        .flatten();
         match merged {
             Some(m) => self.data = m,
             None => self.ops = ops,
@@ -407,9 +428,35 @@ mod tests {
     fn parse_validates() {
         let text = r#"[{"path":"a","marks":[{"t":5},{"t":-1},{"t":5.2,"note":"dup"},{"t":1e9}],"touched":1},
                       {"path":"","marks":[{"t":1}]},{"path":"a","marks":[{"t":7}]},{"path":"b","marks":[]}]"#;
-        let d = BookmarkDb::parse(Some(text));
+        let d = BookmarkDb::parse(Some(text)).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].marks, vec![m(5.0, "")]);
-        assert!(BookmarkDb::parse(Some("garbage")).is_empty());
+        assert!(BookmarkDb::parse(Some("garbage")).is_none());
+    }
+
+    #[test]
+    fn parse_malformed_returns_none() {
+        assert_eq!(BookmarkDb::parse(None), Some(Vec::new()));
+        assert_eq!(BookmarkDb::parse(Some("[]")), Some(Vec::new()));
+        assert_eq!(BookmarkDb::parse(Some("not json")), None);
+        assert_eq!(BookmarkDb::parse(Some(r#"[{"path":"a""#)), None);
+    }
+
+    #[test]
+    fn parse_dedups_duplicate_paths() {
+        let text = r#"[
+            {"path":"a","marks":[{"t":1.0,"note":"first"}],"touched":1},
+            {"path":"b","marks":[{"t":2.0,"note":"b1"}],"touched":2},
+            {"path":"a","marks":[{"t":9.0,"note":"dup"}],"touched":3},
+            {"path":"c","marks":[],"touched":4},
+            {"path":"c","marks":[{"t":3.0,"note":"after_empty"}],"touched":5},
+            {"path":"b","marks":[{"t":8.0,"note":"b2"}],"touched":6}
+        ]"#;
+        let d = BookmarkDb::parse(Some(text)).unwrap();
+        let paths: Vec<&str> = d.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["a", "b", "c"]);
+        assert_eq!(d[0].marks, vec![m(1.0, "first")]);
+        assert_eq!(d[1].marks, vec![m(2.0, "b1")]);
+        assert_eq!(d[2].marks, vec![m(3.0, "after_empty")]);
     }
 }
