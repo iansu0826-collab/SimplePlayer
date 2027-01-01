@@ -844,10 +844,23 @@ impl Drop for TempCookieGuard {
     }
 }
 
+const BILI_COOKIE_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn read_cookie_file_capped(path: &Path, cap: u64) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(cap + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > cap {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 fn load_bili_cookie_header_uncached(cookies: &crate::features::Cookies) -> Option<String> {
     match cookies {
         crate::features::Cookies::File(path) => {
-            let text = std::fs::read_to_string(path).ok()?;
+            let text = read_cookie_file_capped(Path::new(path), MAX_BODY)?;
             parse_netscape_bili_cookies(&text)
         }
         crate::features::Cookies::Browser(browser) => {
@@ -859,20 +872,46 @@ fn load_bili_cookie_header_uncached(cookies: &crate::features::Cookies) -> Optio
                 .unwrap_or(1);
             let guard = TempCookieGuard(dir.join(format!("bili-ck-{}-{nonce}.tmp", std::process::id())));
             let t0 = Instant::now();
-            let mut cmd = std::process::Command::new(&ytdlp);
-            crate::util::no_window(&mut cmd);
-            let out = cmd
-                .args(["--cookies-from-browser", browser, "--cookies"])
-                .arg(&guard.0)
-                .args(["--skip-download", "--no-warnings", "https://www.bilibili.com/robots.txt"])
-                .output()
-                .ok()?;
-            let text = std::fs::read_to_string(&guard.0).ok()?;
-            let header = parse_netscape_bili_cookies(&text);
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done = Arc::new((Mutex::new(false), Condvar::new()));
+            let _timer = {
+                let (cancel, done) = (cancel.clone(), done.clone());
+                std::thread::Builder::new().name("bili-ck-timeout".into()).spawn(move || {
+                    let Ok(mut g) = done.0.lock() else { return };
+                    while !*g {
+                        let Ok((ng, wr)) = done.1.wait_timeout(g, BILI_COOKIE_TIMEOUT) else { return };
+                        g = ng;
+                        if wr.timed_out() {
+                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                            return;
+                        }
+                    }
+                })
+            };
+            let args: Vec<String> = vec![
+                "--ignore-config".into(),
+                "--cookies-from-browser".into(),
+                browser.to_string(),
+                "--cookies".into(),
+                guard.0.to_string_lossy().into_owned(),
+                "--skip-download".into(),
+                "--no-warnings".into(),
+            ];
+            let res = crate::ytlist::run_tool(&ytdlp, args, None, "https://www.bilibili.com/robots.txt", &cancel);
+            if let Ok(mut g) = done.0.lock() {
+                *g = true;
+                done.1.notify_all();
+            }
+            let timed_out = cancel.load(std::sync::atomic::Ordering::Acquire);
+            let header = (!timed_out)
+                .then(|| read_cookie_file_capped(&guard.0, MAX_BODY))
+                .flatten()
+                .and_then(|text| parse_netscape_bili_cookies(&text));
             crate::dbg_t(&format!(
-                "streamfast bili cookie warm ({browser}): ok={} exit={} in {:.0} ms",
+                "streamfast bili cookie warm ({browser}): ok={} timed_out={} res={} in {:.0} ms",
                 header.is_some(),
-                out.status.code().unwrap_or(-1),
+                timed_out,
+                res.is_ok(),
                 t0.elapsed().as_secs_f64() * 1000.0
             ));
             header
@@ -1211,5 +1250,17 @@ mod tests {
         assert!(hdr.contains("buvid3=xyz"));
         assert!(!hdr.contains("old_expired"));
         assert!(!hdr.contains("other="));
+    }
+
+    #[test]
+    fn caps_cookie_file_read() {
+        let p = std::env::temp_dir().join(format!("sp-test-ck-{}.txt", std::process::id()));
+        let _guard = TempCookieGuard(p.clone());
+        let valid = ".bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tok123\n";
+        std::fs::write(&p, valid).unwrap();
+        assert_eq!(read_cookie_file_capped(&p, 1024).as_deref(), Some(valid));
+        assert_eq!(read_cookie_file_capped(&p, 8), None);
+        let hdr = load_bili_cookie_header_uncached(&crate::features::Cookies::File(p.to_string_lossy().into_owned()));
+        assert_eq!(hdr.as_deref(), Some("SESSDATA=ok123"));
     }
 }
