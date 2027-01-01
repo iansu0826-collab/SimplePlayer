@@ -4,11 +4,14 @@
   window.addEventListener("sp-req-bili-playinfo", () => {
     let detail = null;
     try {
-      // SPA 切換影片後 window.__playinfo__ 可能是舊影片,先核對路徑上的 BV 號
+      // SPA 切換影片或分 P 後 window.__playinfo__ 可能是舊影片,先核對路徑上的 BV 號與 ?p=
       const pathBv = location.pathname.match(/\/video\/(BV[A-Za-z0-9]{10})/i)?.[1];
       const stateBv = window.__INITIAL_STATE__?.bvid;
       const bvOk = !pathBv || !stateBv || pathBv.toLowerCase() === String(stateBv).toLowerCase();
-      const dash = bvOk ? window.__playinfo__?.data?.dash : null;
+      const urlP = Number(new URLSearchParams(location.search).get("p") || 1);
+      const stateP = window.__INITIAL_STATE__?.p;
+      const pOk = stateP == null || Number(stateP) === urlP;
+      const dash = bvOk && pOk ? window.__playinfo__?.data?.dash : null;
       if (dash && Array.isArray(dash.video) && Array.isArray(dash.audio)) {
         const pick = (arr) =>
           arr.slice(0, 16).map((it) => ({

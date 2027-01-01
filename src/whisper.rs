@@ -504,7 +504,7 @@ pub fn is_noise_text(t: &str) -> bool {
     if t.is_empty() {
         return true;
     }
-    let bracketed = (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')')) || (t.starts_with('(') && t.ends_with(')')) || (t.starts_with('♪') && t.ends_with('♪'));
+    let bracketed = (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')')) || (t.starts_with('（') && t.ends_with('）')) || (t.starts_with('♪') && t.ends_with('♪'));
     bracketed || t.chars().all(|c| !c.is_alphanumeric() && !is_cjk(c))
 }
 
@@ -1656,6 +1656,7 @@ mod tests {
     fn noise_markers() {
         assert!(is_noise_text("[MUSIC]"));
         assert!(is_noise_text("(applause)"));
+        assert!(is_noise_text("（掌聲）"));
         assert!(is_noise_text("♪ ♪"));
         assert!(!is_noise_text("Hello"));
         assert!(!is_noise_text("你好"));

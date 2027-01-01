@@ -542,24 +542,46 @@ impl App {
     }
 
     pub(crate) fn update_ytdlp(&mut self, ctx: &egui::Context) {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(exe) = self.ytdlp.clone() else {
             self.osd(t!("找不到 yt-dlp", "yt-dlp not found"));
             return;
         };
+        if BUSY.swap(true, Ordering::AcqRel) {
+            self.osd(t!("正在更新 yt-dlp…", "Updating yt-dlp…"));
+            return;
+        }
         self.osd(t!("正在更新 yt-dlp…", "Updating yt-dlp…"));
         let (tx, ctx) = (self.clip_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let mut cmd = std::process::Command::new(exe);
-            cmd.arg("-U");
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    BUSY.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard;
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("-U").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            if let Some(dir) = exe.parent() {
+                cmd.current_dir(dir);
+            }
             crate::util::no_window(&mut cmd);
-            let msg = match cmd.output() {
-                Ok(o) => {
-                    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
-                    let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-                    if o.status.success() {
-                        format!("yt-dlp: {last}")
-                    } else {
-                        tf!("yt-dlp 更新失敗: {last}", "yt-dlp update failed: {last}")
+            let msg = match cmd.spawn() {
+                Ok(child) => {
+                    #[cfg(windows)]
+                    let _job = crate::ytlist::Job::for_child(&child);
+                    match child.wait_with_output() {
+                        Ok(o) => {
+                            let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+                            let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                            if o.status.success() {
+                                format!("yt-dlp: {last}")
+                            } else {
+                                tf!("yt-dlp 更新失敗: {last}", "yt-dlp update failed: {last}")
+                            }
+                        }
+                        Err(e) => tf!("無法執行 yt-dlp: {e}", "Can't run yt-dlp: {e}"),
                     }
                 }
                 Err(e) => tf!("無法執行 yt-dlp: {e}", "Can't run yt-dlp: {e}"),

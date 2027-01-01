@@ -296,11 +296,6 @@ impl App {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn controls_ui(&mut self, ui: &mut egui::Ui) {
-        self.controls_ui_mode(ui, false);
-    }
-
     pub(crate) fn controls_ui_mode(&mut self, ui: &mut egui::Ui, on_overlay: bool) {
         let th = crate::theme::theme(ui.ctx());
         let pal = th.palette;

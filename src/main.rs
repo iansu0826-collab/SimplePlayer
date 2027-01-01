@@ -226,7 +226,7 @@ pub(crate) fn try_promote() -> bool {
 
 /// 除錯計時(SP_DEBUG_LOG 開啟時輸出「距程式啟動幾毫秒」)。
 pub(crate) fn dbg_t(label: &str) {
-    if std::env::var_os("SP_DEBUG_LOG").is_some() {
+    if dbg_on() {
         let t = START.get_or_init(Instant::now).elapsed();
         eprintln!("[{:>7.1} ms] {label}", t.as_secs_f64() * 1000.0);
     }
@@ -947,7 +947,7 @@ impl App {
         dbg_t(&format!("GL: {gl_version} | {gl_renderer}"));
         dbg_t(&format!(
             "hwdec interop: {} (zero-copy possible: {}, ANGLE dlls present: {})",
-            hwdec_interop(is_angle, &gl_renderer),
+            gfxplan::hwdec_interop(is_angle, &gl_renderer),
             gfxplan::zero_copy_possible(is_angle, &gl_renderer),
             angle_available()
         ));
@@ -994,7 +994,7 @@ impl App {
         // 硬體解碼直通用的 interop:預設 mpv 會逐一嘗試全部,其中 CUDA 會呼叫 cuInit,
         // 在雙顯示卡筆電上會喚醒休眠中的 NVIDIA 獨顯,實測讓啟動多花 0.7~1.4 秒,
         // 而且只有「OpenGL 後端 + NVIDIA 負責繪圖」時才可能成功。複製模式不需要 interop。
-        mpv.option("gpu-hwdec-interop", hwdec_interop(is_angle, &gl_renderer));
+        mpv.option("gpu-hwdec-interop", gfxplan::hwdec_interop(is_angle, &gl_renderer));
         // shader 快取:config=no 時 mpv 沒有快取資料夾,每次開檔都要重新編譯 shader
         if let Some(dir) = shader_cache_dir() {
             mpv.option("gpu-shader-cache-dir", &dir.to_string_lossy());
@@ -1442,14 +1442,6 @@ fn hwdec_value(s: &str) -> &'static str {
         "no" => "no",
         _ => "auto-safe",
     }
-}
-
-/// 依繪圖後端決定要載入的 hwdec interop(mpv 的 gpu-hwdec-interop)。
-/// - ANGLE:只有 d3d11-egl 能用(D3D11VA / QSV 直通)
-/// - OpenGL 且由 NVIDIA 繪圖:cuda(NVDEC 直通)
-/// - 其他 OpenGL:沒有可用的直通方式,只用複製模式
-fn hwdec_interop(is_angle: bool, gl_renderer: &str) -> &'static str {
-    gfxplan::hwdec_interop(is_angle, gl_renderer)
 }
 
 /// mpv shader 快取資料夾(%LOCALAPPDATA%\SimplePlayer\shader-cache)。建立失敗就不使用快取。

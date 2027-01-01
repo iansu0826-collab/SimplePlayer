@@ -186,8 +186,9 @@ mod imp {
             .unwrap_or_default();
         // 只有原本登錄的執行檔不見了才改登錄為目前這份;舊版登錄缺少 MultiSelectModel 時,
         // 由登錄的那份程式自己補上
-        let gone = super::registered_exe_gone(super::exe_from_command(&cur));
-        if gone || (cur.contains(&exe) && multi != "Player") {
+        let reg_exe = super::exe_from_command(&cur);
+        let gone = super::registered_exe_gone(reg_exe);
+        if gone || (reg_exe.is_some_and(|p| p.eq_ignore_ascii_case(&exe)) && multi != "Player") {
             let _ = register();
         }
     }
