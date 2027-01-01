@@ -352,6 +352,8 @@ pub struct Picker {
     pub fetching: Option<(usize, bool, FetchRx)>,
     /// 正在預覽的候選
     pub preview: Option<usize>,
+    /// 快取的預覽文字(候選位置, 最多 8 行)
+    pub preview_cache: Option<(usize, String)>,
 }
 
 #[derive(Default)]
@@ -359,6 +361,8 @@ pub struct AudioView {
     /// 使用者按了「只播放聲音」(vid=no)
     pub forced: bool,
     pub meta: Meta,
+    /// 快取的 YouTube MV 歌名與演出者猜測(隨 metadata 更新)
+    yt_guess: Option<crate::lyrics::Query>,
     /// 目前載入的歌詞(來源檔案, 內容)
     lyrics: Option<(LyricSrc, Arc<Lyrics>)>,
     /// 線上查詢
@@ -483,6 +487,7 @@ impl AudioView {
 
     pub fn reset(&mut self) {
         self.meta = Meta::default();
+        self.yt_guess = None;
         self.lyrics = None;
         self.loading = None;
         self.online = Online::Idle;
@@ -519,6 +524,18 @@ fn localize(f: crate::lyrics::Found, to_trad: bool) -> crate::lyrics::Found {
         Found::Plain(t) => Found::Plain(conv(t)),
         other => other,
     }
+}
+
+/// YouTube 的 MV(只有影片標題與頻道):整理歌名與演出者
+fn yt_guess_from_meta(m: &Meta) -> Option<crate::lyrics::Query> {
+    (m.artist.is_empty() && m.icy.is_empty() && !m.title.is_empty() && !m.uploader.is_empty())
+        .then(|| crate::lyrics::Query::build(m, "", None, 0.0))
+        .flatten()
+}
+
+/// 預覽用的前 8 行非空歌詞
+fn picker_preview_text(l: &Lyrics) -> String {
+    l.lines.iter().map(|(_, s)| s.as_str()).filter(|s| !s.is_empty()).take(8).collect::<Vec<_>>().join("\n")
 }
 
 impl App {
@@ -585,7 +602,9 @@ impl App {
     }
 
     pub(crate) fn on_metadata(&mut self, v: &mpv::Value) {
-        self.audio.meta = Meta::from_node(v);
+        let m = Meta::from_node(v);
+        self.audio.yt_guess = yt_guess_from_meta(&m);
+        self.audio.meta = m;
     }
 
     /// 音軌清單變了:找同名的 .lrc 歌詞(優先用目前選取的字幕軌)
@@ -718,6 +737,17 @@ impl App {
         self.poll_online();
         self.poll_lyrics_translate();
         self.poll_picker();
+        if self.audio_mode().is_some() {
+            // 自動翻譯外語歌詞(來源沒附翻譯且使用者已開啟自動翻譯時)
+            if self.settings.lyr_auto_translate && self.settings.lyr_translation && self.audio.lyrics.is_some() {
+                self.audio_translate_lyrics(false);
+            }
+            // 自動查詢:等歌曲資訊與長度到齊(或 1.5 秒後)
+            let since = *self.audio.since.get_or_insert_with(Instant::now);
+            if self.settings.lrclib_auto && (self.st.dur > 0.0 || since.elapsed() > Duration::from_millis(1500)) {
+                self.audio_online_lyrics(false);
+            }
+        }
     }
 
     /// 給手機遙控用的歌詞版本簽章(內容、候選、搜尋/翻譯狀態或時間微調任一改變時就會變)
@@ -1024,6 +1054,7 @@ impl App {
         pk.fetched.clear();
         pk.fetching = None;
         pk.preview = None;
+        pk.preview_cache = None;
         if let Some((i, f)) = out.chosen {
             pk.fetched.insert(i, Ok(f));
         }
@@ -1034,6 +1065,16 @@ impl App {
         self.redraw.store(true, Ordering::Release);
     }
 
+    fn set_picker_preview(&mut self, i: usize, f: &crate::lyrics::Found) {
+        if self.audio.picker.preview_cache.as_ref().is_some_and(|(ci, _)| *ci == i) {
+            self.audio.picker.preview = Some(i);
+            return;
+        }
+        let text = self.lyrics_of(f).map(|l| picker_preview_text(&l)).unwrap_or_default();
+        self.audio.picker.preview = Some(i);
+        self.audio.picker.preview_cache = Some((i, text));
+    }
+
     /// 「歌詞來源」視窗:下載候選 i(apply = 下載完就套用)
     fn picker_fetch(&mut self, i: usize, apply: bool) {
         self.sync_better_lyrics_config();
@@ -1042,7 +1083,7 @@ impl App {
             if apply {
                 self.picker_apply(i, &f);
             } else {
-                self.audio.picker.preview = Some(i);
+                self.set_picker_preview(i, &f);
             }
             return;
         }
@@ -1066,11 +1107,20 @@ impl App {
         let (i, apply) = (*i, *apply);
         self.audio.picker.fetching = None;
         self.audio.picker.fetched.insert(i, res.clone());
-        self.audio.picker.preview = Some(i);
         match res {
-            Ok(f) if apply => self.picker_apply(i, &f),
-            Err(e) if apply => self.osd(tf!("無法下載歌詞:{e}", "Couldn't download the lyrics: {e}")),
-            _ => {}
+            Ok(f) => {
+                self.set_picker_preview(i, &f);
+                if apply {
+                    self.picker_apply(i, &f);
+                }
+            }
+            Err(e) => {
+                self.audio.picker.preview = Some(i);
+                self.audio.picker.preview_cache = None;
+                if apply {
+                    self.osd(tf!("無法下載歌詞:{e}", "Couldn't download the lyrics: {e}"));
+                }
+            }
         }
     }
 
@@ -1112,7 +1162,6 @@ impl App {
 
     /// 「歌詞來源」視窗
     pub(crate) fn lyrics_picker_window(&mut self, ctx: &egui::Context) {
-        self.poll_picker();
         if !self.audio.picker.open {
             return;
         }
@@ -1219,12 +1268,12 @@ impl App {
             if let Some(i) = pk.preview {
                 ui.separator();
                 match pk.fetched.get(&i) {
-                    Some(Ok(f)) => {
-                        let lines: Vec<String> = self.lyrics_of(f).map(|l| l.lines.iter().map(|(_, s)| s.clone()).filter(|s| !s.is_empty()).take(8).collect()).unwrap_or_default();
-                        if lines.is_empty() {
+                    Some(Ok(_)) => {
+                        let text = pk.preview_cache.as_ref().filter(|(ci, _)| *ci == i).map(|(_, s)| s.as_str()).unwrap_or("");
+                        if text.is_empty() {
                             ui.label(RichText::new(t!("(沒有歌詞)", "(no lyrics)")).weak());
                         } else {
-                            ui.label(RichText::new(lines.join("\n")).small());
+                            ui.label(RichText::new(text).small());
                         }
                     }
                     Some(Err(e)) => {
@@ -1283,28 +1332,12 @@ impl App {
 
     /// 在影片區域上畫純音訊畫面(不是純音訊時把封面的邊界還原)
     pub(crate) fn audio_view_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        self.poll_lyrics();
-        self.poll_online();
-        self.poll_lyrics_translate();
         let Some(has_cover) = self.audio_mode().filter(|_| self.settings.audio_view) else {
             self.set_margins([0.0; 4]);
             self.set_subs_hidden(false);
             self.audio.bg.stop_spectrum();
             return;
         };
-        // 自動翻譯外語歌詞(來源沒附翻譯且使用者已開啟自動翻譯時)
-        if self.settings.lyr_auto_translate && self.settings.lyr_translation && self.audio.lyrics.is_some() {
-            self.audio_translate_lyrics(false);
-        }
-        // 自動查詢:等歌曲資訊與長度到齊(或 1.5 秒後)
-        let since = *self.audio.since.get_or_insert_with(Instant::now);
-        if self.settings.lrclib_auto {
-            if self.st.dur > 0.0 || since.elapsed() > Duration::from_millis(1500) {
-                self.audio_online_lyrics(false);
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(300));
-            }
-        }
         // 歌詞畫在這裡:mpv 不要再把同一個 .lrc 當字幕疊在封面上
         self.set_subs_hidden(matches!(self.audio.lyrics, Some((LyricSrc::File(_), _))));
         let mini = self.is_mini();
@@ -1345,20 +1378,17 @@ impl App {
         }
         if animate {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
-        } else if !self.st.paused {
+        } else if !self.st.paused && self.audio.lyrics.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         // 文字(這個 ui 之後不再畫別的東西,不必還原透明度)
         ui.multiply_opacity(text_alpha);
         let p = ui.painter_at(rect);
         let m = &self.audio.meta;
-        // YouTube 的 MV(只有影片標題與頻道):顯示整理過的歌名與演出者
-        let yt_guess = (m.artist.is_empty() && m.icy.is_empty() && !m.title.is_empty() && !m.uploader.is_empty())
-            .then(|| crate::lyrics::Query::build(m, "", None, 0.0))
-            .flatten();
+        let yt_guess = self.audio.yt_guess.as_ref();
         let title = if !m.icy.is_empty() {
             m.icy.clone()
-        } else if let Some(q) = &yt_guess {
+        } else if let Some(q) = yt_guess {
             q.title.clone()
         } else if !m.title.is_empty() {
             m.title.clone()
@@ -1376,7 +1406,7 @@ impl App {
         p.galley(Pos2::new(text.min.x, y), g, Color32::WHITE);
         y += gh + if mini { 2.0 } else { 6.0 };
         // 沒有演出者標籤(YouTube 的 MV)時顯示頻道名稱
-        let up = match &yt_guess {
+        let up = match yt_guess {
             Some(q) => q.artist.clone(),
             None if m.artist.is_empty() => crate::lyrics::clean_uploader(&m.uploader),
             None => String::new(),
@@ -1998,5 +2028,16 @@ mod tests {
         // 迷你版面封面與文字區都在視窗範圍內
         let (c, t) = audio_layout_mini(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 270.0)));
         assert!(c.min.x >= 0.0 && t.max.x <= 480.0 && t.width() > 260.0, "c={c:?} t={t:?}");
+    }
+
+    #[test]
+    fn picker_preview_and_yt_guess_helpers() {
+        let l = parse_lrc("[00:01] \n[00:02]a\n[00:03]b\n[00:04]c\n[00:05]d\n[00:06]e\n[00:07]f\n[00:08]g\n[00:09]h\n[00:10]i").unwrap();
+        assert_eq!(picker_preview_text(&l), "a\nb\nc\nd\ne\nf\ng\nh");
+        let mv = Meta { title: "Artist - Song (Official MV)".into(), uploader: "Artist Official".into(), ..Default::default() };
+        let q = yt_guess_from_meta(&mv).unwrap();
+        assert_eq!((q.artist.as_str(), q.title.as_str()), ("Artist", "Song"));
+        let tagged = Meta { artist: "Artist".into(), ..mv };
+        assert!(yt_guess_from_meta(&tagged).is_none());
     }
 }
