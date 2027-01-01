@@ -346,6 +346,17 @@ pub struct KeyEditor {
     pub msg: String,
 }
 
+impl KeyEditor {
+    /// 設定視窗關閉或切離「按鍵」分頁時清除殘留的按鍵擷取
+    pub(crate) fn active_capture(&mut self, show_settings: bool, on_keys_tab: bool) -> Option<Act> {
+        if !show_settings || !on_keys_tab {
+            self.capture = None;
+            return None;
+        }
+        self.capture
+    }
+}
+
 impl App {
     /// 把動作的按鍵加在文字後面:「播放 (空白鍵)」;沒設定快捷鍵就只有文字
     pub(crate) fn with_key(&self, text: &str, a: Act) -> String {
@@ -383,7 +394,8 @@ impl App {
 
     /// 等待設定按鍵時:取得按下的按鍵。回傳 true = 這一幀的按鍵已被拿去設定(不要再執行快捷鍵)
     pub(crate) fn capture_key(&mut self, ctx: &egui::Context) -> bool {
-        let Some(act) = self.key_editor.capture else { return false };
+        let on_keys = self.settings_tab == crate::settingswin::SettingsTab::Keys;
+        let Some(act) = self.key_editor.active_capture(self.show_settings, on_keys) else { return false };
         let got = ctx.input_mut(|i| {
             let mut got = None;
             i.events.retain(|e| {
@@ -658,5 +670,21 @@ mod tests {
         let back = km.to_custom();
         assert_eq!(back.len(), 2);
         assert!(back.contains_key("play_pause") && back.contains_key("mute"));
+    }
+
+    #[test]
+    fn active_capture_clears_when_settings_closed_or_tab_switched() {
+        let mut ed = KeyEditor { capture: Some(Act::PlayPause), ..Default::default() };
+        assert_eq!(ed.active_capture(true, true), Some(Act::PlayPause));
+        assert_eq!(ed.capture, Some(Act::PlayPause));
+
+        // 切換分頁應清除 capture
+        assert_eq!(ed.active_capture(true, false), None);
+        assert_eq!(ed.capture, None);
+
+        // 關閉設定視窗也應清除 capture
+        ed.capture = Some(Act::Mute);
+        assert_eq!(ed.active_capture(false, true), None);
+        assert_eq!(ed.capture, None);
     }
 }
