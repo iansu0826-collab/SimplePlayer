@@ -9,7 +9,7 @@ pub fn is_network(p: &Path) -> bool {
     const DRIVE_REMOTE: u32 = 4;
     let s = p.to_string_lossy();
     // \\server\share、\\?\UNC\server\share
-    if s.starts_with(r"\\?\UNC\") || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\")) {
+    if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\")) || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\")) {
         return true;
     }
     let body = s.strip_prefix(r"\\?\").unwrap_or(&s);
@@ -38,7 +38,8 @@ pub fn is_network(p: &Path) -> bool {
     for line in mounts.lines() {
         let mut it = line.split_whitespace();
         let (_, Some(mnt), Some(fs)) = (it.next(), it.next(), it.next()) else { continue };
-        if ps.starts_with(mnt) && best.map(|(l, _)| mnt.len() > l).unwrap_or(true) {
+        let boundary = mnt == "/" || ps.len() == mnt.len() || ps.as_bytes().get(mnt.len()) == Some(&b'/');
+        if ps.starts_with(mnt) && boundary && best.map(|(l, _)| mnt.len() > l).unwrap_or(true) {
             let net = matches!(fs, "cifs" | "smb3" | "smbfs" | "nfs" | "nfs4" | "fuse.sshfs" | "9p");
             best = Some((mnt.len(), net));
         }
@@ -53,7 +54,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn unc_and_local_paths() {
-        for unc in [r"\\nas\videos\movie.mkv", r"\\?\UNC\nas\videos\movie.mkv"] {
+        for unc in [r"\\nas\videos\movie.mkv", r"\\?\UNC\nas\videos\movie.mkv", r"\\?\unc\server\share\a.mkv"] {
             let p = Path::new(unc);
             assert!(is_network(p), "{unc}");
             // 網路磁碟走 netfs 設定,不套用 http(s) 串流邏輯

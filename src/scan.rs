@@ -186,7 +186,11 @@ pub fn matching_subs(video: &Path, subs: &HashMap<PathBuf, Vec<PathBuf>>) -> Vec
             v.iter()
                 .filter(|s| {
                     s.file_name()
-                        .map(|n| n.to_string_lossy().to_lowercase().starts_with(&stem))
+                        .map(|n| {
+                            let n = n.to_string_lossy().to_lowercase();
+                            n.strip_prefix(&stem)
+                                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+                        })
                         .unwrap_or(false)
                 })
                 .cloned()
@@ -254,6 +258,20 @@ mod tests {
         assert_eq!(m.len(), 2);
         let m = matching_subs(&t.0.join("b 10.mkv"), &subs);
         assert_eq!(names(&m), ["b 10.ass"]);
+    }
+
+    #[test]
+    fn matching_subs_checks_stem_boundary() {
+        let t = TempDir::new("sub-boundary");
+        t.touch("ep1.mp4");
+        t.touch("ep1.srt");
+        t.touch("ep1.zh.srt");
+        t.touch("ep10.srt");
+        let mut subs = HashMap::new();
+        list_dir(&t.0, &mut subs);
+        let mut m = names(&matching_subs(&t.0.join("ep1.mp4"), &subs));
+        m.sort();
+        assert_eq!(m, ["ep1.srt", "ep1.zh.srt"]);
     }
 
     #[test]
