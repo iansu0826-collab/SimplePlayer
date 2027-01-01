@@ -90,10 +90,7 @@ fn wt_safe_url(u: &str) -> bool {
         return false;
     }
     let last = h_low.rsplit('.').next().unwrap_or("");
-    if last.starts_with("0x") || !last.bytes().any(|b| b.is_ascii_alphabetic()) {
-        return false;
-    }
-    true
+    !last.starts_with("0x") && last.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

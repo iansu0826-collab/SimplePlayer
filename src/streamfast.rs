@@ -1305,7 +1305,7 @@ mod tests {
             let _guard = PendingGuard::new(&state, key.clone());
             assert!(matches!(state.0.lock().unwrap().slots.get(&key), Some(Slot::Pending)));
         }
-        assert!(state.0.lock().unwrap().slots.get(&key).is_none());
+        assert!(!state.0.lock().unwrap().slots.contains_key(&key));
 
         state.0.lock().unwrap().slots.insert(key.clone(), Slot::Pending);
         let guard = PendingGuard::new(&state, key.clone());
