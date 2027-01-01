@@ -226,7 +226,7 @@ fn sweep() {
             m.is_file().then(|| FileInfo { name: e.file_name().to_string_lossy().into_owned(), size: m.len(), age })
         })
         .collect();
-    let live: HashSet<String> = store::with_file_lock("history", || history::HistoryDb::load().items().iter().map(|i| file_name(&i.path)).collect());
+    let live: HashSet<String> = store::with_file_lock("history", || history::HistoryDb::load().items().iter().map(|i| file_name(&i.path)).collect()).unwrap_or_default();
     if live.is_empty() {
         return; // 清除記錄時已經刪過;這裡多半是記錄檔讀不到,不能把縮圖當成多餘的
     }

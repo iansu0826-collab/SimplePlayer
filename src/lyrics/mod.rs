@@ -339,11 +339,14 @@ fn choices_path() -> std::path::PathBuf {
     crate::store::data_dir().join("lyrics_choice.json")
 }
 
-pub fn load_choices() -> HashMap<String, Choice> {
-    let text = crate::store::read_data(&choices_path(), 4 * 1024 * 1024).ok().flatten();
-    let mut m: HashMap<String, Choice> = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+fn parse_choices(text: Option<&str>) -> HashMap<String, Choice> {
+    let mut m: HashMap<String, Choice> = text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
     m.retain(|k, c| k.len() <= 1024 && c.id.len() <= 200 && c.extra.len() <= 200 && c.offset.is_finite() && c.offset.abs() <= 60.0 && (c.src.is_empty() || Source::from_id(&c.src).is_some()));
     m
+}
+
+pub fn load_choices() -> HashMap<String, Choice> {
+    parse_choices(crate::store::read_data(&choices_path(), 4 * 1024 * 1024).ok().flatten().as_deref())
 }
 
 /// 只留最近用過的 MAX_CHOICES 首
@@ -361,10 +364,19 @@ pub fn prune_choices(m: &mut HashMap<String, Choice>) {
     }
 }
 
-pub fn save_choices(m: &HashMap<String, Choice>) {
-    if let Ok(t) = serde_json::to_string(m) {
-        crate::store::write_atomic(&choices_path(), &t);
+fn merge_choices(disk_text: Option<&str>, local: &HashMap<String, Choice>) -> HashMap<String, Choice> {
+    let mut merged = parse_choices(disk_text);
+    for (k, c) in local {
+        if merged.get(k).is_none_or(|old| c.at >= old.at) {
+            merged.insert(k.clone(), c.clone());
+        }
     }
+    prune_choices(&mut merged);
+    merged
+}
+
+pub fn save_choices(m: &HashMap<String, Choice>) {
+    crate::store::update_file("lyrics_choice", &choices_path(), |text| merge_choices(text, m));
 }
 
 /// 設定裡的來源清單 → 來源(去掉不認得的與重複的)
@@ -504,6 +516,42 @@ mod tests {
             let out = search_all(&q, &Source::ALL, true);
             println!("{t} | search_all: {} cands, chosen={:?}, errors={:?}", out.candidates.len(), out.chosen.as_ref().map(|(i, f)| (out.candidates[*i].0.src(), f.is_synced())), out.errors);
         }
+    }
+
+    #[test]
+    fn choices_merge_preserves_other_window_entries() {
+        let d = std::env::temp_dir().join(format!("sp-lyrics-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("lyrics_choice.json");
+        let ch = |src: &str, id: &str, offset: f64, at: u64| Choice { src: src.into(), id: id.into(), offset, at, ..Default::default() };
+
+        // Window A saves song1 (t=100) and song2 (t=200)
+        let mut win_a = HashMap::new();
+        win_a.insert("song1".into(), ch("lrclib", "1", 0.5, 200));
+        win_a.insert("song2".into(), ch("netease", "2", -0.3, 200));
+        assert!(crate::store::update_file("sp-lyrics-test", &f, |t| merge_choices(t, &win_a)).is_some());
+
+        // Window B had stale song1 (t=100) and adds song3 (t=205)
+        let mut win_b = HashMap::new();
+        win_b.insert("song1".into(), ch("lrclib", "1", 0.0, 100));
+        win_b.insert("song3".into(), ch("kugou", "3", 1.2, 205));
+        let merged = crate::store::update_file("sp-lyrics-test", &f, |t| merge_choices(t, &win_b)).unwrap();
+
+        assert_eq!(merged.len(), 3);
+        // Window A's newer song1 (at=200) is not overwritten by Window B's stale song1 (at=100)
+        assert_eq!(merged["song1"].offset, 0.5);
+        // Window A's song2 is preserved
+        assert_eq!(merged["song2"].id, "2");
+        // Window B's song3 is added
+        assert_eq!(merged["song3"].offset, 1.2);
+
+        // Same-second update (at=205) overrides existing entry
+        let mut win_b2 = HashMap::new();
+        win_b2.insert("song3".into(), ch("kugou", "3", 1.5, 205));
+        let merged2 = crate::store::update_file("sp-lyrics-test", &f, |t| merge_choices(t, &win_b2)).unwrap();
+        assert_eq!(merged2["song3"].offset, 1.5);
+
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

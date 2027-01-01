@@ -45,13 +45,14 @@ pub(crate) fn read_data(path: &Path, max: u64) -> std::io::Result<Option<String>
     }
 }
 
-/// 鎖定 → 重讀 → 套用本視窗的變更(`f`)→ 寫回。None = 讀不到或寫不進去:呼叫端要留著變更,下次再存
+/// 鎖定 → 重讀 → 套用本視窗的變更(`f`)→ 寫回。None = 拿不到鎖、讀不到或寫不進去:呼叫端要留著變更,下次再存
 pub(crate) fn update_file<T: Serialize>(name: &str, path: &Path, f: impl FnOnce(Option<&str>) -> T) -> Option<T> {
     with_file_lock(name, || {
         let text = read_data(path, FILE_MAX).inspect_err(|e| crate::dbg_t(&format!("store: can't read {name}, not overwriting: {e}"))).ok()?;
         let data = f(text.as_deref());
         write_atomic(path, &serde_json::to_string(&data).ok()?).then_some(data)
     })
+    .flatten()
 }
 
 /// 去掉 UTF-8 BOM:用舊版記事本或 PowerShell 編輯存檔時會加上,serde_json 不接受,
@@ -847,7 +848,8 @@ impl Settings {
             let Ok(text) = read_data(&path, FILE_MAX) else { return false };
             let disk = merge_settings(&cur, self.base.as_ref(), text.as_deref(), primary);
             serde_json::to_string_pretty(&disk).is_ok_and(|t| write_atomic(&path, &t))
-        });
+        })
+        .unwrap_or(false);
         // 本視窗目前的值都已經處理過:之後只有再改過的欄位才會寫回。沒存成功時留著,下次一起寫
         if saved {
             self.base = Some(serde_json::Value::Object(cur));
@@ -880,30 +882,38 @@ fn merge_settings(cur: &JsonMap, base: Option<&serde_json::Value>, disk_text: Op
 }
 
 /// 跨程式的檔案鎖(多個播放器同時「讀取 → 合併 → 寫回」同一個檔案時避免互相蓋掉)。
-/// 拿不到鎖(逾時 3 秒)時照樣執行,寧可偶爾蓋掉也不要卡住畫面。
+/// 拿不到鎖(逾時 3 秒或建立失敗)時傳回 None、不執行 `f`,由呼叫端保留變更稍後重試。
 #[cfg(windows)]
-pub(crate) fn with_file_lock<R>(name: &str, f: impl FnOnce() -> R) -> R {
+fn with_file_lock_ms<R>(name: &str, timeout_ms: u32, f: impl FnOnce() -> R) -> Option<R> {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
     let wname = crate::util::wide(format!("Local\\SimplePlayer-file-{name}"));
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, wname.as_ptr());
         if h.is_null() {
-            return f();
+            crate::dbg_t(&format!("store: can't create lock {name}"));
+            return None;
         }
-        let w = WaitForSingleObject(h, 3000);
+        let w = WaitForSingleObject(h, timeout_ms);
         let owned = w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
-        let r = f();
-        if owned {
-            ReleaseMutex(h);
+        if !owned {
+            CloseHandle(h);
+            crate::dbg_t(&format!("store: lock timeout for {name}"));
+            return None;
         }
+        let r = f();
+        ReleaseMutex(h);
         CloseHandle(h);
-        r
+        Some(r)
     }
 }
+#[cfg(windows)]
+pub(crate) fn with_file_lock<R>(name: &str, f: impl FnOnce() -> R) -> Option<R> {
+    with_file_lock_ms(name, 3000, f)
+}
 #[cfg(not(windows))]
-pub(crate) fn with_file_lock<R>(_name: &str, f: impl FnOnce() -> R) -> R {
-    f()
+pub(crate) fn with_file_lock<R>(_name: &str, f: impl FnOnce() -> R) -> Option<R> {
+    Some(f())
 }
 
 const RESUME_MAX: usize = 100;
@@ -1399,5 +1409,37 @@ mod tests {
         }
         assert_eq!(disk.len(), RESUME_MAX);
         assert_eq!(disk.last().unwrap().0, format!("f{}", RESUME_MAX + 4));
+    }
+
+    #[test]
+    fn with_file_lock_aborts_on_timeout() {
+        let name = format!("sp-lock-timeout-{}", std::process::id());
+        assert_eq!(with_file_lock(&name, || 42), Some(42));
+        #[cfg(windows)]
+        {
+            use std::sync::{Arc, Barrier};
+            let b_hold = Arc::new(Barrier::new(2));
+            let b_done = Arc::new(Barrier::new(2));
+            let (n1, h1, d1) = (name.clone(), b_hold.clone(), b_done.clone());
+            let holder = std::thread::spawn(move || {
+                let got = with_file_lock_ms(&n1, 500, || {
+                    h1.wait();
+                    d1.wait();
+                    true
+                });
+                assert_eq!(got, Some(true));
+            });
+            b_hold.wait();
+            let mut ran = false;
+            let r = with_file_lock_ms(&name, 50, || {
+                ran = true;
+                1
+            });
+            assert_eq!(r, None);
+            assert!(!ran, "closure must not run when lock acquisition times out");
+            b_done.wait();
+            holder.join().unwrap();
+            assert_eq!(with_file_lock_ms(&name, 500, || 7), Some(7));
+        }
     }
 }

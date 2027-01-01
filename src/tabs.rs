@@ -574,11 +574,13 @@ impl App {
         // active:播放中的分頁在保存的分頁裡是第幾個(不是保存的就 0)
         let active = self.tabs.iter().take(self.play_tab + 1).filter(|t| t.saved).count().saturating_sub(1);
         let data = to_file(&saved, if self.tabs.get(self.play_tab).map(|t| t.saved).unwrap_or(false) { active } else { 0 }, self.settings.pl_history);
-        if let Ok(text) = serde_json::to_string(&data) {
-            store::write_atomic(&file_path(), &text);
+        let ok = serde_json::to_string(&data).is_ok_and(|text| store::write_atomic(&file_path(), &text));
+        if ok {
+            self.tabs_dirty = None;
+            dbg_t(&format!("playlists saved: {} tabs", saved.len()));
+        } else {
+            self.tabs_dirty = Some(Instant::now()); // 稍後再試
         }
-        self.tabs_dirty = None;
-        dbg_t(&format!("playlists saved: {} tabs", saved.len()));
     }
 
     /// 播放中的分頁內容的粗略指紋(長度、位置、標題數):變了而且是保存的分頁,就排程存檔
