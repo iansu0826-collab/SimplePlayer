@@ -869,8 +869,19 @@ pub fn parse_netscape_bili_cookies(text: &str) -> Option<String> {
 struct TempCookieGuard(PathBuf);
 impl Drop for TempCookieGuard {
     fn drop(&mut self) {
+        use std::io::Write;
         if let Ok(m) = std::fs::metadata(&self.0) {
-            let _ = std::fs::write(&self.0, vec![0u8; (m.len() as usize).min(256 * 1024)]);
+            let mut rem = m.len().min(MAX_BODY) as usize;
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&self.0) {
+                let zeros = [0u8; 64 * 1024];
+                while rem > 0 {
+                    let n = rem.min(zeros.len());
+                    if f.write_all(&zeros[..n]).is_err() {
+                        break;
+                    }
+                    rem -= n;
+                }
+            }
         }
         let _ = std::fs::remove_file(&self.0);
     }
@@ -956,7 +967,8 @@ fn get_bili_cookie_header(cookies: &crate::features::Cookies) -> Option<String> 
         return load_bili_cookie_header_uncached(cookies);
     }
     let key = cookies_key(cookies);
-    let (mu, cvar) = bili_cookie_cache();
+    let cache = bili_cookie_cache();
+    let (mu, cvar) = cache;
     let mut g = mu.lock().ok()?;
     loop {
         if g.source_key == key {
@@ -980,6 +992,24 @@ fn get_bili_cookie_header(cookies: &crate::features::Cookies) -> Option<String> 
         break;
     }
     drop(g);
+    struct LoadingGuard<'a> {
+        state: &'a (Mutex<BiliCookieState>, Condvar),
+        key: &'a str,
+        done: bool,
+    }
+    impl Drop for LoadingGuard<'_> {
+        fn drop(&mut self) {
+            if !self.done {
+                if let Ok(mut g) = self.state.0.lock() {
+                    if g.source_key == self.key {
+                        g.loading = false;
+                        self.state.1.notify_all();
+                    }
+                }
+            }
+        }
+    }
+    let mut lg = LoadingGuard { state: cache, key: &key, done: false };
     let loaded = load_bili_cookie_header_uncached(cookies);
     if let Ok(mut g) = mu.lock() {
         if g.source_key == key {
@@ -989,6 +1019,7 @@ fn get_bili_cookie_header(cookies: &crate::features::Cookies) -> Option<String> 
             cvar.notify_all();
         }
     }
+    lg.done = true;
     loaded
 }
 
