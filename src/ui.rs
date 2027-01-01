@@ -1210,7 +1210,7 @@ impl App {
                     } else if let Some(q) = act.strip_prefix("palette:") {
                         self.open_cmd_palette_with(q);
                         let cmds = crate::cmdpalette::all_commands();
-                        let hits = crate::cmdpalette::match_commands(&cmds, q, &self.cmd_palette.recent);
+                        let hits = crate::cmdpalette::match_commands(cmds, q, &self.cmd_palette.recent);
                         let top = hits.first().map(|&i| cmds[i].id).unwrap_or("none");
                         eprintln!("PALETTE q={q:?} hits={} top={top}", hits.len());
                         ctx.request_repaint();

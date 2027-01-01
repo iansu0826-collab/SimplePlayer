@@ -135,9 +135,7 @@ mod imp {
             }
             let m: RECT = mi.rcMonitor;
             let (mw, mh) = (m.right - m.left, m.bottom - m.top);
-            let Some(expected_len) = (mw > 0 && mh > 0).then(|| (mw as usize).checked_mul(mh as usize)?.checked_mul(4)).flatten() else {
-                return None;
-            };
+            let expected_len = (mw > 0 && mh > 0).then(|| (mw as usize).checked_mul(mh as usize)?.checked_mul(4)).flatten()?;
             let screen = GetDC(std::ptr::null_mut());
             if screen.is_null() {
                 return None;

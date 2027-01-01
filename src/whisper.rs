@@ -839,8 +839,7 @@ impl Feeder {
     fn pump(&mut self) {
         let mut finished = false;
         if let Some(m) = &self.mpv {
-            loop {
-                let Some(ev) = m.wait_event(0.0) else { break };
+            while let Some(ev) = m.wait_event(0.0) {
                 match ev.event_id {
                     mpv::EV_NONE => break,
                     mpv::EV_SHUTDOWN => {

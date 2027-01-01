@@ -103,7 +103,8 @@ fn slider_row(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut f32, def: f3
 
 const STAT_CACHE_TTL: Duration = Duration::from_secs(2);
 
-static COOKIE_FILE_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, Instant, bool)>>> = std::sync::OnceLock::new();
+type CookieFileCache = std::sync::Mutex<std::collections::HashMap<String, (String, Instant, bool)>>;
+static COOKIE_FILE_CACHE: std::sync::OnceLock<CookieFileCache> = std::sync::OnceLock::new();
 static NATIVE_HOST_REG_CACHE: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
 
 fn cookie_file_exists_cached(id: &str, path: &str) -> bool {

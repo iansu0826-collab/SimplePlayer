@@ -1369,7 +1369,7 @@ Hello
             std::fs::write(p, [b'x'; 10]).unwrap();
             let _ = std::fs::File::options().append(true).open(p).unwrap().set_modified(now - Duration::from_secs(secs_ago));
         }
-        clean_dirs(&[dir.clone()], 30 * 86400, 20);
+        clean_dirs(std::slice::from_ref(&dir), 30 * 86400, 20);
         assert!(!old.exists());
         assert!(mid.exists());
         assert!(fresh.exists());
