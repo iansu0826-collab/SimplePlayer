@@ -10,9 +10,6 @@ import argparse, ctypes, json, os, re, shutil, statistics as st, subprocess, sys
 from ctypes import wintypes as wt
 
 K = ctypes.WinDLL("kernel32")
-K.OpenProcess.restype = wt.HANDLE
-
-
 K.OpenThread.restype = K.CreateToolhelp32Snapshot.restype = wt.HANDLE
 K.LocalFree.argtypes = [wt.HLOCAL]
 
@@ -61,7 +58,12 @@ def launch(exe, media, nav="", **cfg):
         env["SP_DEBUG_NAV"] = nav
     log = open(os.path.join(tmp, "log"), "w+b")
     t0 = time.perf_counter()
-    p = subprocess.Popen([exe] + ([media] if media else []), env=env, stdout=log, stderr=log, cwd=tmp)
+    try:
+        p = subprocess.Popen([exe] + ([media] if media else []), env=env, stdout=log, stderr=log, cwd=tmp)
+    except BaseException:
+        log.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return p, log, tmp, t0
 
 
