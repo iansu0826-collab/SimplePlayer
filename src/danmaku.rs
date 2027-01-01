@@ -229,6 +229,10 @@ pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert
         // run_tool 以 stdout 是否有內容判斷成功;這裡只看檔案有沒有產生
         let _ = crate::ytlist::run_tool(ytdlp, args, deno, url, &cancel);
     }
+    const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
+    if std::fs::metadata(&xml_path).is_ok_and(|m| m.len() > MAX_XML_BYTES) {
+        return Err(t!("彈幕檔過大", "Danmaku file is too large").into());
+    }
     let xml = std::fs::read(&xml_path).map_err(|_| t!("這部影片沒有彈幕,或無法下載", "This video has no danmaku, or it couldn't be downloaded").to_string())?;
     let comments = parse_xml(&String::from_utf8_lossy(&xml));
     if comments.is_empty() {
@@ -243,6 +247,8 @@ pub struct Loaded {
     pub comments: std::sync::Arc<Vec<Comment>>,
     pub params: Params,
     pub placed: Vec<Placed>,
+    /// 依 0.5pt 量化字級快取每則彈幕的排版結果,避免 60fps 逐幀重做字型塑形
+    pub galleys: Vec<Option<(u16, std::sync::Arc<eframe::egui::Galley>)>>,
 }
 
 impl crate::App {
@@ -358,9 +364,11 @@ impl crate::App {
         // 設定改了:依新的大小 / 速度 / 範圍重新排版(數千則也只要幾毫秒)
         if d.params != params {
             d.placed = layout(&d.comments, params);
+            d.galleys = vec![None; d.placed.len()];
             d.params = params;
+        } else if d.galleys.len() != d.placed.len() {
+            d.galleys = vec![None; d.placed.len()];
         }
-        let list = &self.danmaku.as_ref().unwrap().placed;
         let weight = self.settings.danmaku_weight;
         // 播放位置:兩次 time-pos 通知之間依經過的時間推算,捲動才會順
         let mut t = self.st.pos;
@@ -384,21 +392,30 @@ impl crate::App {
         let alpha = (self.settings.danmaku_opacity.clamp(0.1, 1.0) * 255.0) as u8;
         // 畫在影片所在的背景層(影片之後):在影片上面、但在所有視窗與選單下面
         let painter = ctx.layer_painter(LayerId::background()).with_clip_rect(pic);
+        let d = self.danmaku.as_mut().unwrap();
         // 依開始時間排序:從還可能在畫面上的那一則開始看
-        let first = list.partition_point(|p| p.start < t - params.secs.max(FIXED_SECS) - 0.5);
+        let first = d.placed.partition_point(|p| p.start < t - params.secs.max(FIXED_SECS) - 0.5);
         let mut any = false;
-        for p in &list[first..] {
+        for (p, slot) in d.placed[first..].iter().zip(d.galleys[first..].iter_mut()) {
             if p.start > t {
                 break;
             }
             if t >= p.end {
+                *slot = None;
                 continue;
             }
             any = true;
             // 取到 0.5 pt:字級跟著視窗大小連續變化時,每個新字級都會讓字型圖集變大
-            let font = FontId::proportional((p.fs * s * 0.92 * 2.0).round().max(1.0) / 2.0);
-            // 描邊與加粗都用同一份排版,畫的時候才決定顏色
-            let galley = painter.layout_no_wrap(p.text.clone(), font, Color32::PLACEHOLDER);
+            let half_pt = (p.fs * s * 0.92 * 2.0).round().clamp(1.0, u16::MAX as f32) as u16;
+            // 描邊與加粗都用同一份排版,畫的時候才決定顏色;生命週期內重用快取
+            let galley = match slot {
+                Some((k, g)) if *k == half_pt => g.clone(),
+                _ => {
+                    let g = painter.layout_no_wrap(p.text.clone(), FontId::proportional(half_pt as f32 / 2.0), Color32::PLACEHOLDER);
+                    *slot = Some((half_pt, g.clone()));
+                    g
+                }
+            };
             let x = if p.scroll {
                 let prog = ((t - p.start) / (p.end - p.start)) as f32;
                 pic.left() + ((wu + p.w / 2.0) - prog * (wu + p.w)) * s

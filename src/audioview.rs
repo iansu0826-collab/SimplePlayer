@@ -519,11 +519,13 @@ impl App {
             self.ui_font_loaded = u;
             self.lyr_font_loaded = l;
         }
-        let want_ui = Some(self.settings.appearance.ui_font.clone()).filter(|f| !f.is_empty());
-        let want_lyr = Some(self.settings.lyr_font.clone()).filter(|f| !f.is_empty());
-        if want_ui == self.ui_font_loaded && want_lyr == self.lyr_font_loaded {
+        let want_ui = (!self.settings.appearance.ui_font.is_empty()).then_some(self.settings.appearance.ui_font.as_str());
+        let want_lyr = (!self.settings.lyr_font.is_empty()).then_some(self.settings.lyr_font.as_str());
+        if want_ui == self.ui_font_loaded.as_deref() && want_lyr == self.lyr_font_loaded.as_deref() {
             return;
         }
+        let want_ui = want_ui.map(str::to_string);
+        let want_lyr = want_lyr.map(str::to_string);
         let ui_file = want_ui.as_deref().and_then(crate::substyle::font_file);
         let lyr_file = want_lyr.as_deref().and_then(crate::substyle::font_file);
         let resolved_ui = if ui_file.is_some() { want_ui } else { None };
@@ -1517,9 +1519,9 @@ impl App {
             }
             ui.painter().layout_job(job)
         };
-        // 畫面上大約看得到的範圍
-        let lo = (shown.floor() as i64 - 40).max(0) as usize;
-        let hi_i = ((shown.ceil() as i64) + 40).clamp(0, n as i64) as usize;
+        if n == 0 {
+            return;
+        }
         let gap = base * if mini { 0.38 } else { 0.55 };
         let roman_size = ((base * 0.76).max(9.0) * 2.0).round() / 2.0;
         let tr_size = ((base * 0.82).max(9.0) * 2.0).round() / 2.0;
@@ -1531,8 +1533,7 @@ impl App {
             h: f32,
             e: f32,
         }
-        let mut rows: Vec<Row> = Vec::with_capacity(hi_i.saturating_sub(lo));
-        for i in lo..hi_i {
+        let make_row = |i: usize| -> Row {
             let (_, text) = &lyr.lines[i];
             let e = emph(i);
             // 字級也連續變化(版面不會在換句時突然跳動);「放大」動畫放得更大一些
@@ -1549,35 +1550,52 @@ impl App {
                 + roman.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0)
                 + tr.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0)
                 + gap;
-            rows.push(Row { main, size, roman, tr, h, e });
-        }
-        if rows.is_empty() {
-            return;
-        }
-        // shown(可能有小數)那一句的上緣放在歌詞區的 1/3(迷你模式略往下移讓單句完整置於視覺焦點)
+            Row { main, size, roman, tr, h, e }
+        };
+        // 只從目前這句向外排版到超出可視區為止(原本每幀硬排 80 行)
+        let lo = (shown.floor() as i64 - 40).max(0) as usize;
+        let hi_i = ((shown.ceil() as i64) + 40).clamp(0, n as i64) as usize;
         let anchor = area.min.y + area.height() * if mini { 0.36 } else { 1.0 / 3.0 };
         let fi = (shown.max(lo as f32).floor() as usize).clamp(lo, hi_i - 1);
         let frac = (shown - fi as f32).clamp(0.0, 1.0);
-        let mut tops = vec![0f32; rows.len()];
-        let k = fi - lo;
-        // 目前位置那一句的「中線」對齊錨點;兩句之間依小數部分內插,行高不同也不會跳
-        let half_k = rows[k].main.size().y / 2.0;
-        let half_next = rows.get(k + 1).map(|r| r.main.size().y / 2.0).unwrap_or(half_k);
-        tops[k] = anchor - ((1.0 - frac) * half_k + frac * (rows[k].h + half_next));
-        for j in k + 1..rows.len() {
-            tops[j] = tops[j - 1] + rows[j - 1].h;
+        let row_k = make_row(fi);
+        let row_next = (fi + 1 < hi_i).then(|| make_row(fi + 1));
+        let half_k = row_k.main.size().y / 2.0;
+        let half_next = row_next.as_ref().map(|r| r.main.size().y / 2.0).unwrap_or(half_k);
+        let top_k = anchor - ((1.0 - frac) * half_k + frac * (row_k.h + half_next));
+        let mut vis: Vec<(usize, f32, Row)> = Vec::with_capacity(24);
+        let mut next_top = top_k + row_k.h;
+        vis.push((fi, top_k, row_k));
+        if let Some(rn) = row_next {
+            let h = rn.h;
+            vis.push((fi + 1, next_top, rn));
+            next_top += h;
         }
-        for j in (0..k).rev() {
-            tops[j] = tops[j + 1] - rows[j].h;
+        for i in (fi + 2)..hi_i {
+            if next_top > area.max.y {
+                break;
+            }
+            let r = make_row(i);
+            let h = r.h;
+            vis.push((i, next_top, r));
+            next_top += h;
+        }
+        let mut prev_bottom = top_k;
+        for i in (lo..fi).rev() {
+            if prev_bottom < area.min.y {
+                break;
+            }
+            let r = make_row(i);
+            prev_bottom -= r.h;
+            vis.push((i, prev_bottom, r));
         }
         let lp = ui.painter_at(area);
         let x = if center { area.center().x } else { area.min.x };
-        for (j, row) in rows.iter().enumerate() {
-            let top = tops[j];
+        for (i, top, row) in vis.iter() {
+            let (i, top) = (*i, *top);
             if top > area.max.y || top + row.h < area.min.y {
                 continue;
             }
-            let i = lo + j;
             let d = (i as f32 - shown).abs();
             let dist = smooth01(d / 4.0);
             let rest = Color32::from_gray((215.0 - dist * 110.0) as u8);

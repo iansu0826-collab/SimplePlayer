@@ -1081,7 +1081,8 @@ impl App {
                 let n = list.len();
                 let params = crate::danmaku::Params { size: self.settings.danmaku_size, secs: self.settings.danmaku_secs as f64, area: self.settings.danmaku_area };
                 let placed = crate::danmaku::layout(&list, params);
-                self.danmaku = Some(crate::danmaku::Loaded { video: d.video.clone(), comments: list, params, placed });
+                let galleys = vec![None; placed.len()];
+                self.danmaku = Some(crate::danmaku::Loaded { video: d.video.clone(), comments: list, params, placed, galleys });
                 self.osd(tf!("已載入 {n} 則彈幕{}(D 鍵開關)", "Loaded {n} danmaku comments{} (D to toggle)", if self.settings.danmaku_show { "" } else { t!(",目前隱藏", ", currently hidden") }));
                 continue;
             }

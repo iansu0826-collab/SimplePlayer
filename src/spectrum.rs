@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const BANDS: usize = 48;
 const FFT_SIZE: usize = 2048;
@@ -13,7 +13,6 @@ const FFT_SIZE: usize = 2048;
 struct Shared {
     bands: [f32; BANDS],
     active: bool,
-    last_read: Instant,
 }
 
 pub struct SpectrumHandle {
@@ -27,7 +26,6 @@ impl SpectrumHandle {
         let shared = Arc::new(Mutex::new(Shared {
             bands: [0.0; BANDS],
             active: false,
-            last_read: Instant::now(),
         }));
         let stop_bg = stop.clone();
         let shared_bg = shared.clone();
@@ -39,8 +37,7 @@ impl SpectrumHandle {
 
     /// 讀取最新 48 頻段強度(0..1)。回傳 true 表示有即時頻譜資料
     pub fn read(&self, out: &mut [f32; BANDS]) -> bool {
-        let Ok(mut g) = self.shared.lock() else { return false };
-        g.last_read = Instant::now();
+        let Ok(g) = self.shared.lock() else { return false };
         if g.active {
             *out = g.bands;
             true
@@ -103,32 +100,67 @@ fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
-/// 將 2048 點單聲道 PCM(-1..1)轉為 48 個對數頻段(35 Hz ~ 16 kHz)的 0..1 強度
-pub fn compute_bands(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; BANDS] {
-    let mut re = [0.0f32; FFT_SIZE];
-    let mut im = [0.0f32; FFT_SIZE];
-    let denom = (FFT_SIZE - 1) as f32;
-    for i in 0..FFT_SIZE {
-        // Hann 視窗減少頻譜洩漏
-        let w = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / denom).cos());
-        re[i] = samples[i] * w;
-    }
-    fft_in_place(&mut re, &mut im);
+fn hann_window() -> &'static [f32; FFT_SIZE] {
+    static HANN: std::sync::OnceLock<[f32; FFT_SIZE]> = std::sync::OnceLock::new();
+    HANN.get_or_init(|| {
+        let mut w = [0.0f32; FFT_SIZE];
+        let denom = (FFT_SIZE - 1) as f32;
+        for (i, slot) in w.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / denom).cos());
+        }
+        w
+    })
+}
 
+type BinCache = Option<(u32, [(usize, usize); BANDS])>;
+
+fn band_bins(sample_rate: f32) -> [(usize, usize); BANDS] {
+    static CACHE: std::sync::OnceLock<Mutex<BinCache>> = std::sync::OnceLock::new();
+    let key = sample_rate.to_bits();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cell.lock() {
+        if let Some((k, bins)) = *g {
+            if k == key {
+                return bins;
+            }
+        }
+    }
     let nyquist = (sample_rate * 0.5).max(8000.0);
     let f_min = 35.0f32;
     let f_max = 16000.0f32.min(nyquist * 0.95);
     let ratio = f_max / f_min;
     let bin_hz = sample_rate.max(8000.0) / FFT_SIZE as f32;
     let half = FFT_SIZE / 2;
-    let scale = 2.0 / (FFT_SIZE as f32 * 0.5); // Hann 視窗補償
-
-    let mut out = [0.0f32; BANDS];
-    for (b, slot) in out.iter_mut().enumerate() {
+    let mut bins = [(1usize, 2usize); BANDS];
+    for (b, slot) in bins.iter_mut().enumerate() {
         let f0 = f_min * ratio.powf(b as f32 / BANDS as f32);
         let f1 = f_min * ratio.powf((b + 1) as f32 / BANDS as f32);
         let k0 = ((f0 / bin_hz).floor() as usize).clamp(1, half - 1);
         let k1 = ((f1 / bin_hz).ceil() as usize).clamp(k0 + 1, half);
+        *slot = (k0, k1);
+    }
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((key, bins));
+    }
+    bins
+}
+
+/// 將 2048 點單聲道 PCM(-1..1)轉為 48 個對數頻段(35 Hz ~ 16 kHz)的 0..1 強度
+pub fn compute_bands(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; BANDS] {
+    let mut re = [0.0f32; FFT_SIZE];
+    let mut im = [0.0f32; FFT_SIZE];
+    let hann = hann_window();
+    for i in 0..FFT_SIZE {
+        re[i] = samples[i] * hann[i];
+    }
+    fft_in_place(&mut re, &mut im);
+
+    let bins = band_bins(sample_rate);
+    let scale = 2.0 / (FFT_SIZE as f32 * 0.5); // Hann 視窗補償
+
+    let mut out = [0.0f32; BANDS];
+    for (b, slot) in out.iter_mut().enumerate() {
+        let (k0, k1) = bins[b];
         let mut sum_sq = 0.0f32;
         let mut peak = 0.0f32;
         for k in k0..k1 {

@@ -686,14 +686,17 @@ impl App {
         if !self.st.loaded || self.st.dur <= 0.0 {
             return;
         }
-        let Some(cur) = self.cur_path.clone() else { return };
-        if self.playlist.get(self.idx) != Some(&cur) {
+        let Some(cur) = self.cur_path.as_ref() else { return };
+        if self.playlist.get(self.idx) != Some(cur) {
             return;
         }
         let Some(t) = self.tabs.get_mut(self.play_tab) else { return };
         if t.remember_progress {
-            if (self.st.pos >= 10.0 || self.st.pos >= self.st.dur * 0.9) && t.played.insert(cur) && t.saved {
-                self.tabs_dirty = Some(Instant::now());
+            if (self.st.pos >= 10.0 || self.st.pos >= self.st.dur * 0.9) && !t.played.contains(cur) {
+                t.played.insert(cur.clone());
+                if t.saved {
+                    self.tabs_dirty = Some(Instant::now());
+                }
             }
             return;
         }

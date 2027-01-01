@@ -922,6 +922,7 @@ impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
         api: Arc<mpv::Api>,
+        settings: Settings,
         files: Vec<PathBuf>,
         ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Msg>>,
     ) -> Result<Self, String> {
@@ -929,7 +930,6 @@ impl App {
         let _ = IPC_CTX.set(cc.egui_ctx.clone());
         setup_fonts(&cc.egui_ctx);
         dbg_t("setup_fonts done (file read)");
-        let settings = Settings::load();
         let pref = match settings.appearance.theme.as_str() {
             "system" => egui::ThemePreference::System,
             "light" => egui::ThemePreference::Light,
@@ -1126,13 +1126,16 @@ impl App {
         let (sf_tx, sf_rx) = std::sync::mpsc::channel();
         let (sort_tx, sort_rx) = std::sync::mpsc::channel();
         let (sub_tx, sub_rx) = std::sync::mpsc::channel();
-        // 30 天沒用到的字幕快取(轉換 / 翻譯結果)
-        let _ = std::thread::Builder::new().name("sub-cache-clean".into()).spawn(subs::clean_cache);
+        // 30 天沒用到的字幕快取、登錄檔維護與異常結束殘留的預先解析檔:放到背景執行緒不卡首幀
+        let _ = std::thread::Builder::new().name("startup-housekeep".into()).spawn(|| {
+            subs::clean_cache();
+            assoc::refresh_if_registered();
+            native_host::refresh_if_registered();
+            ytlist::clear_stale_prefetch();
+        });
         let wake_ctx2 = cc.egui_ctx.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx2.request_repaint());
         dbg_t("observe + thumb thread spawned");
-        assoc::refresh_if_registered();
-        native_host::refresh_if_registered();
         let show_default_prompt = settings.default_prompt == "ask" && !assoc::is_default();
         dbg_t("registry checks done");
         let settings_keymap = settings.keymap.clone();
@@ -1384,8 +1387,6 @@ impl App {
             dbg_sort_logged: 0,
             dbg_sort_done: false,
         };
-        // 之前異常結束時沒清掉、已過期的預先解析結果(含綁定 IP 的串流網址)
-        ytlist::clear_stale_prefetch();
         // 還原保存的播放清單分頁(要在開啟命令列的檔案之前)
         app.init_tabs();
         dbg_t("App struct built (resume.json, tool_path)");
@@ -1720,7 +1721,7 @@ fn main() {
     let res = eframe::run_native(
         "SimplePlayer",
         opts,
-        Box::new(move |cc| match App::new(cc, api, files, ipc_rx) {
+        Box::new(move |cc| match App::new(cc, api, settings, files, ipc_rx) {
             Ok(app) => Ok(Box::new(app) as Box<dyn eframe::App>),
             Err(e) => Err(e.into()),
         }),

@@ -215,8 +215,8 @@ impl App {
             }
         }
 
-        let (zoom_delta, events, hover) = ui.input(|i| (i.zoom_delta(), i.events.clone(), i.pointer.hover_pos()));
         if resp.hovered() {
+            let (zoom_delta, events, hover) = ui.input(|i| (i.zoom_delta(), i.events.clone(), i.pointer.hover_pos()));
             self.mouse_wheel(&events);
             if (zoom_delta - 1.0).abs() > 1e-4 {
                 self.zoom_at(zoom_delta, hover.unwrap_or(rect.center()), rect);
@@ -252,7 +252,8 @@ impl App {
         if !mini {
             crate::menus::debug_open_menu(&resp, "context");
             let mut menu = egui::Popup::context_menu(&resp);
-            if std::env::var_os("SP_DEBUG_NAV").is_some() {
+            static HAS_NAV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *HAS_NAV.get_or_init(|| std::env::var_os("SP_DEBUG_NAV").is_some()) {
                 menu = menu.at_position(rect.min + Vec2::splat(24.0));
             }
             menu.show(|ui| self.video_context_menu_ui(ui));
@@ -948,6 +949,10 @@ impl App {
 
     /// 自動化測試用:由環境變數啟動,正常使用不會觸發。
     pub(crate) fn debug_hooks(&mut self, ctx: &egui::Context) {
+        static ANY_DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ANY_DEBUG.get_or_init(|| std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(|s| s.starts_with("SP_DEBUG_")))) {
+            return;
+        }
         // SP_DEBUG_SUBADD=<srt 檔>:播放開始後用 data:// 加入這個字幕(模擬 Bilibili 的 CC 字幕)
         if let (Ok(f), true) = (std::env::var("SP_DEBUG_SUBADD"), self.st.loaded && self.st.pos > 1.0) {
             static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

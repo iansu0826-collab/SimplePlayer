@@ -26,6 +26,8 @@ pub const EFFECTS: &[(&str, &str, &str)] = &[
     ("cover", "模糊封面", "Blurred cover"),
 ];
 
+type CoverGrabResult = (PathBuf, Option<(Vec<u8>, Vec<Color32>)>);
+
 pub struct MusicBg {
     /// 動畫時間(乘上速度累加,改速度不會跳)
     t: f64,
@@ -42,10 +44,11 @@ pub struct MusicBg {
     /// 封面縮圖(32×32 RGBA)與代表色
     cover_px: Option<Vec<u8>>,
     palette: Vec<Color32>,
-    /// 已經抓過封面的影片與次數、上次嘗試的時間
+    /// 已經抓過封面的影片與次數、上次嘗試的時間、背景抓取通道
     grab_for: Option<PathBuf>,
     grab_tries: u32,
     grab_at: Option<Instant>,
+    grab_rx: Option<std::sync::mpsc::Receiver<CoverGrabResult>>,
     /// 「模糊封面」用的小貼圖與它的邊長
     tex: Option<(egui::TextureHandle, usize)>,
     /// 即時音訊頻譜分析器(僅「聲波條」模式使用)
@@ -74,6 +77,7 @@ impl Default for MusicBg {
             grab_for: None,
             grab_tries: 0,
             grab_at: None,
+            grab_rx: None,
             tex: None,
             spectrum: None,
             bars: [0.0; crate::spectrum::BANDS],
@@ -97,6 +101,7 @@ impl MusicBg {
         self.grab_for = None;
         self.grab_tries = 0;
         self.grab_at = None;
+        self.grab_rx = None;
         self.tex = None;
     }
 
@@ -239,20 +244,24 @@ pub fn extract_palette(px: &[u8]) -> Vec<Color32> {
 
 /// 放射狀漸層(中心 c、半徑 r):中心顏色 col,邊緣透明
 fn radial(mesh: &mut Mesh, c: Pos2, r: f32, col: Color32) {
-    const SEG: usize = 40;
+    radial_seg(mesh, c, r, col, 40);
+}
+
+fn radial_seg(mesh: &mut Mesh, c: Pos2, r: f32, col: Color32, seg: usize) {
     let base = mesh.vertices.len() as u32;
     mesh.vertices.push(Vertex { pos: c, uv: WHITE_UV, color: col });
     let mid = with_alpha(col, col.a() as f32 / 255.0 * 0.45);
     for ring in [(0.55f32, mid), (1.0, Color32::TRANSPARENT)] {
-        for i in 0..SEG {
-            let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
+        for i in 0..seg {
+            let a = i as f32 / seg as f32 * std::f32::consts::TAU;
             mesh.vertices.push(Vertex { pos: c + Vec2::new(a.cos(), a.sin()) * r * ring.0, uv: WHITE_UV, color: ring.1 });
         }
     }
-    for i in 0..SEG as u32 {
-        let j = (i + 1) % SEG as u32;
+    let seg_u = seg as u32;
+    for i in 0..seg_u {
+        let j = (i + 1) % seg_u;
         mesh.add_triangle(base, base + 1 + i, base + 1 + j);
-        let (a0, a1, b0, b1) = (base + 1 + i, base + 1 + j, base + 1 + SEG as u32 + i, base + 1 + SEG as u32 + j);
+        let (a0, a1, b0, b1) = (base + 1 + i, base + 1 + j, base + 1 + seg_u + i, base + 1 + seg_u + j);
         mesh.add_triangle(a0, b0, b1);
         mesh.add_triangle(a0, b1, a1);
     }
@@ -315,7 +324,12 @@ impl App {
         self.music_bg_palette(cover.is_some());
         let s = &self.settings;
         let (sat, bri) = (s.mbg_saturation, 0.25 + s.mbg_brightness * 0.95);
-        let pal: Vec<Color32> = self.audio.bg.palette.iter().map(|c| adjust(*c, sat, bri)).collect();
+        let mut pal = [Color32::BLACK; 4];
+        for (i, slot) in pal.iter_mut().enumerate() {
+            if let Some(c) = self.audio.bg.palette.get(i) {
+                *slot = adjust(*c, sat, bri);
+            }
+        }
         let bg = &self.audio.bg;
         let (t, lv, beat) = (bg.t as f32, bg.level, bg.beat);
         let blur = s.mbg_blur;
@@ -344,7 +358,7 @@ impl App {
                     let x = (x0 + 0.03 * (t * 0.5 + ph * 6.0).sin()).rem_euclid(1.0);
                     let r = (1.5 + 3.5 * sz) * (1.0 + 1.2 * lv + 0.8 * beat) * (1.0 + 2.5 * blur);
                     let fade = (y * 4.0).min(1.0) * ((1.0 - y) * 4.0).min(1.0);
-                    radial(&mut mesh, Pos2::new(rect.min.x + x * w, rect.min.y + y * h), r * 2.2, with_alpha(pal[i as usize % pal.len()], 0.25 + 0.6 * fade));
+                    radial_seg(&mut mesh, Pos2::new(rect.min.x + x * w, rect.min.y + y * h), r * 2.2, with_alpha(pal[i as usize % pal.len()], 0.25 + 0.6 * fade), 10);
                 }
             }
             "bars" => {
@@ -507,32 +521,59 @@ impl App {
         }
     }
 
-    /// 有封面:每首抓一次(最多試 3 次,間隔 1 秒)
+    /// 有封面:每首在背景抓一次(最多試 3 次,間隔 1 秒,不阻塞 UI 執行緒)
     fn music_bg_grab(&mut self) {
         let need_cover = self.settings.mbg_color == "cover" || self.settings.mbg_effect == "cover";
         if !need_cover || !self.st.loaded {
             return;
         }
         let bg = &mut self.audio.bg;
+        if let Some(rx) = &bg.grab_rx {
+            if let Ok((for_path, res)) = rx.try_recv() {
+                bg.grab_rx = None;
+                if bg.grab_for.as_ref() == Some(&for_path) {
+                    if let Some((px, pal)) = res {
+                        bg.palette = pal;
+                        bg.cover_px = Some(px);
+                        bg.tex = None;
+                        dbg_t(&format!("music bg: cover palette {:?}", bg.palette));
+                    }
+                }
+            }
+        }
         if bg.grab_for != self.cur_path {
             bg.reset_track();
             bg.grab_for = self.cur_path.clone();
         }
-        if bg.cover_px.is_some() || bg.grab_tries >= 3 || bg.grab_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1000)) {
+        if bg.cover_px.is_some() || bg.grab_rx.is_some() || bg.grab_tries >= 3 || bg.grab_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1000)) {
             return;
         }
+        let Some(for_path) = self.cur_path.clone() else { return };
         bg.grab_tries += 1;
         bg.grab_at = Some(Instant::now());
-        match self.mpv.screenshot_raw() {
-            Ok((w, h, rgba)) => {
-                let px = downsample(w, h, &rgba, 32);
-                let bg = &mut self.audio.bg;
-                bg.palette = extract_palette(&px);
-                bg.cover_px = Some(px);
-                bg.tex = None;
-                dbg_t(&format!("music bg: cover {w}x{h} palette {:?}", bg.palette));
-            }
-            Err(e) => dbg_t(&format!("music bg: cover grab failed: {e}")),
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mpv = self.mpv.clone();
+        let wake = self.wake.clone();
+        if std::thread::Builder::new()
+            .name("mbg-cover".into())
+            .spawn(move || {
+                let res = match mpv.screenshot_raw() {
+                    Ok((w, h, rgba)) => {
+                        let px = downsample(w, h, &rgba, 32);
+                        let pal = extract_palette(&px);
+                        Some((px, pal))
+                    }
+                    Err(e) => {
+                        dbg_t(&format!("music bg: cover grab failed: {e}"));
+                        None
+                    }
+                };
+                let _ = tx.send((for_path, res));
+                wake();
+            })
+            .is_ok()
+        {
+            self.audio.bg.grab_rx = Some(rx);
         }
     }
 

@@ -199,7 +199,10 @@ impl App {
                         continue;
                     }
                     let ev = unsafe { &*(data as *const mpv::EventProperty) };
-                    let name = unsafe { std::ffi::CStr::from_ptr(ev.name) }.to_string_lossy().into_owned();
+                    if ev.name.is_null() {
+                        continue;
+                    }
+                    let name = unsafe { std::ffi::CStr::from_ptr(ev.name) }.to_str().unwrap_or("");
                     if ev.data.is_null() {
                         if name == "cache-buffering-state" {
                             self.net.buffering_pct = None;
@@ -207,7 +210,7 @@ impl App {
                         continue; // 屬性目前無值
                     }
                     unsafe {
-                        match (name.as_str(), ev.format) {
+                        match (name, ev.format) {
                             ("time-pos", mpv::FMT_DOUBLE) => {
                                 let p = *(ev.data as *const f64);
                                 if self.reload_target_pos.is_some_and(|t| t > 2.0) && p < 1.0 {
@@ -288,7 +291,7 @@ impl App {
                             | ("hwdec-current", mpv::FMT_STRING)
                             | ("current-tracks/video/codec", mpv::FMT_STRING) => {
                                 if let Some(v) = mpv::prop_str(data) {
-                                    match name.as_str() {
+                                    match name {
                                         "aid" => self.aid = v,
                                         "sid" => {
                                             if self.sub_user_off && v != "no" {

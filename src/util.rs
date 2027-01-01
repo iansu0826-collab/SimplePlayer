@@ -41,6 +41,18 @@ pub fn http() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
 }
 
 pub fn agent(timeout: Duration) -> ureq::Agent {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Duration, ureq::Agent>>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut map) = pool.lock() {
+        if let Some(a) = map.get(&timeout) {
+            return a.clone();
+        }
+        let a: ureq::Agent = http().timeout_global(Some(timeout)).build().into();
+        if map.len() < 16 {
+            map.insert(timeout, a.clone());
+        }
+        return a;
+    }
     http().timeout_global(Some(timeout)).build().into()
 }
 

@@ -366,15 +366,27 @@ struct Cache {
     n: u64,
 }
 
-/// 看不到的材質超過上限時,丟掉最久沒用的
+/// 看不到的材質超過上限時,丟掉最久沒用的(順便限制負快取上限)
 fn evict(map: &HashMap<String, Entry>, now: u64, max: usize) -> Vec<String> {
-    let mut v: Vec<(&String, u64)> = map.iter().filter(|(_, e)| e.tex.is_some()).map(|(k, e)| (k, e.used)).collect();
-    if v.len() <= max {
+    if map.len() <= max {
         return Vec::new();
     }
-    let over = v.len() - max;
-    v.sort_by_key(|(_, u)| *u);
-    v.into_iter().take(over).filter(|(_, u)| *u + 1 < now).map(|(k, _)| k.clone()).collect()
+    let mut v: Vec<(&String, u64)> = map.iter().filter(|(_, e)| e.tex.is_some()).map(|(k, e)| (k, e.used)).collect();
+    let mut drop_keys = Vec::new();
+    if v.len() > max {
+        let over = v.len() - max;
+        v.sort_by_key(|(_, u)| *u);
+        drop_keys.extend(v.into_iter().take(over).filter(|(_, u)| *u + 1 < now).map(|(k, _)| k.clone()));
+    }
+    if map.len() > max * 4 {
+        let mut neg: Vec<(&String, u64)> = map.iter().filter(|(_, e)| e.tex.is_none()).map(|(k, e)| (k, e.used)).collect();
+        if neg.len() > max * 2 {
+            let over = neg.len() - max * 2;
+            neg.sort_by_key(|(_, u)| *u);
+            drop_keys.extend(neg.into_iter().take(over).filter(|(_, u)| *u + 1 < now).map(|(k, _)| k.clone()));
+        }
+    }
+    drop_keys
 }
 
 pub(crate) struct Store {

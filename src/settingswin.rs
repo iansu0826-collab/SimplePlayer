@@ -215,8 +215,11 @@ impl App {
     pub(crate) fn apply_ui_scale(&mut self, ctx: &egui::Context) {
         let want = if self.settings.ui_scale_is_auto() {
             // 自動:依目前螢幕的實體高度與作業系統 DPI 推導;迷你模式維持 1.0(視窗本身很小)
-            let vp = ctx.input(|i| i.viewport().clone());
-            match (vp.monitor_size, vp.native_pixels_per_point) {
+            let (mon, npp) = ctx.input(|i| {
+                let vp = i.viewport();
+                (vp.monitor_size, vp.native_pixels_per_point)
+            });
+            match (mon, npp) {
                 (Some(m), Some(n)) if !self.is_mini() => crate::hires::auto_ui_scale(m.y * n, n),
                 _ => 1.0,
             }
