@@ -233,6 +233,7 @@ pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert
     }
     const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
     if std::fs::metadata(&xml_path).is_ok_and(|m| m.len() > MAX_XML_BYTES) {
+        let _ = std::fs::remove_file(&xml_path);
         return Err(t!("彈幕檔過大", "Danmaku file is too large").into());
     }
     let xml = std::fs::read(&xml_path).map_err(|_| t!("這部影片沒有彈幕,或無法下載", "This video has no danmaku, or it couldn't be downloaded").to_string())?;

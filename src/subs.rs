@@ -191,14 +191,66 @@ pub fn cache_file(src: &Path, kind: &str) -> Option<PathBuf> {
     Some(cache_dir()?.join(format!("{:016x}.{kind}.{ext}", h.finish())))
 }
 
-/// 刪除 30 天沒用到的快取
+const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 寫到同目錄的唯一暫存檔再改名，避免併發寫入互相覆寫或留下半成品
+pub(crate) fn write_atomic_bytes(dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stem = dest.file_stem().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dest.with_file_name(format!("{stem}.{}-{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 刪除超過 30 天或超出總容量上限(LRU)的快取檔(涵蓋 sub-cache 與 opensubs 的 subs)
 pub fn clean_cache() {
-    let Some(d) = cache_dir() else { return };
-    if let Ok(rd) = std::fs::read_dir(d) {
+    let mut dirs = Vec::new();
+    if let Some(d) = cache_dir() {
+        dirs.push(d);
+    }
+    let os_dir = opensubs::sub_dir();
+    if os_dir.is_dir() && !dirs.contains(&os_dir) {
+        dirs.push(os_dir);
+    }
+    clean_dirs(&dirs, 30 * 86400, MAX_CACHE_BYTES);
+}
+
+fn clean_dirs(dirs: &[PathBuf], max_age_secs: u64, max_bytes: u64) {
+    let mut kept: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total: u64 = 0;
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
         for e in rd.flatten() {
-            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|a| a.as_secs() > 30 * 86400).unwrap_or(false);
-            if old {
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if mtime.elapsed().map(|a| a.as_secs() > max_age_secs).unwrap_or(false) {
                 let _ = std::fs::remove_file(e.path());
+            } else {
+                let len = meta.len();
+                total = total.saturating_add(len);
+                kept.push((mtime, len, e.path()));
+            }
+        }
+    }
+    if total > max_bytes {
+        kept.sort_by_key(|(t, _, _)| *t);
+        for (_, len, p) in kept {
+            if total <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&p).is_ok() {
+                total = total.saturating_sub(len);
             }
         }
     }
@@ -397,9 +449,7 @@ fn fetch_yt_sub(video: &Path, t: &features::Track) -> Result<PathBuf, String> {
     }
     let cues = tidy_cues(parse_srt_cues(&String::from_utf8_lossy(&data)), t.yt == features::YtSub::Asr);
     let data = if cues.is_empty() { data } else { write_srt(&cues).into_bytes() };
-    let tmp = dest.with_extension("tmp");
-    std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    write_atomic_bytes(&dest, &data).map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
@@ -605,9 +655,7 @@ fn materialize_inline_sub(video: &Path, t: &features::Track) -> Option<PathBuf> 
     if !dest.is_file() {
         let cues = parse_srt_cues(text);
         let data = if cues.is_empty() { text.to_string() } else { write_srt(&cues) };
-        let tmp = dest.with_extension("tmp");
-        std::fs::write(&tmp, data).ok()?;
-        std::fs::rename(&tmp, &dest).ok()?;
+        write_atomic_bytes(&dest, data.as_bytes()).ok()?;
     }
     Some(dest)
 }
@@ -652,7 +700,7 @@ pub fn convert_file_s2twp_hint(src: &Path, simplified_hint: bool) -> Result<Opti
     // UTF-8 加 BOM:讓 mpv 與其他播放器都能確定編碼
     let mut data = vec![0xEF, 0xBB, 0xBF];
     data.extend_from_slice(result.as_bytes());
-    std::fs::write(&out, data).map_err(|e| e.to_string())?;
+    write_atomic_bytes(&out, &data).map_err(|e| e.to_string())?;
     Ok(Some(out))
 }
 
@@ -1305,6 +1353,26 @@ Hello
         let (b5, _, _) = encoding_rs::BIG5.encode(trad);
         std::fs::write(dir.join("b.srt"), &b5).unwrap();
         assert_eq!(read_sub_text(&dir.join("b.srt")).unwrap(), trad);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_dirs_enforces_lru_byte_cap() {
+        let dir = std::env::temp_dir().join(format!("sp-clean-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        let old = dir.join("old.srt");
+        let mid = dir.join("mid.srt");
+        let fresh = dir.join("fresh.srt");
+        for (p, secs_ago) in [(&old, 300u64), (&mid, 200), (&fresh, 100)] {
+            std::fs::write(p, [b'x'; 10]).unwrap();
+            let _ = std::fs::File::options().append(true).open(p).unwrap().set_modified(now - Duration::from_secs(secs_ago));
+        }
+        clean_dirs(&[dir.clone()], 30 * 86400, 20);
+        assert!(!old.exists());
+        assert!(mid.exists());
+        assert!(fresh.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

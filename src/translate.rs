@@ -363,9 +363,7 @@ pub fn translate_file(src: &Path, source: &str, key: &str) -> Result<PathBuf, St
     let result = parsed.rebuild(&translated);
     let mut data = vec![0xEF, 0xBB, 0xBF];
     data.extend_from_slice(result.as_bytes());
-    let tmp = out.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    subs::write_atomic_bytes(&out, &data).map_err(|e| e.to_string())?;
     Ok(out)
 }
 

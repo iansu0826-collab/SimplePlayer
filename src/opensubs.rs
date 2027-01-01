@@ -232,11 +232,41 @@ fn sub_ext(name: &str) -> &'static str {
     }
 }
 
-/// 檔名只留安全的字元
+fn is_windows_reserved(s: &str) -> bool {
+    let head = s.split('.').next().unwrap_or("").trim_end();
+    if head.eq_ignore_ascii_case("CON")
+        || head.eq_ignore_ascii_case("PRN")
+        || head.eq_ignore_ascii_case("AUX")
+        || head.eq_ignore_ascii_case("NUL")
+    {
+        return true;
+    }
+    let b = head.as_bytes();
+    b.len() == 4
+        && (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT"))
+        && (b'1'..=b'9').contains(&b[3])
+}
+
+/// 檔名只留安全的字元(並避開 Windows 保留裝置名稱)
 pub fn safe_name(s: &str) -> String {
     let s: String = s.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
-    let s = s.trim().trim_matches('.').to_string();
-    features::clip_text(if s.is_empty() { "subtitle" } else { &s }, 120)
+    let s = s.trim().trim_matches('.');
+    let s = if s.is_empty() {
+        "subtitle".to_string()
+    } else if is_windows_reserved(s) {
+        format!("_{s}")
+    } else {
+        s.to_string()
+    };
+    features::clip_text(&s, 120)
+}
+
+pub(crate) fn sub_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("SimplePlayer")
+        .join("subs")
 }
 
 /// 下載字幕:POST /download 取得暫時的下載網址,再下載檔案。回傳 (存檔位置, 今天剩餘下載次數)
@@ -266,15 +296,11 @@ pub fn download(key: &str, hit: &Hit, video_stem: &str) -> Result<(PathBuf, Opti
     if bytes.is_empty() {
         return Err(t!("下載的字幕是空的", "The downloaded subtitles are empty").into());
     }
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("SimplePlayer")
-        .join("subs");
+    let dir = sub_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = format!("{}.{}.{}", safe_name(video_stem), safe_name(&hit.lang), sub_ext(&hit.file_name));
+    let name = format!("{}.{}.{}.{}", safe_name(video_stem), safe_name(&hit.lang), hit.file_id, sub_ext(&hit.file_name));
     let out = dir.join(name);
-    std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+    subs::write_atomic_bytes(&out, &bytes).map_err(|e| e.to_string())?;
     Ok((out, remaining))
 }
 
@@ -631,5 +657,31 @@ mod tests {
         assert_eq!(safe_name("..."), "subtitle");
         assert_eq!(sub_ext("x.ASS"), "ass");
         assert_eq!(sub_ext("x.exe"), "srt");
+    }
+
+    #[test]
+    fn reserved_device_names_are_sanitized() {
+        assert_eq!(safe_name("CON"), "_CON");
+        assert_eq!(safe_name("nul"), "_nul");
+        assert_eq!(safe_name("COM1"), "_COM1");
+        assert_eq!(safe_name("lpt9"), "_lpt9");
+        assert_eq!(safe_name("Prn.2024"), "_Prn.2024");
+        assert_eq!(safe_name("COM0"), "COM0");
+        assert_eq!(safe_name("CONSOLE"), "CONSOLE");
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join(format!("sp-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("sample.srt");
+        subs::write_atomic_bytes(&dest, b"first").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
+        subs::write_atomic_bytes(&dest, b"second").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"second");
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
