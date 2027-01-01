@@ -221,18 +221,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
+function isBilibiliSender(sender) {
+  const tabUrl = sender?.tab?.url;
+  if (!tabUrl) return false;
+  try {
+    const host = new URL(tabUrl).hostname.toLowerCase();
+    return host === "bilibili.com" || host.endsWith(".bilibili.com") || host === "b23.tv";
+  } catch {
+    return false;
+  }
+}
+
   if (msg.type === "prefetch-url") {
     const matched = extractSupportedUrl(msg.url);
     if (!matched) return false;
+    const biliPi = msg.biliPlayinfo && isBilibiliSender(sender) ? msg.biliPlayinfo : null;
     const now = Date.now();
     const hadPi = lastBiliPlayinfo.has(matched.url) && now - lastBiliPlayinfo.get(matched.url).at < 10000;
-    if (msg.biliPlayinfo) {
-      lastBiliPlayinfo.set(matched.url, { data: msg.biliPlayinfo, at: now });
+    if (biliPi) {
+      lastBiliPlayinfo.set(matched.url, { data: biliPi, at: now });
     }
     const prev = lastPrefetchAt.get(matched.url) || 0;
-    if (now - prev < 10000 && (!msg.biliPlayinfo || hadPi)) return false;
+    if (now - prev < 10000 && (!biliPi || hadPi)) return false;
     lastPrefetchAt.set(matched.url, now);
-    if (!msg.biliPlayinfo && matched.site === "Bilibili" && /\/video\/BV[A-Za-z0-9]{10}/i.test(matched.url)) {
+    if (!biliPi && matched.site === "Bilibili" && /\/video\/BV[A-Za-z0-9]{10}/i.test(matched.url)) {
       // 跨任意分頁背景預取已登入 __playinfo__，完成後再交給播放器
       fetchBiliPlayinfoForUrl(matched.url).then((pi) => {
         const payload = { action: "prefetch", url: matched.url };
@@ -242,18 +254,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
     }
     const payload = { action: "prefetch", url: matched.url };
-    if (msg.biliPlayinfo) payload.bili_playinfo = msg.biliPlayinfo;
+    if (biliPi) payload.bili_playinfo = biliPi;
     sendNative(payload);
     return false;
   }
 
   if (msg.type === "open-url") {
     const tabId = typeof msg.tabId === "number" ? msg.tabId : sender.tab?.id ?? -1;
+    const biliPi = msg.biliPlayinfo && isBilibiliSender(sender) ? msg.biliPlayinfo : null;
     openUrlInSimplePlayer(msg.url, {
       newWindow: Boolean(msg.newWindow),
       tabId,
       showSuccessToast: Boolean(msg.showToast),
-      biliPlayinfo: msg.biliPlayinfo || null
+      biliPlayinfo: biliPi
     }).then(sendResponse);
     return true;
   }

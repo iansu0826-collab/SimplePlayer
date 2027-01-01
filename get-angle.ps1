@@ -38,19 +38,6 @@ try {
     Write-Host "  Electron download failed: $($_.Exception.Message)"
 }
 
-if (-not (Test-Done)) {
-    # fallback: copy from an installed VS Code
-    $roots = @("$env:LOCALAPPDATA\Programs\Microsoft VS Code", "$env:ProgramFiles\Microsoft VS Code")
-    foreach ($r in $roots) {
-        if (-not (Test-Path $r)) { continue }
-        foreach ($n in $names) {
-            $f = Get-ChildItem -Path $r -Filter $n -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($f) { Copy-Item -Force $f.FullName (Join-Path $OutDir $n); Write-Host "  copied $n from VS Code" }
-        }
-        if (Test-Done) { break }
-    }
-}
-
 if (Test-Done) { Write-Host '  ANGLE OK'; exit 0 }
-Write-Host '  ERROR: could not obtain libEGL.dll / libGLESv2.dll'
+Write-Host '  ERROR: could not obtain verified libEGL.dll / libGLESv2.dll from Electron release'
 exit 1

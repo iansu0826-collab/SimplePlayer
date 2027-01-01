@@ -33,7 +33,6 @@ const BILI_CDN_SUFFIXES: &[&str] = &[
     ".bilivideo.com",
     ".bilivideo.cn",
     ".bilivideo.net",
-    ".akamaized.net",
     ".hdslb.com",
     ".szbdyd.com",
 ];
@@ -662,11 +661,12 @@ pub fn valid_bili_stream_url(u: &str) -> bool {
     }
     let rest = &u["https://".len()..];
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..host_end].split(':').next().unwrap_or("").to_ascii_lowercase();
-    if host.is_empty() || host.contains('@') {
+    let authority = &rest[..host_end];
+    if authority.is_empty() || authority.contains(['@', ':', '\\']) {
         return false;
     }
-    BILI_CDN_SUFFIXES.iter().any(|suf| host.ends_with(suf))
+    let host = authority.to_ascii_lowercase();
+    BILI_CDN_SUFFIXES.iter().any(|suf| host.ends_with(suf)) || (host.starts_with("upos-") && host.ends_with(".akamaized.net"))
 }
 
 fn handoff_path(url: &str) -> Option<PathBuf> {
@@ -852,7 +852,7 @@ fn load_bili_cookie_header_uncached(cookies: &crate::features::Cookies) -> Optio
         }
         crate::features::Cookies::Browser(browser) => {
             let ytdlp = crate::features::tool_path("yt-dlp")?;
-            let dir = crate::ytlist::prefetch_dir().unwrap_or_else(std::env::temp_dir);
+            let dir = crate::ytlist::prefetch_dir()?;
             let nonce = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -1186,6 +1186,9 @@ mod tests {
     fn validates_bili_cdn_and_parses_html_playinfo() {
         assert!(valid_bili_stream_url("https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/a.m4s"));
         assert!(valid_bili_stream_url("https://upos-hz-mirrorakam.akamaized.net/upgcxcode/a.m4s"));
+        assert!(!valid_bili_stream_url("https://evil.akamaized.net/a.m4s"));
+        assert!(!valid_bili_stream_url(r"https://evil.com\.bilivideo.com/a.m4s"));
+        assert!(!valid_bili_stream_url("https://upos-sz-mirrorcosov.bilivideo.com:8443/a.m4s"));
         assert!(!valid_bili_stream_url("https://evil.example/bilivideo.com/a.m4s"));
         assert!(!valid_bili_stream_url("http://upos-sz-mirrorcosov.bilivideo.com/a.m4s"));
 

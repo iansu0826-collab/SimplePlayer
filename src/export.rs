@@ -12,6 +12,10 @@ pub const SHOT_FORMATS: [(&str, &str); 3] = [("png", "PNG(無損)"), ("jpg", "JP
 pub const GIF_MAX_SECS: f64 = 30.0;
 pub const MP4_MAX_SECS: f64 = 600.0;
 
+fn explorer_exe() -> PathBuf {
+    std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("explorer.exe")).unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"))
+}
+
 pub fn valid_shot_format(f: &str) -> bool {
     SHOT_FORMATS.iter().any(|(v, _)| *v == f)
 }
@@ -270,8 +274,11 @@ impl App {
                 changed = true;
             }
             if ui.button(t!("開啟資料夾", "Open folder")).clicked() {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                let ds = dir.to_string_lossy();
+                if dir.is_absolute() && !crate::m3u::is_unc_path(&ds) && !crate::playlist::looks_like_scheme(&ds) {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new(explorer_exe()).arg(&dir).spawn();
+                }
             }
         });
         if changed {
@@ -490,7 +497,7 @@ impl App {
                             if ui.small_button(t!("在資料夾中顯示", "Show in folder")).clicked() {
                                 let mut arg = std::ffi::OsString::from("/select,");
                                 arg.push(f.as_os_str());
-                                let _ = std::process::Command::new("explorer").arg(arg).spawn();
+                                let _ = std::process::Command::new(explorer_exe()).arg(arg).spawn();
                             }
                         }
                     });

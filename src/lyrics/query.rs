@@ -118,20 +118,36 @@ pub fn clean_title(title: &str, artist: &str) -> String {
     let mut t = tidy(&strip_noise_words(&t));
     let a = artist.trim();
     if !a.is_empty() {
-        let lower = t.to_lowercase();
-        let al = a.to_lowercase();
-        if let Some(rest) = lower.strip_prefix(&al) {
-            let rest_t = rest.trim_start();
-            if rest_t.starts_with(['-', '–', '—', ':', '|']) {
-                let cut = t.len() - rest_t.len() + rest_t.chars().next().map(char::len_utf8).unwrap_or(0);
-                let candidate = tidy(&t[cut..]);
-                if !candidate.is_empty() {
-                    t = candidate;
-                }
+        if let Some(rest) = strip_artist_prefix(&t, a) {
+            let candidate = tidy(rest);
+            if !candidate.is_empty() {
+                t = candidate;
             }
         }
     }
     t
+}
+
+/// 依字元邊界比對並移除開頭的「演出者 - 」前綴(避免 `to_lowercase()` 改變 UTF-8 位元組長度時切片當掉)
+fn strip_artist_prefix<'a>(t: &'a str, artist: &str) -> Option<&'a str> {
+    let al = artist.to_lowercase();
+    let mut acc = String::new();
+    for (i, ch) in t.char_indices() {
+        for lc in ch.to_lowercase() {
+            acc.push(lc);
+        }
+        if acc.len() >= al.len() {
+            if acc == al {
+                let rest = t[i + ch.len_utf8()..].trim_start();
+                let sep = rest.chars().next()?;
+                if matches!(sep, '-' | '–' | '—' | ':' | '|') {
+                    return Some(&rest[sep.len_utf8()..]);
+                }
+            }
+            break;
+        }
+    }
+    None
 }
 
 /// 結尾的「Official MV」「Music Video」之類的字拿掉
@@ -229,6 +245,10 @@ mod tests {
         let mv = Meta { title: "告白氣球 (Official MV)".into(), uploader: "周杰倫 Jay Chou".into(), ..Meta::default() };
         let q = Query::build(&mv, "", None, 1.0).unwrap();
         assert_eq!((q.title.as_str(), q.artist.as_str()), ("告白氣球", "周杰倫 Jay Chou"));
+        // 大小寫會改變 UTF-8 位元組長度的字元不能當掉
+        assert_eq!(c("A - İİİ", "A"), "İİİ");
+        assert_eq!(c("A - ẞ中", "A"), "ẞ中");
+        assert_eq!(c("İ - Song", "İ"), "Song");
     }
 
     #[test]

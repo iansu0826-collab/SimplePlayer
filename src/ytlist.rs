@@ -503,7 +503,7 @@ pub fn chapters_file(info: &Path) -> PathBuf {
 }
 
 fn is_prefetch_file(name: &str) -> bool {
-    name.ends_with(".info.json") || name.ends_with(".info.tmp") || name.ends_with(".chapters.txt")
+    name.ends_with(".info.json") || name.ends_with(".info.tmp") || name.ends_with(".chapters.txt") || (name.starts_with("bili-ck-") && name.ends_with(".tmp"))
 }
 
 /// 刪除本程式的結果檔(`keep` 除外)。結果檔含有綁定本機 IP 的串流網址,用完就清掉
@@ -532,7 +532,8 @@ pub fn clear_stale_prefetch() {
                 continue;
             }
             let stale = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|age| age > PREFETCH_MAX_AGE).unwrap_or(true);
-            let owner_gone = name.split('-').next().and_then(|p| p.parse::<u32>().ok()).map(|pid| !process_alive(pid)).unwrap_or(true);
+            let pid_str = name.strip_prefix("bili-ck-").unwrap_or(&name);
+            let owner_gone = pid_str.split('-').next().and_then(|p| p.parse::<u32>().ok()).map(|pid| !process_alive(pid)).unwrap_or(true);
             if stale || owner_gone {
                 let _ = std::fs::remove_file(e.path());
             }

@@ -15,18 +15,114 @@ use super::*;
 use crate::util::now_ms;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{Receiver, Sender};
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{Receiver, SyncSender};
 
 pub const DEFAULT_PORT: u16 = 8781;
 const PROTO: u32 = 2;
 const MAX_PEERS: usize = 16;
 const MAX_LINE: usize = 2 * 1024 * 1024;
+const MAX_HELLO_LINE: usize = 4096;
 /// 同步的清單最多幾項
 const MAX_LIST: usize = 3000;
 /// 掃描搜尋資料夾:深度與檔案數上限
 const SCAN_DEPTH: usize = 8;
 const SCAN_CAP: usize = 100_000;
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// 一起看允許的遠端網址:只放行公開 http(s) 主機,拒絕 loopback / 私有 / link-local IP 防 SSRF
+fn wt_safe_url(u: &str) -> bool {
+    if !features::is_url(u) || u.len() > 8192 || u.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let rest = if let Some(r) = u.get(..8).filter(|h| h.eq_ignore_ascii_case("https://")).map(|_| &u[8..]) {
+        r
+    } else if let Some(r) = u.get(..7).filter(|h| h.eq_ignore_ascii_case("http://")).map(|_| &u[7..]) {
+        r
+    } else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..end];
+    if auth.is_empty() || auth.contains(['@', '\\']) {
+        return false;
+    }
+    let host = if let Some(h) = auth.strip_prefix('[') {
+        let Some(c) = h.find(']') else { return false };
+        &h[..c]
+    } else {
+        auth.split(':').next().unwrap_or("")
+    };
+    let h_low = host.trim_end_matches('.').to_ascii_lowercase();
+    if h_low.is_empty() || h_low == "localhost" || h_low.ends_with(".localhost") || h_low == "0.0.0.0" {
+        return false;
+    }
+    if let Ok(ip) = h_low.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()),
+            IpAddr::V6(v6) => {
+                let s = v6.segments();
+                !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80)
+            }
+        };
+    }
+    true
+}
+
+#[derive(Default)]
+struct HsGuard {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+    fails: HashMap<IpAddr, (u32, Instant)>,
+}
+
+impl HsGuard {
+    fn try_enter(&mut self, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        if let Some((cnt, until)) = self.fails.get(&ip) {
+            if *cnt >= 5 && *until > now {
+                return false;
+            }
+        }
+        let cur = self.per_ip.get(&ip).copied().unwrap_or(0);
+        if self.total >= 8 || cur >= 2 {
+            return false;
+        }
+        self.total += 1;
+        *self.per_ip.entry(ip).or_insert(0) += 1;
+        true
+    }
+    fn leave(&mut self, ip: IpAddr, failed_auth: bool) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(c) = self.per_ip.get_mut(&ip) {
+            *c = c.saturating_sub(1);
+            if *c == 0 {
+                self.per_ip.remove(&ip);
+            }
+        }
+        if failed_auth {
+            let now = Instant::now();
+            if self.fails.len() > 256 {
+                self.fails.retain(|_, (_, until)| *until > now);
+            }
+            let e = self.fails.entry(ip).or_insert((0, now));
+            if e.1 <= now && e.0 >= 5 {
+                e.0 = 0;
+            }
+            e.0 = e.0.saturating_add(1);
+            e.1 = now + Duration::from_secs(if e.0 >= 5 { 60 } else { 15 });
+        } else {
+            self.fails.remove(&ip);
+        }
+    }
+}
 
 /// 清單裡的一項:網址是完整網址,本機檔案只有檔名
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -83,11 +179,11 @@ enum Ev {
 
 /// 讀一行(上限 MAX_LINE);連線結束或格式錯誤回傳 None
 fn read_msg(r: &mut BufReader<TcpStream>) -> Option<Result<Msg, ()>> {
-    read_msg_within(r, Duration::MAX)
+    read_msg_within(r, Duration::MAX, MAX_LINE)
 }
 
-/// 同上;整行要在 `limit` 內送完
-fn read_msg_within(r: &mut BufReader<TcpStream>, limit: Duration) -> Option<Result<Msg, ()>> {
+/// 同上;整行要在 `limit` 內送完且不超過 `max_line` 位元組
+fn read_msg_within(r: &mut BufReader<TcpStream>, limit: Duration, max_line: usize) -> Option<Result<Msg, ()>> {
     let start = Instant::now();
     let mut buf = Vec::new();
     loop {
@@ -108,7 +204,7 @@ fn read_msg_within(r: &mut BufReader<TcpStream>, limit: Duration) -> Option<Resu
         };
         buf.extend_from_slice(&avail[..take]);
         r.consume(take);
-        if buf.len() > MAX_LINE {
+        if buf.len() > max_line {
             return None;
         }
         if done {
@@ -119,9 +215,9 @@ fn read_msg_within(r: &mut BufReader<TcpStream>, limit: Duration) -> Option<Resu
     Some(serde_json::from_str(s.trim()).map_err(|_| ()))
 }
 
-/// 每個連線一個寫入執行緒,UI 執行緒只把要送的行丟進 channel(不會被慢的連線卡住)
-fn spawn_writer(mut s: TcpStream) -> Sender<String> {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+/// 每個連線一個寫入執行緒,UI 執行緒只把要送的行丟進有界 channel(不會被慢的連線卡住或吃光記憶體)
+fn spawn_writer(mut s: TcpStream) -> SyncSender<String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(128);
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = std::thread::Builder::new().name("wt-write".into()).spawn(move || {
         for line in rx {
@@ -137,7 +233,7 @@ fn spawn_writer(mut s: TcpStream) -> Sender<String> {
 struct Peer {
     id: u64,
     name: String,
-    tx: Sender<String>,
+    tx: SyncSender<String>,
     sock: TcpStream,
 }
 
@@ -169,7 +265,7 @@ impl Host {
         let line = m.line();
         if let Ok(ps) = self.peers.lock() {
             for p in ps.iter() {
-                let _ = p.tx.send(line.clone());
+                let _ = p.tx.try_send(line.clone());
             }
         }
     }
@@ -195,9 +291,9 @@ impl Host {
         let code = crate::net::random_code();
         let stop = Arc::new(AtomicBool::new(false));
         let peers: Arc<Mutex<Vec<Peer>>> = Arc::new(Mutex::new(Vec::new()));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
         let (stop2, peers2, code2) = (stop.clone(), peers.clone(), code.clone());
-        let handshaking = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hs_guard = Arc::new(Mutex::new(HsGuard::default()));
         let thread = std::thread::Builder::new()
             .name("wt-host".into())
             .spawn(move || {
@@ -206,16 +302,22 @@ impl Host {
                     match listener.accept() {
                         Ok((s, addr)) => {
                             let full = peers2.lock().map(|p| p.len() >= MAX_PEERS).unwrap_or(true);
-                            if !crate::net::is_lan_peer(addr.ip()) || full || handshaking.load(Ordering::Acquire) >= 8 {
+                            if !crate::net::is_lan_peer(addr.ip()) || full {
+                                continue;
+                            }
+                            let entered = hs_guard.lock().map(|mut g| g.try_enter(addr.ip())).unwrap_or(false);
+                            if !entered {
                                 continue;
                             }
                             let id = next_id;
                             next_id += 1;
-                            let (tx, peers, code, wake, st, hs, hn) = (tx.clone(), peers2.clone(), code2.clone(), wake.clone(), stop2.clone(), handshaking.clone(), host_name.clone());
-                            hs.fetch_add(1, Ordering::AcqRel);
-                            let r = std::thread::Builder::new().name("wt-peer".into()).spawn(move || host_conn(s, id, &code, &hn, &peers, &tx, &*wake, &st, &hs));
+                            let ip = addr.ip();
+                            let (tx, peers, code, wake, st, hs, hn) = (tx.clone(), peers2.clone(), code2.clone(), wake.clone(), stop2.clone(), hs_guard.clone(), host_name.clone());
+                            let r = std::thread::Builder::new().name("wt-peer".into()).spawn(move || host_conn(s, ip, id, &code, &hn, &peers, &tx, &*wake, &st, &hs));
                             if r.is_err() {
-                                handshaking.fetch_sub(1, Ordering::AcqRel);
+                                if let Ok(mut g) = hs_guard.lock() {
+                                    g.leave(ip, false);
+                                }
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
@@ -228,63 +330,70 @@ impl Host {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn host_conn(
     s: TcpStream,
+    ip: IpAddr,
     id: u64,
     code: &str,
     host_name: &str,
     peers: &Mutex<Vec<Peer>>,
-    tx: &Sender<Ev>,
+    tx: &SyncSender<Ev>,
     wake: &(dyn Fn() + Send + Sync),
     stop: &AtomicBool,
-    handshaking: &std::sync::atomic::AtomicUsize,
+    hs_guard: &Mutex<HsGuard>,
 ) {
+    let leave = |failed: bool| {
+        if let Ok(mut g) = hs_guard.lock() {
+            g.leave(ip, failed);
+        }
+    };
     let _ = s.set_nonblocking(false);
     let _ = s.set_nodelay(true);
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(ws) = s.try_clone() else {
-        handshaking.fetch_sub(1, Ordering::AcqRel);
+        leave(false);
         return;
     };
     let Ok(sock) = s.try_clone() else {
-        handshaking.fetch_sub(1, Ordering::AcqRel);
+        leave(false);
         return;
     };
     let mut r = BufReader::new(s);
     let out = spawn_writer(ws);
-    let hello = read_msg_within(&mut r, Duration::from_secs(10)); // 慢慢送的連線不能一直佔住名額
+    let hello = read_msg_within(&mut r, Duration::from_secs(10), MAX_HELLO_LINE); // 慢慢送的連線不能一直佔住名額
     let name = match hello {
-        Some(Ok(Msg::Hello { code: c, name, v })) if v == PROTO && c.trim() == code => features::clip_text(name.trim(), 40),
+        Some(Ok(Msg::Hello { code: c, name, v })) if v == PROTO && ct_eq(c.trim(), code) => features::clip_text(name.trim(), 40),
         Some(Ok(Msg::Hello { v, .. })) if v != PROTO => {
-            let _ = out.send(Msg::Reject { why: "version".into() }.line());
-            handshaking.fetch_sub(1, Ordering::AcqRel);
+            let _ = out.try_send(Msg::Reject { why: "version".into() }.line());
+            leave(false);
             return;
         }
         _ => {
             // 代碼錯誤:慢慢回,避免被一直猜
             std::thread::sleep(Duration::from_secs(1));
-            let _ = out.send(Msg::Reject { why: "code".into() }.line());
-            handshaking.fetch_sub(1, Ordering::AcqRel);
+            let _ = out.try_send(Msg::Reject { why: "code".into() }.line());
+            leave(true);
             return;
         }
     };
-    handshaking.fetch_sub(1, Ordering::AcqRel);
+    leave(false);
     let name = if name.is_empty() { tf!("訪客 {id}", "Guest {id}") } else { name };
-    let _ = out.send(Msg::Welcome { host: host_name.to_string() }.line());
+    let _ = out.try_send(Msg::Welcome { host: host_name.to_string() }.line());
     if let Ok(mut ps) = peers.lock() {
         ps.push(Peer { id, name: name.clone(), tx: out.clone(), sock });
     }
-    let _ = tx.send(Ev::Joined(id, name));
+    let _ = tx.try_send(Ev::Joined(id, name));
     wake();
     // 加入的人每 2 秒 ping 一次;30 秒沒有任何訊息就當作斷線
     let _ = r.get_ref().set_read_timeout(Some(Duration::from_secs(30)));
     while !stop.load(Ordering::Acquire) {
         match read_msg(&mut r) {
             Some(Ok(Msg::Ping { ts })) => {
-                let _ = out.send(Msg::Pong { ts }.line());
+                let _ = out.try_send(Msg::Pong { ts }.line());
             }
             Some(Ok(m @ (Msg::Req { .. } | Msg::Edit { .. }))) => {
-                let _ = tx.send(Ev::Msg(id, m));
+                let _ = tx.try_send(Ev::Msg(id, m));
                 wake();
             }
             Some(_) => {}
@@ -294,13 +403,13 @@ fn host_conn(
     if let Ok(mut ps) = peers.lock() {
         ps.retain(|p| p.id != id);
     }
-    let _ = tx.send(Ev::Left(id));
+    let _ = tx.try_send(Ev::Left(id));
     wake();
 }
 
 pub struct Guest {
     stop: Arc<AtomicBool>,
-    tx: Sender<String>,
+    tx: SyncSender<String>,
     rx: Receiver<Ev>,
     sock: Arc<Mutex<Option<TcpStream>>>,
 }
@@ -318,14 +427,14 @@ impl Drop for Guest {
 
 impl Guest {
     fn send(&self, m: &Msg) {
-        let _ = self.tx.send(m.line());
+        let _ = self.tx.try_send(m.line());
     }
 
     /// 在背景連線(不卡住畫面);結果以 Joined / Closed 事件送回
     fn connect(host: String, port: u16, code: String, name: String, wake: Arc<dyn Fn() + Send + Sync>) -> Guest {
         let stop = Arc::new(AtomicBool::new(false));
-        let (ev_tx, rx) = std::sync::mpsc::channel();
-        let (tx, out_rx) = std::sync::mpsc::channel::<String>();
+        let (ev_tx, rx) = std::sync::mpsc::sync_channel(256);
+        let (tx, out_rx) = std::sync::mpsc::sync_channel::<String>(128);
         let sock: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
         let (stop2, sock2) = (stop.clone(), sock.clone());
         let _ = std::thread::Builder::new().name("wt-guest".into()).spawn(move || {
@@ -478,7 +587,7 @@ fn clean_items(items: Vec<Item>) -> Vec<Item> {
         .into_iter()
         .take(MAX_LIST)
         .map(|it| {
-            let url = features::is_url(&it.media);
+            let url = wt_safe_url(&it.media);
             let media = if url { it.media } else { bare_name(&it.media).unwrap_or("?").to_string() };
             Item { media, title: features::clip_text(&it.title, 200), url }
         })
@@ -655,14 +764,40 @@ impl App {
         true
     }
 
-    /// 加入的人在鏡像分頁開啟檔案 / 網址:請主持人加到清單
+    /// 單筆依檔名找本機檔案(不複製整個 dir_index,避免 UI 執行緒卡頓)
+    fn wt_resolve_name(&self, name: &str) -> Option<PathBuf> {
+        let key = bare_name(name)?.to_lowercase();
+        let matches = |p: &Path| !is_url_path(p) && p.is_absolute() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase() == key);
+        if let Some(p) = self.playlist.iter().find(|p| matches(p)) {
+            return Some(p.clone());
+        }
+        for t in self.tabs.iter().filter(|t| !t.wt) {
+            if let Some(p) = t.items.iter().find(|p| matches(p)) {
+                return Some(p.clone());
+            }
+        }
+        for h in self.history.items() {
+            let p = Path::new(&h.path);
+            if matches(p) {
+                return Some(p.to_path_buf());
+            }
+        }
+        self.wt.dir_index.get(&key).cloned()
+    }
+
+    /// 加入的人在鏡像分頁開啟檔案 / 網址:只允許請主持人加入本機檔名(網址僅主持人可新增)
     pub(crate) fn wt_intercept_open(&mut self, paths: &[PathBuf]) -> bool {
         if !self.wt_guest_owns(self.play_tab) {
             return false;
         }
-        let items: Vec<String> = paths.iter().filter(|p| is_url_path(p) || is_media(p)).take(500).map(|p| media_of(p)).filter(|s| !s.is_empty()).collect();
+        let has_url = paths.iter().any(|p| is_url_path(p));
+        let items: Vec<String> = paths.iter().filter(|p| !is_url_path(p) && is_media(p)).take(500).map(|p| media_of(p)).filter(|s| !s.is_empty()).collect();
         if items.is_empty() {
-            self.osd(t!("一起看:只能加入影音檔或網址", "Watch together: only media files or URLs can be added"));
+            self.osd(if has_url {
+                t!("一起看:只有主持人可以新增網址", "Watch together: only the host can add URLs")
+            } else {
+                t!("一起看:只能加入影音檔", "Watch together: only media files can be added")
+            });
         } else {
             let n = items.len();
             self.wt_send_edit(EditOp::Add { items });
@@ -671,22 +806,28 @@ impl App {
         true
     }
 
-    /// 主持人:套用加入的人的編輯
+    /// 主持人:套用加入的人的編輯(只允許主持人新增或切換網址)
     fn wt_host_apply_edit(&mut self, who: &str, op: EditOp) {
         dbg_t(&format!("watch together: edit from {who}: {op:?}"));
         let t = self.play_tab;
         match op {
             EditOp::Play { i } if i < self.playlist.len() => {
+                if self.playlist.get(i).is_some_and(|p| is_url_path(p)) {
+                    self.osd(tf!("{who}:僅主持人可切換網址項目", "{who}: only the host can switch URL items"));
+                    return;
+                }
                 self.play_index(i);
                 self.osd(tf!("{who}:播放第 {} 項", "{who}: playing item {}", i + 1));
             }
             EditOp::Add { items } => {
-                let index = self.wt_name_index();
                 let (mut added, mut missing) = (0, 0);
                 for s in items.iter().take(500) {
                     let s = s.trim();
-                    let p = if features::is_url(s) { Some(PathBuf::from(s)) } else { resolve_name(&index, s) };
-                    match p {
+                    if features::is_url(s) {
+                        missing += 1;
+                        continue;
+                    }
+                    match self.wt_resolve_name(s) {
                         Some(p) if self.playlist.len() < MAX_LIST => {
                             self.playlist.push(p);
                             added += 1;
@@ -696,7 +837,7 @@ impl App {
                 }
                 self.pl_touched();
                 self.osd(if missing > 0 {
-                    tf!("{who}:加入 {added} 項({missing} 項在這台電腦找不到)", "{who}: added {added} item(s) ({missing} not found on this computer)")
+                    tf!("{who}:加入 {added} 項({missing} 項在這台電腦找不到或無法加入)", "{who}: added {added} item(s) ({missing} not found or not allowed)")
                 } else {
                     tf!("{who}:加入 {added} 項", "{who}: added {added} item(s)")
                 });
@@ -1070,7 +1211,9 @@ impl App {
                         self.wt.rtt = Some(self.wt.rtt.map(|r| r * 0.7 + rtt * 0.3).unwrap_or(rtt));
                     }
                 }
-                Ev::Msg(_, Msg::Peers { names }) => self.wt.host_names = names,
+                Ev::Msg(_, Msg::Peers { names }) => {
+                    self.wt.host_names = names.into_iter().take(MAX_PEERS).map(|n| features::clip_text(n.trim(), 40)).collect();
+                }
                 Ev::Msg(_, Msg::List { idx, items, .. }) => {
                     let items = clean_items(items);
                     dbg_t(&format!("watch together: list from host ({} items, idx {idx})", items.len()));
@@ -1078,7 +1221,7 @@ impl App {
                 }
                 Ev::Msg(_, Msg::State { pos, paused, speed, media, title, .. }) => {
                     if pos.is_finite() && speed.is_finite() && speed > 0.0 {
-                        self.wt.host_state = Some(HostState { pos, paused, speed, media: features::clip_text(&media, 8192), title: features::clip_text(&title, 200), at: Instant::now() });
+                        self.wt.host_state = Some(HostState { pos, paused, speed: speed.clamp(0.25, 4.0), media: features::clip_text(&media, 8192), title: features::clip_text(&title, 200), at: Instant::now() });
                         self.wt_apply_host();
                     }
                 }
@@ -1120,7 +1263,7 @@ impl App {
             return;
         }
         if media != self.wt_media() {
-            let is_url = features::is_url(&media);
+            let is_url = wt_safe_url(&media);
             if self.wt.list.is_some() {
                 // 有清單:播放清單裡對應的那一項
                 self.wt_follow();
@@ -1413,6 +1556,13 @@ mod tests {
         assert_eq!(v.iter().map(|i| i.media.as_str()).collect::<Vec<_>>(), ["a.mp4", "?", &long, "https://youtu.be/x", "?"]);
         assert!(v[3].url && !v[1].url);
         assert!(is_placeholder(Path::new("?")));
+        assert!(wt_safe_url("https://youtu.be/x"));
+        assert!(!wt_safe_url("http://127.0.0.1:8080/a"));
+        assert!(!wt_safe_url("http://localhost/a"));
+        assert!(!wt_safe_url("http://169.254.169.254/latest"));
+        assert!(!wt_safe_url("http://192.168.1.1/a"));
+        assert!(!wt_safe_url("rtsp://example.com/live"));
+        assert!(ct_eq("123456", "123456") && !ct_eq("123456", "123457") && !ct_eq("123456", "12345"));
     }
 
     /// 一個字一個字慢慢送的連線要在期限內切斷,正常的一行照樣讀得到
@@ -1422,14 +1572,14 @@ mod tests {
         let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         let mut r = BufReader::new(l.accept().unwrap().0);
         c.write_all(b"{\"t\":\"ping\",\"ts\":5}\n").unwrap();
-        assert_eq!(read_msg_within(&mut r, Duration::from_secs(5)), Some(Ok(Msg::Ping { ts: 5 })));
+        assert_eq!(read_msg_within(&mut r, Duration::from_secs(5), MAX_LINE), Some(Ok(Msg::Ping { ts: 5 })));
         let t = std::thread::spawn(move || {
             while c.write_all(b" ").is_ok() {
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
         let start = Instant::now();
-        assert_eq!(read_msg_within(&mut r, Duration::from_millis(200)), None);
+        assert_eq!(read_msg_within(&mut r, Duration::from_millis(200), MAX_LINE), None);
         assert!(start.elapsed() < Duration::from_secs(3));
         drop(r);
         t.join().unwrap();

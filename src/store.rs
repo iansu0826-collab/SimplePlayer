@@ -581,8 +581,18 @@ impl Settings {
         if s.wt_port < 1024 {
             s.wt_port = default_wt_port();
         }
-        if s.remote_token.len() > 64 || !s.remote_token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            s.remote_token.clear();
+        if !s.remote_token.is_empty() {
+            // 舊版明文(<=64 英數)自動遷移為 DPAPI 密文;密文需能解開為合法英數 token
+            if s.remote_token.len() <= 64 && s.remote_token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                if let Some(sealed) = crate::translate::seal_secret(&s.remote_token) {
+                    s.remote_token = sealed;
+                }
+            } else if crate::translate::open_secret(&s.remote_token)
+                .filter(|t| t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .is_none()
+            {
+                s.remote_token.clear();
+            }
         }
         s.wt_name = crate::features::clip_text(s.wt_name.trim(), 40);
         // 歌詞與音樂背景
@@ -760,7 +770,12 @@ impl Settings {
         if !(50..=100).contains(&s.shot_quality) {
             s.shot_quality = default_shot_quality();
         }
-        if s.shot_dir.len() > 1024 || s.shot_dir.contains(char::is_control) {
+        if s.shot_dir.len() > 1024
+            || s.shot_dir.contains(char::is_control)
+            || crate::m3u::is_unc_path(&s.shot_dir)
+            || crate::playlist::looks_like_scheme(&s.shot_dir)
+            || (!s.shot_dir.is_empty() && !Path::new(&s.shot_dir).is_absolute())
+        {
             s.shot_dir.clear();
         }
         if !["auto", "screen", "off"].contains(&s.keep_awake.as_str()) {
@@ -801,6 +816,25 @@ impl Settings {
         }
         s.appearance.normalize();
         s
+    }
+
+    /// 取得解密後的手機遙控存取碼(支援 DPAPI 密文與尚未遷移的舊版明文)
+    pub fn remote_token_plain(&self) -> String {
+        if self.remote_token.is_empty() {
+            return String::new();
+        }
+        if let Some(t) = crate::translate::open_secret(&self.remote_token).filter(|t| t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            return t;
+        }
+        if self.remote_token.len() <= 64 && self.remote_token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return self.remote_token.clone();
+        }
+        String::new()
+    }
+
+    /// 以 DPAPI 加密存放手機遙控存取碼
+    pub fn set_remote_token(&mut self, tok: &str) {
+        self.remote_token = crate::translate::seal_secret(tok).unwrap_or_else(|| tok.to_string());
     }
 
     /// 合併寫入:重新讀取磁碟上最新的設定,只套用本視窗改過的欄位。

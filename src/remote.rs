@@ -653,7 +653,8 @@ impl App {
     fn remote_url(&self) -> Option<String> {
         let s = self.remote_ui.server.as_ref()?;
         let ip = self.remote_ui.net.current()?.ip;
-        Some(format!("http://{ip}:{}/r/{}", s.port, self.settings.remote_token))
+        let tok = self.settings.remote_token_plain();
+        Some(format!("http://{ip}:{}/r/{tok}", s.port))
     }
 
     /// 網址有變(網路改變、使用者選了另一個網路)時重做 QR code
@@ -665,11 +666,13 @@ impl App {
     }
 
     pub(crate) fn remote_start(&mut self) {
-        if self.settings.remote_token.len() < 20 {
-            self.settings.remote_token = crate::net::random_token(24);
+        let mut tok = self.settings.remote_token_plain();
+        if tok.len() < 20 {
+            tok = crate::net::random_token(24);
+            self.settings.set_remote_token(&tok);
         }
         self.remote_ui.server = None;
-        match start(self.settings.remote_port, self.settings.remote_token.clone(), self.wake.clone()) {
+        match start(self.settings.remote_port, tok, self.wake.clone()) {
             Ok(s) => {
                 dbg_t(&format!("remote control listening on port {}", s.port));
                 self.remote_ui.server = Some(s);
@@ -899,7 +902,8 @@ impl App {
                 }
             });
             if ui.button(t!("重新產生網址", "New address")).on_hover_text(t!("換一組存取碼,舊的網址就不能用了", "Use a new access code; the old address stops working")).clicked() {
-                self.settings.remote_token = crate::net::random_token(24);
+                let tok = crate::net::random_token(24);
+                self.settings.set_remote_token(&tok);
                 self.settings.save();
                 if self.remote_ui.running() {
                     self.remote_start();

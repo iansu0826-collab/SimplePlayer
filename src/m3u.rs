@@ -25,12 +25,14 @@ pub struct Parsed {
     pub rejected: usize,
 }
 
-/// file:///C:/a%20b.mp4 → C:\a b.mp4
+/// 是否為 Windows UNC / 網路共用路徑(`\\server\share`、`\\?\UNC\...`、`//server/share`)
+pub(crate) fn is_unc_path(s: &str) -> bool {
+    s.starts_with(r"\\") || s.starts_with("//")
+}
+
+/// file:///C:/a%20b.mp4 → C:\a b.mp4(拒絕含主機名的 file://host/... 以免觸發 SMB/Net-NTLM)
 fn file_url_to_path(s: &str) -> Option<PathBuf> {
-    let rest = s.get(..8).filter(|h| h.eq_ignore_ascii_case("file:///")).map(|_| &s[8..]).or_else(|| {
-        // file://server/share/x(UNC)
-        s.get(..7).filter(|h| h.eq_ignore_ascii_case("file://")).map(|_| &s[5..])
-    })?;
+    let rest = s.get(..8).filter(|h| h.eq_ignore_ascii_case("file:///")).map(|_| &s[8..])?;
     let bytes = rest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -92,7 +94,7 @@ pub fn parse(text: &str, base: &Path) -> Parsed {
             Some(PathBuf::from(line))
         } else if line.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("file://")) {
             file_url_to_path(line)
-        } else if playlist::looks_like_scheme(line) {
+        } else if is_unc_path(line) || playlist::looks_like_scheme(line) {
             None
         } else {
             let p = PathBuf::from(line);
@@ -274,8 +276,9 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn file_urls() {
-        let p = parse("file:///C:/My%20Videos/a.mp4\nfile://nas/share/b.mkv\n", &base());
-        assert_eq!(p.items, vec![PathBuf::from(r"C:\My Videos\a.mp4"), PathBuf::from(r"\\nas\share\b.mkv")]);
+        let p = parse("file:///C:/My%20Videos/a.mp4\nfile://nas/share/b.mkv\n\\\\evil\\share\\c.mp4\n", &base());
+        assert_eq!(p.items, vec![PathBuf::from(r"C:\My Videos\a.mp4")]);
+        assert_eq!(p.rejected, 2);
     }
 
     #[test]

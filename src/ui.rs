@@ -1139,7 +1139,7 @@ impl App {
                         self.settings.save();
                         ctx.request_repaint();
                     } else if let Some(a) = act.strip_prefix("accent:") {
-                        if let Some(hex) = a.strip_prefix('#').filter(|h| h.len() == 6) {
+                        if let Some(hex) = a.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii()) {
                             if let (Ok(r), Ok(g), Ok(b)) = (u8::from_str_radix(&hex[0..2], 16), u8::from_str_radix(&hex[2..4], 16), u8::from_str_radix(&hex[4..6], 16)) {
                                 self.settings.appearance.accent = "custom".into();
                                 self.settings.appearance.accent_custom = [r, g, b];

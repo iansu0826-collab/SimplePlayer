@@ -137,6 +137,10 @@ impl App {
             return;
         }
         let ps = p.to_string_lossy().into_owned();
+        if ps.is_empty() || ps.len() > 32_768 || ps.contains('\0') || crate::m3u::is_unc_path(&ps) || playlist::looks_like_scheme(&ps) {
+            self.osd(t!("不支援的字幕路徑", "Unsupported subtitle path"));
+            return;
+        }
         if self.mpv.command(&["sub-add", &ps, "select"]).is_ok() {
             self.sub_user_off = false;
             self.sub_autoselected_for = self.cur_path.clone();

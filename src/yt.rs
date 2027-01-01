@@ -472,7 +472,7 @@ impl App {
         let s = s.trim().trim_matches('"').to_string();
         if is_url(&s) {
             self.open_url(&s);
-        } else {
+        } else if !crate::m3u::is_unc_path(&s) && !playlist::looks_like_scheme(&s) {
             let p = PathBuf::from(&s);
             if p.is_file() && is_sub(&p) {
                 self.add_subtitle(&p);

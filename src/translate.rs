@@ -68,7 +68,7 @@ mod dpapi {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || s.len() > 16_384 {
+    if !s.is_ascii() || !s.len().is_multiple_of(2) || s.len() > 16_384 {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
@@ -408,6 +408,8 @@ mod tests {
         assert!(!valid_key("AIzaSyA-1234567890abcdef\r\nX-Evil: 1"));
         assert_eq!(unhex(&hex(&[0, 1, 254, 255])).unwrap(), vec![0, 1, 254, 255]);
         assert!(unhex("zz").is_none());
+        assert!(unhex("中文").is_none());
+        assert!(unhex("中a").is_none());
     }
 
     #[cfg(windows)]
