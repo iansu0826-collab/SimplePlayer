@@ -25,9 +25,9 @@ pub struct Parsed {
     pub rejected: usize,
 }
 
-/// 是否為 Windows UNC / 網路共用路徑(`\\server\share`、`\\?\UNC\...`、`//server/share`)
+/// 是否為 Windows UNC / 網路共用路徑(`\\server\share`、`\\?\UNC\...`、`//server/share`、混合斜線)
 pub(crate) fn is_unc_path(s: &str) -> bool {
-    s.starts_with(r"\\") || s.starts_with("//")
+    s.as_bytes().get(..2).is_some_and(|b| matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/'))
 }
 
 /// file:///C:/a%20b.mp4 → C:\a b.mp4(拒絕含主機名的 file://host/... 以免觸發 SMB/Net-NTLM)
@@ -50,6 +50,9 @@ fn file_url_to_path(s: &str) -> Option<PathBuf> {
     }
     let p = String::from_utf8(out).ok()?;
     let p = if cfg!(windows) { p.replace('/', "\\") } else { format!("/{p}") };
+    if is_unc_path(&p) {
+        return None;
+    }
     Some(PathBuf::from(p))
 }
 
@@ -279,6 +282,22 @@ mod tests {
         let p = parse("file:///C:/My%20Videos/a.mp4\nfile://nas/share/b.mkv\n\\\\evil\\share\\c.mp4\n", &base());
         assert_eq!(p.items, vec![PathBuf::from(r"C:\My Videos\a.mp4")]);
         assert_eq!(p.rejected, 2);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rejects_unc_file_url_and_mixed_slash_bypasses() {
+        let text = concat!(
+            "file:///C:/a%20b.mp4\n",
+            "file://///attacker.example/share/a.mp4\n",
+            "file:///%2f%2fattacker.example/share/a.mp4\n",
+            "file:///%5c%5cattacker.example/share/a.mp4\n",
+            "/\\attacker.example\\share\\a.mp4\n",
+            "\\/attacker.example/share/a.mp4\n",
+        );
+        let p = parse(text, &base());
+        assert_eq!(p.items, vec![PathBuf::from(r"C:\a b.mp4")]);
+        assert_eq!(p.rejected, 5);
     }
 
     #[test]
