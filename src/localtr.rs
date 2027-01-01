@@ -157,6 +157,12 @@ pub(crate) fn set_phase(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, ph
     wake();
 }
 
+fn valid_content_range(header: Option<&str>, have: u64) -> bool {
+    let Some(h) = header.map(str::trim) else { return false };
+    let prefix = format!("bytes {have}-");
+    h.as_bytes().get(..prefix.len()).is_some_and(|b| b.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 /// 下載到 dest(先寫 dest.part,可續傳),邊下載邊算 SHA-256;大小或雜湊不符就刪除
 pub(crate) fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, phase: &str, url: &str, dest: &Path, sha: &str, size: u64) -> Result<(), String> {
     if std::fs::metadata(dest).map(|m| m.len() == size).unwrap_or(false) && file_sha256(dest, job)? == sha {
@@ -191,6 +197,7 @@ pub(crate) fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, pha
     let agent: ureq::Agent = crate::util::http()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(30)))
         .user_agent("SimplePlayer")
         .build()
         .into();
@@ -201,7 +208,14 @@ pub(crate) fn download(job: &InstallJob, wake: &Arc<dyn Fn() + Send + Sync>, pha
     let resp = req.call().map_err(|e| tf!("無法連線:{e}", "Can't connect: {e}"))?;
     let status = resp.status().as_u16();
     let mut out = match status {
-        206 if have > 0 => std::fs::OpenOptions::new().append(true).open(&part).map_err(|e| e.to_string())?,
+        206 if have > 0 => {
+            let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok());
+            if !valid_content_range(range, have) {
+                let got_range = range.unwrap_or("missing");
+                return Err(tf!("續傳範圍不符({got_range})", "Content-Range mismatch ({got_range})"));
+            }
+            std::fs::OpenOptions::new().append(true).open(&part).map_err(|e| e.to_string())?
+        }
         200 => {
             // 伺服器不支援續傳:從頭開始
             hasher = Sha256::new();
@@ -616,5 +630,17 @@ mod tests {
         done[0] = Some("x".into());
         done[1] = Some("x".into());
         assert_eq!(next_index(&done, &starts, 21.0), None);
+    }
+
+    #[test]
+    fn content_range_validation() {
+        assert!(valid_content_range(Some("bytes 100-199/500"), 100));
+        assert!(valid_content_range(Some("BYTES 100-199/500"), 100));
+        assert!(valid_content_range(Some("  Bytes 100-199/500  "), 100));
+        assert!(!valid_content_range(Some("bytes 0-199/500"), 100));
+        assert!(!valid_content_range(Some("bytes 1000-1999/2000"), 100));
+        assert!(!valid_content_range(Some("bytes 100"), 100));
+        assert!(!valid_content_range(Some(""), 100));
+        assert!(!valid_content_range(None, 100));
     }
 }

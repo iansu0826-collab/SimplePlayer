@@ -97,6 +97,7 @@ fn agent(secs: u64) -> ureq::Agent {
     crate::util::http()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_global(Some(Duration::from_secs(secs)))
+        .timeout_recv_body(Some(Duration::from_secs(30)))
         .https_only(test_server().is_none())
         .build()
         .into()

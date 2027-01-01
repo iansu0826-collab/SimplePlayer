@@ -84,7 +84,11 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
 }
 
 fn agent() -> ureq::Agent {
-    crate::util::agent(Duration::from_secs(600))
+    crate::util::http()
+        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_recv_body(Some(Duration::from_secs(30)))
+        .build()
+        .into()
 }
 
 fn user_agent() -> String {
