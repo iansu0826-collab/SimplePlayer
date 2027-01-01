@@ -93,6 +93,13 @@ fn wt_safe_url(u: &str) -> bool {
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthOutcome {
+    Ok,
+    Fail,
+    Neutral,
+}
+
 #[derive(Default)]
 struct HsGuard {
     total: usize,
@@ -116,7 +123,7 @@ impl HsGuard {
         *self.per_ip.entry(ip).or_insert(0) += 1;
         true
     }
-    fn leave(&mut self, ip: IpAddr, failed_auth: bool) {
+    fn leave(&mut self, ip: IpAddr, outcome: AuthOutcome) {
         self.total = self.total.saturating_sub(1);
         if let Some(c) = self.per_ip.get_mut(&ip) {
             *c = c.saturating_sub(1);
@@ -124,19 +131,23 @@ impl HsGuard {
                 self.per_ip.remove(&ip);
             }
         }
-        if failed_auth {
-            let now = Instant::now();
-            if self.fails.len() > 256 {
-                self.fails.retain(|_, (_, until)| *until > now);
+        match outcome {
+            AuthOutcome::Fail => {
+                let now = Instant::now();
+                if self.fails.len() > 256 {
+                    self.fails.retain(|_, (_, until)| *until > now);
+                }
+                let e = self.fails.entry(ip).or_insert((0, now));
+                if e.1 <= now && e.0 >= 5 {
+                    e.0 = 0;
+                }
+                e.0 = e.0.saturating_add(1);
+                e.1 = now + Duration::from_secs(if e.0 >= 5 { 60 } else { 15 });
             }
-            let e = self.fails.entry(ip).or_insert((0, now));
-            if e.1 <= now && e.0 >= 5 {
-                e.0 = 0;
+            AuthOutcome::Ok => {
+                self.fails.remove(&ip);
             }
-            e.0 = e.0.saturating_add(1);
-            e.1 = now + Duration::from_secs(if e.0 >= 5 { 60 } else { 15 });
-        } else {
-            self.fails.remove(&ip);
+            AuthOutcome::Neutral => {}
         }
     }
 }
@@ -333,7 +344,7 @@ impl Host {
                             let r = std::thread::Builder::new().name("wt-peer".into()).spawn(move || host_conn(s, ip, id, &code, &hn, &peers, &tx, &*wake, &st, &hs));
                             if r.is_err() {
                                 if let Ok(mut g) = hs_guard.lock() {
-                                    g.leave(ip, false);
+                                    g.leave(ip, AuthOutcome::Neutral);
                                 }
                             }
                         }
@@ -360,20 +371,20 @@ fn host_conn(
     stop: &AtomicBool,
     hs_guard: &Mutex<HsGuard>,
 ) {
-    let leave = |failed: bool| {
+    let leave = |outcome: AuthOutcome| {
         if let Ok(mut g) = hs_guard.lock() {
-            g.leave(ip, failed);
+            g.leave(ip, outcome);
         }
     };
     let _ = s.set_nonblocking(false);
     let _ = s.set_nodelay(true);
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(ws) = s.try_clone() else {
-        leave(false);
+        leave(AuthOutcome::Neutral);
         return;
     };
     let Ok(sock) = s.try_clone() else {
-        leave(false);
+        leave(AuthOutcome::Neutral);
         return;
     };
     let mut r = BufReader::new(s);
@@ -383,18 +394,18 @@ fn host_conn(
         Some(Ok(Msg::Hello { code: c, name, v })) if v == PROTO && ct_eq(c.trim(), code) => features::clip_text(name.trim(), 40),
         Some(Ok(Msg::Hello { v, .. })) if v != PROTO => {
             let _ = out.try_send(Msg::Reject { why: "version".into() }.line());
-            leave(false);
+            leave(AuthOutcome::Neutral);
             return;
         }
         _ => {
             // 代碼錯誤:慢慢回,避免被一直猜
             std::thread::sleep(Duration::from_secs(1));
             let _ = out.try_send(Msg::Reject { why: "code".into() }.line());
-            leave(true);
+            leave(AuthOutcome::Fail);
             return;
         }
     };
-    leave(false);
+    leave(AuthOutcome::Ok);
     let name = if name.is_empty() { tf!("訪客 {id}", "Guest {id}") } else { name };
     let _ = out.try_send(Msg::Welcome { host: host_name.to_string() }.line());
     if let Ok(mut ps) = peers.lock() {
@@ -1612,6 +1623,21 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(3));
         drop(r);
         t.join().unwrap();
+    }
+
+    #[test]
+    fn neutral_leave_does_not_reset_lockout() {
+        let mut g = HsGuard::default();
+        let ip = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 9));
+        for _ in 0..4 {
+            assert!(g.try_enter(ip));
+            g.leave(ip, AuthOutcome::Fail);
+        }
+        assert!(g.try_enter(ip));
+        g.leave(ip, AuthOutcome::Neutral);
+        assert!(g.try_enter(ip));
+        g.leave(ip, AuthOutcome::Fail);
+        assert!(!g.try_enter(ip));
     }
 
     #[test]
