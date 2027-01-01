@@ -37,7 +37,13 @@ fn ct_eq(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// 一起看允許的遠端網址:只放行公開 http(s) 主機,拒絕 loopback / 私有 / link-local IP 防 SSRF
+fn is_public_v4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+    !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast() || cgnat)
+}
+
+/// 一起看允許的遠端網址:只放行公開 http(s) 主機,拒絕 loopback / 私有 / link-local / CGNAT 與非標準數值 IP 防 SSRF
 fn wt_safe_url(u: &str) -> bool {
     if !features::is_url(u) || u.len() > 8192 || u.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return false;
@@ -54,6 +60,7 @@ fn wt_safe_url(u: &str) -> bool {
     if auth.is_empty() || auth.contains(['@', '\\']) {
         return false;
     }
+    let bracketed = auth.starts_with('[');
     let host = if let Some(h) = auth.strip_prefix('[') {
         let Some(c) = h.find(']') else { return false };
         &h[..c]
@@ -66,12 +73,22 @@ fn wt_safe_url(u: &str) -> bool {
     }
     if let Ok(ip) = h_low.parse::<IpAddr>() {
         return match ip {
-            IpAddr::V4(v4) => !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()),
+            IpAddr::V4(v4) => is_public_v4(v4),
             IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return is_public_v4(v4);
+                }
                 let s = v6.segments();
                 !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80)
             }
         };
+    }
+    if bracketed {
+        return false;
+    }
+    let last = h_low.rsplit('.').next().unwrap_or("");
+    if last.starts_with("0x") || !last.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
     }
     true
 }
@@ -1557,10 +1574,22 @@ mod tests {
         assert!(v[3].url && !v[1].url);
         assert!(is_placeholder(Path::new("?")));
         assert!(wt_safe_url("https://youtu.be/x"));
+        assert!(wt_safe_url("https://www.youtube.com/watch?v=abc"));
+        assert!(wt_safe_url("https://1.1.1.1/a.mp4"));
         assert!(!wt_safe_url("http://127.0.0.1:8080/a"));
         assert!(!wt_safe_url("http://localhost/a"));
         assert!(!wt_safe_url("http://169.254.169.254/latest"));
         assert!(!wt_safe_url("http://192.168.1.1/a"));
+        assert!(!wt_safe_url("http://[::ffff:127.0.0.1]/a"));
+        assert!(!wt_safe_url("http://[::ffff:192.168.1.1]/a"));
+        assert!(!wt_safe_url("http://[::ffff:169.254.169.254]/latest"));
+        assert!(!wt_safe_url("http://[::ffff:100.64.0.1]/a"));
+        assert!(!wt_safe_url("http://100.64.0.1/a"));
+        assert!(!wt_safe_url("http://100.127.255.254/a"));
+        assert!(!wt_safe_url("http://2130706433/a"));
+        assert!(!wt_safe_url("http://0x7f000001/a"));
+        assert!(!wt_safe_url("http://127.1/a"));
+        assert!(!wt_safe_url("http://0177.0.0.1/a"));
         assert!(!wt_safe_url("rtsp://example.com/live"));
         assert!(ct_eq("123456", "123456") && !ct_eq("123456", "123457") && !ct_eq("123456", "12345"));
     }
