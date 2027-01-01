@@ -101,6 +101,59 @@ fn slider_row(ui: &mut egui::Ui, title: &str, desc: &str, val: &mut f32, def: f3
     changed
 }
 
+const STAT_CACHE_TTL: Duration = Duration::from_secs(2);
+
+static COOKIE_FILE_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, Instant, bool)>>> = std::sync::OnceLock::new();
+static NATIVE_HOST_REG_CACHE: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+
+fn cookie_file_exists_cached(id: &str, path: &str) -> bool {
+    let cache = COOKIE_FILE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some((cached_path, ts, exists)) = map.get(id) {
+        if cached_path == path && now.duration_since(*ts) < STAT_CACHE_TTL {
+            return *exists;
+        }
+    }
+    let exists = Path::new(path).is_file();
+    map.insert(id.to_string(), (path.to_string(), now, exists));
+    exists
+}
+
+#[cfg(any(windows, test))]
+fn invalidate_cookie_file_cache(id: &str) {
+    if let Some(cache) = COOKIE_FILE_CACHE.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+}
+
+fn angle_available_cached() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(angle_available)
+}
+
+fn extension_dir_cached() -> Option<&'static Path> {
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHED.get_or_init(crate::native_host::extension_dir).as_deref()
+}
+
+fn native_host_is_registered_cached() -> bool {
+    let mut guard = NATIVE_HOST_REG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some((ts, v)) = *guard {
+        if now.duration_since(ts) < STAT_CACHE_TTL {
+            return v;
+        }
+    }
+    let v = crate::native_host::is_registered();
+    *guard = Some((now, v));
+    v
+}
+
+fn invalidate_native_host_reg_cache() {
+    *NATIVE_HOST_REG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// 登入狀態的設定列(不使用 / 瀏覽器 / cookies.txt);有改變時回傳 true
 fn cookie_row(ui: &mut egui::Ui, id: &str, title: &str, desc: &str, off_label: &str, mode: &mut String, file: &mut String) -> bool {
     let before = (mode.clone(), file.clone());
@@ -128,10 +181,11 @@ fn cookie_row(ui: &mut egui::Ui, id: &str, title: &str, desc: &str, off_label: &
             if ui.button(t!("選擇…", "Choose…")).clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("cookies", &["txt"]).pick_file() {
                     *file = f.to_string_lossy().into_owned();
+                    invalidate_cookie_file_cache(id);
                 }
             }
         });
-        if !file.is_empty() && !Path::new(file.as_str()).is_file() {
+        if !file.is_empty() && !cookie_file_exists_cached(id, file) {
             warn(ui, t!("找不到這個檔案。", "File not found."));
         }
     }
@@ -940,7 +994,7 @@ impl App {
                     if ui.color_edit_button_srgb(&mut rgb).on_hover_text(t!("自訂強調色", "Custom accent color")).changed() {
                         self.settings.appearance.accent = "custom".into();
                         self.settings.appearance.accent_custom = rgb;
-                        self.settings.save();
+                        self.settings_dirty = Some(Instant::now());
                     }
                 });
             },
@@ -1213,7 +1267,7 @@ impl App {
             if !self.settings.audio_margin_auto {
                 ui.separator();
                 if slider_row(ui, t!("左右邊距", "Side margin"), t!("佔畫面寬度的比例", "Share of the window width"), &mut self.settings.audio_margin_pct, def.audio_margin_pct, 2.0..=25.0, 0.0, "%") {
-                    self.settings.save();
+                    self.settings_dirty = Some(Instant::now());
                     self.redraw.store(true, Ordering::Release);
                 }
             }
@@ -1681,7 +1735,7 @@ impl App {
             };
             note(ui, tf!("目前:{now}\n{}", "Current: {now}\n{}", self.gl_renderer));
             let want_angle = self.settings.render_backend == "d3d11";
-            if want_angle && !self.is_angle && cfg!(windows) && !angle_available() {
+            if want_angle && !self.is_angle && cfg!(windows) && !angle_available_cached() {
                 warn(ui, t!("找不到 libEGL.dll / libGLESv2.dll(ANGLE),請重新執行 build.bat 下載。", "ANGLE DLLs not found; run build.bat again."));
             } else if gfxplan::used_adapter_fallback() {
                 warn(ui, t!("預設的顯示卡無法使用,這次啟動改用上面這張。重新開機通常可以恢復。", "The default GPU isn't available, so the one above is used this time. Restarting the computer usually fixes it."));
@@ -1702,7 +1756,7 @@ impl App {
             if cfg!(windows) {
                 ui.separator();
                 ui.label(RichText::new(t!("瀏覽器擴充功能", "Browser extension")).strong());
-                let reg = crate::native_host::is_registered();
+                let reg = native_host_is_registered_cached();
                 note(ui, if reg { t!("狀態:已啟用", "Status: enabled") } else { t!("狀態:尚未啟用", "Status: not enabled") });
                 ui.horizontal_wrapped(|ui| {
                     let label = if reg { t!("重新註冊連結", "Re-register link") } else { t!("啟用瀏覽器擴充功能連結", "Enable browser extension link") };
@@ -1711,14 +1765,16 @@ impl App {
                             Ok(_) => self.osd(t!("已啟用瀏覽器擴充功能連結", "Browser extension link enabled")),
                             Err(e) => self.error = Some(e),
                         }
+                        invalidate_native_host_reg_cache();
                     }
                     if reg && ui_kit::secondary_button(ui, t!("停用連結", "Disable link")).clicked() {
                         let _ = crate::native_host::unregister();
+                        invalidate_native_host_reg_cache();
                         self.osd(t!("已停用瀏覽器擴充功能連結", "Browser extension link disabled"));
                     }
-                    if let Some(dir) = crate::native_host::extension_dir() {
+                    if let Some(dir) = extension_dir_cached() {
                         if ui_kit::secondary_button(ui, t!("開啟擴充功能資料夾", "Open extension folder")).clicked() {
-                            crate::native_host::open_folder(&dir);
+                            crate::native_host::open_folder(dir);
                         }
                     }
                 });
@@ -1980,5 +2036,20 @@ mod tests {
 
         let en = match_settings_query("quality");
         assert!(en.iter().any(|s| s.id == "stream_quality"));
+    }
+
+    #[test]
+    fn cookie_file_cache_tracks_path_and_invalidation() {
+        let p = std::env::temp_dir().join(format!("sp_cookie_cache_{}.txt", std::process::id()));
+        let s = p.to_string_lossy().into_owned();
+        let _ = std::fs::write(&p, "cookie");
+        invalidate_cookie_file_cache("test_cookie_row");
+        assert!(cookie_file_exists_cached("test_cookie_row", &s));
+        let _ = std::fs::remove_file(&p);
+        // Still cached as true within TTL
+        assert!(cookie_file_exists_cached("test_cookie_row", &s));
+        // Invalidating refreshes immediately
+        invalidate_cookie_file_cache("test_cookie_row");
+        assert!(!cookie_file_exists_cached("test_cookie_row", &s));
     }
 }
