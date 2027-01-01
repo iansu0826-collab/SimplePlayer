@@ -15,6 +15,7 @@ use std::sync::mpsc;
 const REPO: &str = "shinchiro/mpv-winbuild-cmake";
 const MAX_ARCHIVE: u64 = 300 * 1024 * 1024;
 const MAX_DLL: u64 = 500 * 1024 * 1024;
+const MAX_TOTAL_EXTRACT: u64 = 1024 * 1024 * 1024;
 const WEEK: u64 = 7 * 86_400;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,7 +60,13 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         .ok_or(t!("找不到 mpv-dev-x86_64 檔案", "mpv-dev-x86_64 file not found"))?;
     let name = a["name"].as_str().unwrap_or_default().to_string();
     let (_, git) = parse_asset_name(&name).ok_or(t!("檔名格式不符", "Unexpected file name format"))?;
-    let url = a["browser_download_url"].as_str().filter(|u| u.starts_with("https://github.com/")).ok_or(t!("下載網址不正確", "Invalid download URL"))?.to_string();
+    let prefix = format!("https://github.com/{REPO}/releases/download/");
+    let suffix = format!("/{name}");
+    let url = a["browser_download_url"]
+        .as_str()
+        .filter(|u| u.strip_prefix(&prefix).and_then(|r| r.strip_suffix(&suffix)).is_some_and(|tag| !tag.is_empty() && tag != "." && tag != ".." && !tag.contains(['/', '?', '#', '\\'])))
+        .ok_or(t!("下載網址不正確", "Invalid download URL"))?
+        .to_string();
     let sha256 = a["digest"]
         .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
@@ -103,8 +110,14 @@ fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))
 }
 
+fn valid_download_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "github.com" || (h.ends_with(".githubusercontent.com") && h.len() > ".githubusercontent.com".len())
+}
+
 /// 下載、驗證、解出 DLL,存成 libmpv-2.dll.new
 pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
+    use ureq::ResponseExt;
     let dir = exe_dir().ok_or(t!("找不到播放器資料夾", "Player folder not found"))?;
     let Some(want) = rel.sha256.clone() else {
         return Err(t!("GitHub 沒有公布這個檔案的 SHA-256,為了安全不自動更新;請重新執行 build.bat", "GitHub didn't publish a SHA-256 for this file, so it won't be updated automatically for safety; run build.bat again").into());
@@ -112,6 +125,10 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
     let mut r = agent().get(&rel.url).header("User-Agent", &user_agent()).call().map_err(|e| tf!("下載失敗:{e}", "Download failed: {e}"))?;
     if r.status().as_u16() != 200 {
         return Err(tf!("下載失敗 HTTP {}", "Download failed HTTP {}", r.status().as_u16()));
+    }
+    let host = r.get_uri().host().unwrap_or("");
+    if !valid_download_host(host) {
+        return Err(tf!("下載網址不正確:{host}", "Invalid download URL: {host}"));
     }
     let total = rel.size;
     let mut body = r.body_mut().with_config().limit(MAX_ARCHIVE).reader();
@@ -130,6 +147,7 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
         return Err(tf!("SHA-256 不符,已放棄(預期 {want},實際 {got})", "SHA-256 mismatch, abandoned (expected {want}, got {got})"));
     }
     let mut dll: Option<Vec<u8>> = None;
+    let mut skipped: u64 = 0;
     let mut reader = sevenz_rust2::ArchiveReader::new(std::io::Cursor::new(data), sevenz_rust2::Password::empty()).map_err(|e| tf!("無法解開壓縮檔:{e}", "Can't extract the archive: {e}"))?;
     reader
         .for_each_entries(|entry, rd| {
@@ -140,8 +158,13 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
                 dll = Some(v);
                 return Ok(false); // 找到了,停止
             }
-            // 其他檔案略過(仍要讀完才能往下)
-            std::io::copy(rd, &mut std::io::sink())?;
+            // 其他檔案略過(仍要讀完才能往下);限制總解壓量避免 7z 炸彈
+            let rem = MAX_TOTAL_EXTRACT.saturating_sub(skipped);
+            let n = std::io::copy(&mut rd.take(rem + 1), &mut std::io::sink())?;
+            skipped = skipped.saturating_add(n);
+            if skipped > MAX_TOTAL_EXTRACT {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "archive exceeds extraction limit").into());
+            }
             Ok(true)
         })
         .map_err(|e| tf!("無法解開壓縮檔:{e}", "Can't extract the archive: {e}"))?;
@@ -150,39 +173,52 @@ pub fn download(rel: &Release, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, S
         return Err(t!("解出的 libmpv-2.dll 不正確", "The extracted libmpv-2.dll is invalid").into());
     }
     let out = dir.join("libmpv-2.dll.new");
-    std::fs::write(&out, &dll).map_err(|e| tf!("無法寫入 {}:{e}(播放器資料夾可能沒有寫入權限)", "Can't write {}: {e} (the player folder may not be writable)", out.display()))?;
+    let tmp = dir.join("libmpv-2.dll.tmp");
+    let staged = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &dll)?;
+        f.sync_data()?;
+        drop(f);
+        std::fs::rename(&tmp, &out)
+    })();
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(tf!("無法寫入 {}:{e}(播放器資料夾可能沒有寫入權限)", "Can't write {}: {e} (the player folder may not be writable)", out.display()));
+    }
     Ok(out)
 }
 
 /// 程式啟動、載入 libmpv 之前呼叫:有下載好的新版就換上
 pub fn apply_pending() {
     let Some(dir) = exe_dir() else { return };
-    let (cur, new, old) = (dir.join("libmpv-2.dll"), dir.join("libmpv-2.dll.new"), dir.join("libmpv-2.dll.old"));
-    if !new.exists() {
-        let _ = std::fs::remove_file(&old); // 上次換版留下的舊檔
-        return;
-    }
-    // 先確認新的 DLL 能載入、而且是 libmpv
-    let ok = unsafe { libloading::Library::new(&new) }
-        .ok()
-        .map(|lib| unsafe { lib.get::<unsafe extern "C" fn() -> u64>(b"mpv_client_api_version\0").is_ok() })
-        .unwrap_or(false);
-    if !ok {
-        crate::dbg_t("mpvupdate: pending libmpv-2.dll.new does not load, discarded");
-        let _ = std::fs::remove_file(&new);
-        return;
-    }
-    let _ = std::fs::remove_file(&old);
-    // 另一個播放器正在用目前的 DLL 時改名會失敗:下次再試
-    if cur.exists() && std::fs::rename(&cur, &old).is_err() {
-        crate::dbg_t("mpvupdate: libmpv-2.dll in use, update postponed");
-        return;
-    }
-    if std::fs::rename(&new, &cur).is_err() {
-        let _ = std::fs::rename(&old, &cur);
-        return;
-    }
-    crate::dbg_t("mpvupdate: installed new libmpv-2.dll");
+    crate::store::with_file_lock("mpv-update", || {
+        let (cur, new, old) = (dir.join("libmpv-2.dll"), dir.join("libmpv-2.dll.new"), dir.join("libmpv-2.dll.old"));
+        if !new.exists() {
+            let _ = std::fs::remove_file(&old); // 上次換版留下的舊檔
+            return;
+        }
+        // 先確認新的 DLL 能載入、而且是 libmpv
+        let ok = unsafe { libloading::Library::new(&new) }
+            .ok()
+            .map(|lib| unsafe { lib.get::<unsafe extern "C" fn() -> u64>(b"mpv_client_api_version\0").is_ok() })
+            .unwrap_or(false);
+        if !ok {
+            crate::dbg_t("mpvupdate: pending libmpv-2.dll.new does not load, discarded");
+            let _ = std::fs::remove_file(&new);
+            return;
+        }
+        let _ = std::fs::remove_file(&old);
+        // 另一個播放器正在用目前的 DLL 時改名會失敗:下次再試
+        if cur.exists() && std::fs::rename(&cur, &old).is_err() {
+            crate::dbg_t("mpvupdate: libmpv-2.dll in use, update postponed");
+            return;
+        }
+        if std::fs::rename(&new, &cur).is_err() {
+            let _ = std::fs::rename(&old, &cur);
+            return;
+        }
+        crate::dbg_t("mpvupdate: installed new libmpv-2.dll");
+    });
 }
 
 pub enum Msg {
@@ -370,9 +406,28 @@ mod tests {
         assert_eq!(r.git, "bcde6b9");
         assert_eq!(r.size, 31_000_000);
         assert_eq!(r.sha256.as_deref(), Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"));
-        // 下載網址必須在 github.com
+        // 下載網址必須在 github.com/{REPO}/releases/download/<tag>/<asset>
         let bad = json.replace("https://github.com/shinchiro", "https://evil.example.com/shinchiro");
         assert!(parse_release(&bad).is_err());
+        let other_repo = json.replace(REPO, "evil/mpv-winbuild-cmake");
+        assert!(parse_release(&other_repo).is_err());
+        let wrong_path = json.replace("/releases/download/", "/blob/main/");
+        assert!(parse_release(&wrong_path).is_err());
+        let wrong_file = json.replace("/20251130/mpv-dev-x86_64-20251130-git-bcde6b9.7z", "/20251130/other.7z");
+        assert!(parse_release(&wrong_file).is_err());
+        let traversal = json.replace("/20251130/mpv-dev", "/../../evil/mpv-dev");
+        assert!(parse_release(&traversal).is_err());
         assert!(parse_release("{}").is_err());
+    }
+
+    #[test]
+    fn download_host_validation() {
+        assert!(valid_download_host("github.com"));
+        assert!(valid_download_host("GITHUB.COM"));
+        assert!(valid_download_host("objects.githubusercontent.com"));
+        assert!(valid_download_host("release-assets.githubusercontent.com"));
+        for bad in ["", "evil.com", "evil.github.com", "github.com.evil.com", "githubusercontent.com", ".githubusercontent.com", "evilgithubusercontent.com"] {
+            assert!(!valid_download_host(bad), "{bad}");
+        }
     }
 }
