@@ -199,8 +199,10 @@ pub fn font_families() -> &'static [String] {
 #[cfg(windows)]
 fn system_fonts() -> Vec<String> {
     use windows_sys::Win32::System::Registry::*;
+    const ERROR_MORE_DATA: u32 = 234;
     let mut out = Vec::new();
     let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
+    let mut name = vec![0u16; 512];
     for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         unsafe {
             let mut hk: HKEY = std::ptr::null_mut();
@@ -208,9 +210,11 @@ fn system_fonts() -> Vec<String> {
                 continue;
             }
             for i in 0..5000u32 {
-                let mut name = vec![0u16; 512];
                 let mut len = name.len() as u32;
                 let r = RegEnumValueW(hk, i, name.as_mut_ptr(), &mut len, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                if r == ERROR_MORE_DATA {
+                    continue;
+                }
                 if r != 0 {
                     break;
                 }
@@ -234,12 +238,15 @@ fn system_fonts() -> Vec<String> {
 #[cfg(windows)]
 pub fn font_file(family: &str) -> Option<(PathBuf, u32)> {
     use windows_sys::Win32::System::Registry::*;
+    const ERROR_MORE_DATA: u32 = 234;
     static F: std::sync::OnceLock<HashMap<String, (PathBuf, u32, bool)>> = std::sync::OnceLock::new();
     let map = F.get_or_init(|| {
         let mut m: HashMap<String, (PathBuf, u32, bool)> = HashMap::new();
         let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
         let user = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Fonts"));
         let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
+        let mut name = vec![0u16; 512];
+        let mut data = vec![0u16; 520];
         for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             unsafe {
                 let mut hk: HKEY = std::ptr::null_mut();
@@ -247,19 +254,21 @@ pub fn font_file(family: &str) -> Option<(PathBuf, u32)> {
                     continue;
                 }
                 for i in 0..5000u32 {
-                    let mut name = vec![0u16; 512];
                     let mut len = name.len() as u32;
-                    let mut data = vec![0u16; 520];
                     let mut dlen = (data.len() * 2) as u32;
                     let mut ty = 0u32;
                     let r = RegEnumValueW(hk, i, name.as_mut_ptr(), &mut len, std::ptr::null_mut(), &mut ty, data.as_mut_ptr() as *mut u8, &mut dlen);
+                    if r == ERROR_MORE_DATA {
+                        continue;
+                    }
                     if r != 0 {
                         break;
                     }
                     if ty != REG_SZ && ty != REG_EXPAND_SZ {
                         continue;
                     }
-                    let file = String::from_utf16_lossy(&data[..(dlen as usize / 2)]).trim_end_matches('\0').trim().to_string();
+                    let raw = String::from_utf16_lossy(&data[..(dlen as usize / 2)]).trim_end_matches('\0').trim().to_string();
+                    let file = if ty == REG_EXPAND_SZ { expand_env_vars(&raw) } else { raw };
                     let l = file.to_ascii_lowercase();
                     if !(l.ends_with(".ttf") || l.ends_with(".ttc") || l.ends_with(".otf")) || file.contains("..") {
                         continue;
@@ -301,6 +310,30 @@ pub fn font_file(_family: &str) -> Option<(PathBuf, u32)> {
 #[cfg(not(windows))]
 fn system_fonts() -> Vec<String> {
     vec!["Noto Sans CJK TC".into(), "Noto Sans".into(), "DejaVu Sans".into()]
+}
+
+/// 展開 Windows 登錄檔 `REG_EXPAND_SZ` 中的 `%VAR%` 環境變數
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand_env_vars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let Some(j) = after.find('%') else {
+            out.push_str(&rest[i..]);
+            return out;
+        };
+        let key = &after[..j];
+        if let Some(v) = (!key.is_empty()).then(|| std::env::var_os(key)).flatten() {
+            out.push_str(&v.to_string_lossy());
+        } else {
+            out.push_str(&rest[i..i + 1 + j + 1]);
+        }
+        rest = &after[j + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 去掉字重 / 樣式字尾(「Arial Bold Italic」→「Arial」)
@@ -914,6 +947,15 @@ mod tests {
         assert!(one < 100 && two < one && two >= 0);
         let wider = SubStyle { bilingual_gap: 60.0, ..SubStyle::default() };
         assert!(primary_pos(&wider, 1) < one);
+    }
+
+    #[test]
+    fn expands_env_vars() {
+        let pkg = std::env::var("CARGO_PKG_NAME").unwrap();
+        assert_eq!(expand_env_vars("%CARGO_PKG_NAME%\\Fonts\\a.ttf"), format!("{pkg}\\Fonts\\a.ttf"));
+        assert_eq!(expand_env_vars("%__SP_NO_SUCH_VAR__%\\a.ttf"), "%__SP_NO_SUCH_VAR__%\\a.ttf");
+        assert_eq!(expand_env_vars("100% plain.ttf"), "100% plain.ttf");
+        assert_eq!(expand_env_vars("%%\\a.ttf"), "%%\\a.ttf");
     }
 
     #[cfg(windows)]
