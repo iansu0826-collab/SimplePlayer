@@ -14,10 +14,16 @@ where cargo >nul 2>nul
 if %errorlevel%==0 goto have_cargo
 
 echo [1/6] Rust is not installed. Downloading rustup-init.exe ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing https://win.rustup.rs/x86_64 -OutFile rustup-init.exe"
-if not exist rustup-init.exe goto fail_rustup
-rustup-init.exe -y --default-toolchain stable --profile minimal
-del rustup-init.exe >nul 2>nul
+set "RUSTUP_INIT=%TEMP%\sp-rustup-init-%RANDOM%.exe"
+if exist "%RUSTUP_INIT%" del /f /q "%RUSTUP_INIT%" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $ProgressPreference='SilentlyContinue'; $base='https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'; Invoke-WebRequest -UseBasicParsing $base -OutFile $env:RUSTUP_INIT; $r=Invoke-WebRequest -UseBasicParsing ($base + '.sha256'); $t=if($r.Content -is [byte[]]){[Text.Encoding]::UTF8.GetString($r.Content)}else{[string]$r.Content}; $exp=($t.Trim() -split '\s+')[0].ToLowerInvariant(); if($exp -notmatch '^[0-9a-f]{64}$'){throw 'Invalid SHA-256'}; $act=(Get-FileHash -Algorithm SHA256 -Path $env:RUSTUP_INIT).Hash.ToLowerInvariant(); if($act -ne $exp){throw ('SHA-256 mismatch: expected ' + $exp + ', got ' + $act)}"
+if not %errorlevel%==0 (
+    del /f /q "%RUSTUP_INIT%" >nul 2>nul
+    goto fail_rustup
+)
+if not exist "%RUSTUP_INIT%" goto fail_rustup
+"%RUSTUP_INIT%" -y --default-toolchain stable --profile minimal
+del /f /q "%RUSTUP_INIT%" >nul 2>nul
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 where cargo >nul 2>nul
 if not %errorlevel%==0 goto fail_rustup
@@ -144,7 +150,7 @@ if exist browser-extension\manifest.json xcopy /e /i /q /y browser-extension dis
 echo.
 echo ==============================================
 echo  Done.
-echo  Output: %~dp0dist\SimplePlayer\SimplePlayer.exe
+echo  Output: "%~dp0dist\SimplePlayer\SimplePlayer.exe"
 echo  Keep SimplePlayer.exe, libmpv-2.dll, deno.exe and the yt-dlp
 echo  folder together.
 echo ==============================================

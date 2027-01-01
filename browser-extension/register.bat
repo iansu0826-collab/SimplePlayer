@@ -26,6 +26,6 @@ echo.
 echo 完成！已為 Chrome / Edge / Chromium 等瀏覽器登錄簡易播放器連結。
 echo 接下來請在瀏覽器開啟 chrome://extensions（或 edge://extensions），
 echo 開啟右上角「開發人員模式」，點選「載入未封裝項目」並選擇此資料夾：
-echo   %~dp0
+echo   "%~dp0"
 echo.
 pause
