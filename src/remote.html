@@ -834,14 +834,20 @@ function tickFrame() {
 }
 requestAnimationFrame(tickFrame);
 
+let polling = false;
 async function poll() {
+  if (polling) return;
+  polling = true;
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 3000);
   try {
-    const r = await fetch(api("state"), { cache: "no-store" });
+    const r = await fetch(api("state"), { cache: "no-store", signal: ctrl.signal });
     if (!r.ok) throw 0;
     st = await r.json();
     stAt = performance.now();
     $("err").style.display = "none";
   } catch (e) { $("err").textContent = L.lost; $("err").style.display = "block"; return; }
+  finally { clearTimeout(tid); polling = false; }
 
   const titleTxt = st.title || L.nothing;
   $("title").textContent = titleTxt;

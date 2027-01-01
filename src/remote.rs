@@ -10,7 +10,7 @@ use crate::keymap::{self, Act};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 
 const PAGE: &str = include_str!("remote.html");
 pub const DEFAULT_PORT: u16 = 8780;
@@ -303,7 +303,7 @@ pub fn start(port: u16, token: String, wake: Arc<dyn Fn() + Send + Sync>) -> Res
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(128);
     let (stop2, shared2) = (stop.clone(), shared.clone());
     let active = Arc::new(AtomicUsize::new(0));
     let per_ip: Arc<Mutex<HashMap<std::net::IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -457,6 +457,9 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
         }
         body.extend_from_slice(&chunk[..n]);
     }
+    if body.len() < len {
+        return None;
+    }
     body.truncate(len);
     Some(Request { method, path, host, origin, sec_fetch_site, content_type, body: String::from_utf8(body).ok()? })
 }
@@ -515,7 +518,7 @@ fn page(token: &str) -> String {
     PAGE.replace("{{LANG}}", if en { "en" } else { "zh-Hant" }).replace("{{TOKEN}}", token).replace("{{STRINGS}}", &strings.to_string())
 }
 
-fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
+fn handle(mut s: TcpStream, token: &str, tx: &SyncSender<Cmd>, shared: &Mutex<Shared>, wake: &(dyn Fn() + Send + Sync)) {
     let _ = s.set_nonblocking(false);
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
@@ -553,7 +556,11 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
                     }
                 }
             }
-            respond(&mut s, "200 OK", "application/json", body.as_bytes());
+            if body.is_empty() {
+                respond(&mut s, "503 Service Unavailable", "application/json", b"{}");
+            } else {
+                respond(&mut s, "200 OK", "application/json", body.as_bytes());
+            }
         }
         ("GET", ["api", t, "list"]) if same(t, token) => {
             let body = shared.lock().map(|g| g.list.clone()).unwrap_or_default();
@@ -569,11 +576,14 @@ fn handle(mut s: TcpStream, token: &str, tx: &Sender<Cmd>, shared: &Mutex<Shared
                 return;
             }
             match parse_cmd(&req.body) {
-                Some(c) => {
-                    let _ = tx.send(c);
-                    wake();
-                    respond(&mut s, "204 No Content", "text/plain", b"");
-                }
+                Some(c) => match tx.try_send(c) {
+                    Ok(()) => {
+                        wake();
+                        respond(&mut s, "204 No Content", "text/plain", b"");
+                    }
+                    Err(TrySendError::Full(_)) => respond(&mut s, "429 Too Many Requests", "text/plain", b"busy"),
+                    Err(TrySendError::Disconnected(_)) => respond(&mut s, "503 Service Unavailable", "text/plain", b"unavailable"),
+                },
                 None => respond(&mut s, "400 Bad Request", "text/plain", b"bad command"),
             }
         }
@@ -762,6 +772,7 @@ impl App {
         if tok.len() < 20 {
             tok = crate::net::random_token(24);
             self.settings.set_remote_token(&tok);
+            self.settings_dirty = Some(Instant::now());
         }
         self.remote_ui.server = None;
         match start(self.settings.remote_port, tok, self.wake.clone()) {
@@ -1123,5 +1134,38 @@ mod tests {
         assert!(get("/r/t0ken-for-test-xxxxxxxx", None).contains("<!doctype html>"));
         assert!(get("/api/t0ken-for-test-xxxxxxxx/cmd", Some(r#"{"a":"mute"}"#)).starts_with("HTTP/1.1 204"));
         assert_eq!(srv.rx.recv_timeout(Duration::from_secs(2)).unwrap(), Cmd::Act(Act::Mute));
+    }
+
+    #[test]
+    fn rejects_truncated_post() {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let srv = start(18790, "t0ken-trunc-test-xxxxxxx".into(), wake).expect("bind");
+        let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        let body = r#"{"a":"mute"} "#; // 13 bytes, Content-Length claims 50
+        assert_eq!(body.len(), 13);
+        let req = format!(
+            "POST /api/t0ken-trunc-test-xxxxxxx/cmd HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{body}",
+            srv.port
+        );
+        c.write_all(req.as_bytes()).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        assert!(out.is_empty(), "truncated POST must be rejected without a 2xx response, got: {out:?}");
+        assert!(srv.rx.try_recv().is_err(), "truncated POST must not enqueue a command");
+    }
+
+    #[test]
+    fn empty_state_returns_503() {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let srv = start(18795, "t0ken-empty-state-xxxxxx".into(), wake).expect("bind");
+        let mut c = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        let req = format!("GET /api/t0ken-empty-state-xxxxxx/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", srv.port);
+        c.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        assert!(out.starts_with("HTTP/1.1 503"), "expected 503 for empty state, got: {out:?}");
+        assert!(out.contains("Content-Type: application/json"));
+        assert!(out.ends_with("{}"));
     }
 }
