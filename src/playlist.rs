@@ -39,6 +39,25 @@ pub(crate) fn looks_like_scheme(s: &str) -> bool {
         && head.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// 把混在多選路徑中的本地 `.m3u` / `.m3u8` 展開成裡面的項目
+fn expand_m3u_paths(paths: Vec<PathBuf>, titles: &mut HashMap<PathBuf, String>) -> Vec<PathBuf> {
+    if !paths.iter().any(|p| crate::m3u::is_playlist_file(p) && !is_url_path(p)) {
+        return paths;
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        if crate::m3u::is_playlist_file(&p) && !is_url_path(&p) {
+            if let Ok(parsed) = crate::m3u::read(&p) {
+                titles.extend(parsed.titles);
+                out.extend(parsed.items);
+            }
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// 清單項目的編輯(右鍵選單)
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RowEdit {
@@ -132,23 +151,10 @@ impl App {
             self.open_m3u(&paths[0], append);
             return;
         }
-        let paths = if paths.iter().any(|p| crate::m3u::is_playlist_file(p) && !is_url_path(p)) {
-            // 和其他檔案一起選取:把清單展開成裡面的項目
-            let mut out = Vec::new();
-            for p in paths {
-                if crate::m3u::is_playlist_file(&p) && !is_url_path(&p) {
-                    if let Ok(parsed) = crate::m3u::read(&p) {
-                        self.yt_titles.extend(parsed.titles);
-                        out.extend(parsed.items);
-                    }
-                } else {
-                    out.push(p);
-                }
-            }
-            out
-        } else {
-            paths
-        };
+        let paths = expand_m3u_paths(paths, &mut self.yt_titles);
+        if paths.is_empty() {
+            return;
+        }
         if !append && paths.len() == 1 {
             if let Some(u) = paths[0].to_str().filter(|_| is_url_path(&paths[0])) {
                 // 命令列、轉交、拖放進來的 YouTube 播放清單網址也一樣匯入
@@ -1567,5 +1573,29 @@ mod tests {
         assert_eq!(split_highlight("01. 葬送的芙莉蓮 OP.mkv", "芙莉蓮"), ("01. 葬送的", "芙莉蓮", " OP.mkv"));
         assert_eq!(split_highlight("Blender Charge 4K", "charge"), ("Blender ", "Charge", " 4K"));
         assert_eq!(split_highlight("abc", "xyz"), ("abc", "", ""));
+    }
+
+    #[test]
+    fn expand_m3u_paths_empty_and_mixed() {
+        let dir = std::env::temp_dir().join(format!("sp_m3u_expand_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let empty = dir.join("empty.m3u");
+        let invalid = dir.join("invalid.m3u8");
+        let valid = dir.join("valid.m3u8");
+        std::fs::write(&empty, "#EXTM3U\n").unwrap();
+        std::fs::write(&invalid, "lavfi://sine\n\\\\evil\\share\\a.mp4\n").unwrap();
+        std::fs::write(&valid, "#EXTM3U\n#EXTINF:10,Ep 1\nep1.mp4\n").unwrap();
+
+        let mut titles = HashMap::new();
+        let out = expand_m3u_paths(vec![empty.clone(), invalid.clone(), dir.join("missing.m3u")], &mut titles);
+        assert!(out.is_empty());
+        assert!(titles.is_empty());
+
+        let direct = dir.join("other.mkv");
+        let out = expand_m3u_paths(vec![valid.clone(), direct.clone()], &mut titles);
+        assert_eq!(out, vec![dir.join("ep1.mp4"), direct]);
+        assert_eq!(titles.get(&dir.join("ep1.mp4")).map(String::as_str), Some("Ep 1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
