@@ -272,14 +272,15 @@ impl App {
         let mut open = true;
         let mut edit = false;
         let mut query: String = ctx.data(|d| d.get_temp(query_id)).unwrap_or_default();
-        let rows = help_rows(&self.keymap, &self.settings);
         let screen = ctx.content_rect().size();
         let width = (screen.x - 60.0).clamp(220.0, 760.0);
         ui_kit::dialog(ctx, t!("快捷鍵說明", "Keyboard shortcuts"), &mut open, width, None, ui_kit::DialogPos::Center, false, |ui| {
             ui.set_width(width);
             ui_kit::search_field(ui, "sp_help_search", &mut query, t!("搜尋按鍵或功能…", "Search keys or actions…"), width);
             ui.add_space(4.0);
-            let groups = help_groups(&rows, &query);
+            let (rows, groups) = cached_help(&self.keymap, &self.settings, &query);
+            let th = crate::theme::theme(ui.ctx());
+            let cap_h = ui.painter().layout_no_wrap("Ctrl".into(), FontId::proportional(th.type_scale[0]), th.palette.text).size().y + 4.0;
             // 高度固定:搜尋時視窗大小不會跟著結果跳動
             let h = (screen.y - 200.0).clamp(120.0, 520.0);
             ScrollArea::vertical().max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, |ui| {
@@ -290,12 +291,12 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 32.0;
                     ui.columns_const(|[a, b]| {
                         for (i, g) in groups.iter().enumerate() {
-                            help_group_ui(if i < left { &mut *a } else { &mut *b }, g);
+                            help_group_ui(if i < left { &mut *a } else { &mut *b }, &th, cap_h, &rows, g);
                         }
                     });
                 } else {
-                    for g in &groups {
-                        help_group_ui(ui, g);
+                    for g in groups.iter() {
+                        help_group_ui(ui, &th, cap_h, &rows, g);
                     }
                 }
             });
@@ -454,7 +455,89 @@ fn help_rows(km: &crate::keymap::Keymap, s: &Settings) -> Vec<HelpRow> {
     out
 }
 
+struct HelpRowsKey {
+    en: bool,
+    keys: Vec<Vec<crate::keymap::Chord>>,
+    click_pause: bool,
+    hold_speed: u64,
+    wheel_action: String,
+    wheel_volume: u64,
+    wheel_seek: u64,
+    mouse_middle: String,
+    mouse_back: String,
+    mouse_forward: String,
+}
+
+impl HelpRowsKey {
+    fn matches(&self, km: &crate::keymap::Keymap, s: &Settings) -> bool {
+        self.en == crate::i18n::en()
+            && self.keys == km.keys
+            && self.click_pause == s.click_pause
+            && self.hold_speed == s.hold_speed.to_bits()
+            && self.wheel_action == s.wheel_action
+            && self.wheel_volume == s.wheel_volume.to_bits()
+            && self.wheel_seek == s.wheel_seek.to_bits()
+            && self.mouse_middle == s.mouse_middle
+            && self.mouse_back == s.mouse_back
+            && self.mouse_forward == s.mouse_forward
+    }
+
+    fn from(km: &crate::keymap::Keymap, s: &Settings) -> Self {
+        Self {
+            en: crate::i18n::en(),
+            keys: km.keys.clone(),
+            click_pause: s.click_pause,
+            hold_speed: s.hold_speed.to_bits(),
+            wheel_action: s.wheel_action.clone(),
+            wheel_volume: s.wheel_volume.to_bits(),
+            wheel_seek: s.wheel_seek.to_bits(),
+            mouse_middle: s.mouse_middle.clone(),
+            mouse_back: s.mouse_back.clone(),
+            mouse_forward: s.mouse_forward.clone(),
+        }
+    }
+}
+
+type HelpGroups = Vec<(HelpCat, Vec<usize>)>;
+
+struct HelpCache {
+    rows_key: HelpRowsKey,
+    rows: Arc<Vec<HelpRow>>,
+    query: String,
+    groups: Arc<HelpGroups>,
+}
+
+static HELP_CACHE: std::sync::Mutex<Option<HelpCache>> = std::sync::Mutex::new(None);
+
+fn cached_help(km: &crate::keymap::Keymap, s: &Settings, query: &str) -> (Arc<Vec<HelpRow>>, Arc<HelpGroups>) {
+    let mut guard = HELP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = match guard.as_ref() {
+        Some(c) if c.rows_key.matches(km, s) => {
+            if c.query == query {
+                return (Arc::clone(&c.rows), Arc::clone(&c.groups));
+            }
+            Arc::clone(&c.rows)
+        }
+        _ => Arc::new(help_rows(km, s)),
+    };
+    let groups = Arc::new(
+        HelpCat::ALL
+            .into_iter()
+            .map(|c| (c, rows.iter().enumerate().filter(|(_, r)| r.cat == c && r.matches(query)).map(|(i, _)| i).collect::<Vec<_>>()))
+            .filter(|(_, r)| !r.is_empty())
+            .collect(),
+    );
+    *guard = Some(HelpCache {
+        rows_key: HelpRowsKey::from(km, s),
+        rows: Arc::clone(&rows),
+        query: query.to_string(),
+        groups: Arc::clone(&groups),
+    });
+    (rows, groups)
+}
+
 /// 依分類分組並套用搜尋(沒有結果的分類不列出)
+#[cfg(test)]
 fn help_groups<'a>(rows: &'a [HelpRow], query: &str) -> Vec<(HelpCat, Vec<&'a HelpRow>)> {
     HelpCat::ALL
         .into_iter()
@@ -491,20 +574,19 @@ fn flow_lines(widths: &[f32], gap: f32, max: f32) -> Vec<std::ops::Range<usize>>
     lines
 }
 
-fn help_group_ui(ui: &mut egui::Ui, (cat, rows): &(HelpCat, Vec<&HelpRow>)) {
-    let th = crate::theme::theme(ui.ctx());
+fn help_group_ui(ui: &mut egui::Ui, th: &crate::theme::Theme, cap_h: f32, rows: &[HelpRow], (cat, idxs): &(HelpCat, Vec<usize>)) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(8.0);
     ui.label(RichText::new(cat.label()).size(th.type_scale[1]).strong().color(th.palette.accent));
     ui.add_space(4.0);
-    for r in rows {
-        help_row_ui(ui, &th, r);
+    for &i in idxs {
+        help_row_ui(ui, th, cap_h, &rows[i]);
     }
     ui.add_space(8.0);
 }
 
 /// 名稱在左、鍵帽靠右;鍵帽太多時換行
-fn help_row_ui(ui: &mut egui::Ui, th: &crate::theme::Theme, row: &HelpRow) {
+fn help_row_ui(ui: &mut egui::Ui, th: &crate::theme::Theme, cap_h: f32, row: &HelpRow) {
     const PAD: f32 = 6.0;
     const CAP_GAP: f32 = 3.0;
     const CHORD_GAP: f32 = 10.0;
@@ -512,7 +594,6 @@ fn help_row_ui(ui: &mut egui::Ui, th: &crate::theme::Theme, row: &HelpRow) {
     let width = ui.available_width();
     let font = FontId::proportional(th.type_scale[0]);
     let caps: Vec<Vec<_>> = row.keys.iter().map(|k| k.iter().map(|c| ui.painter().layout_no_wrap(c.clone(), font.clone(), p.text)).collect()).collect();
-    let cap_h = ui.painter().layout_no_wrap("Ctrl".into(), font, p.text).size().y + 4.0;
     let cap_w = |g: &Arc<egui::Galley>| (g.size().x + PAD * 2.0).max(cap_h);
     let chord_w: Vec<f32> = caps.iter().map(|c| c.iter().map(cap_w).sum::<f32>() + CAP_GAP * (c.len() as f32 - 1.0)).collect();
     let lines = flow_lines(&chord_w, CHORD_GAP, width * 0.55);
@@ -612,5 +693,17 @@ mod tests {
         assert_eq!(tools_status(&[]), "");
         assert_eq!(tools_status(&["手機遙控"]), "● 手機遙控");
         assert_eq!(tools_status(&["a", "b"]), "● 2 項使用中");
+    }
+
+    #[test]
+    fn help_cache_reuses_rows_and_updates_on_query() {
+        let km = crate::keymap::Keymap::build(&BTreeMap::new());
+        let s = Settings::default();
+        let (r1, g1) = cached_help(&km, &s, "");
+        let (r2, g2) = cached_help(&km, &s, "");
+        assert!(Arc::ptr_eq(&r1, &r2) && Arc::ptr_eq(&g1, &g2));
+        let (r3, g3) = cached_help(&km, &s, "ctrl+k");
+        assert!(Arc::ptr_eq(&r1, &r3) && !Arc::ptr_eq(&g1, &g3));
+        assert_eq!(g3.iter().map(|(_, v)| v.len()).sum::<usize>(), 1);
     }
 }

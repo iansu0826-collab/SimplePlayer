@@ -1004,12 +1004,15 @@ pub fn confirm_dialog(
 
 /// 換頁過渡動畫(搬自 `settingswin.rs`,保留 0.18s 柔和淡入上滑,不改變字級)
 pub fn page_transition(ui: &mut Ui, id: Id, key: u64) {
-    const SECS: f32 = 0.18;
+    let secs = crate::motion::secs(0.18);
+    if secs <= 0.0 {
+        return;
+    }
     let now = ui.input(|i| i.time);
     let (last, since) = ui.data(|d| d.get_temp::<(u64, f64)>(id)).unwrap_or((key, f64::NEG_INFINITY));
     let since = if last != key { now } else { since };
     ui.data_mut(|d| d.insert_temp(id, (key, since)));
-    let t = ((now - since) as f32 / SECS).clamp(0.0, 1.0);
+    let t = ((now - since) as f32 / secs).clamp(0.0, 1.0);
     if t < 1.0 {
         let e = 1.0 - (1.0 - t).powi(3);
         ui.set_opacity(e);

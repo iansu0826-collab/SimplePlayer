@@ -572,7 +572,6 @@ impl App {
                     }
                     if self.key_editor.capture == Some(d.act) {
                         ui.label(RichText::new(t!("請按下按鍵…(Esc 取消)", "Press a key… (Esc to cancel)")).color(pal.accent));
-                        ui.ctx().request_repaint_after(Duration::from_millis(200));
                     } else if ui.small_button("+").on_hover_text(t!("新增按鍵", "Add a key")).clicked() {
                         capture = Some(d.act);
                     }
