@@ -22,7 +22,10 @@ pub const DEFAULT_PORT: u16 = 8781;
 const PROTO: u32 = 2;
 const MAX_PEERS: usize = 16;
 const MAX_LINE: usize = 2 * 1024 * 1024;
+const MAX_GUEST_LINE: usize = 64 * 1024;
 const MAX_HELLO_LINE: usize = 4096;
+const MAX_GUEST_MSG_PER_SEC: u32 = 30;
+const MAX_EDIT_ADD: usize = 50;
 /// 同步的清單最多幾項
 const MAX_LIST: usize = 3000;
 /// 掃描搜尋資料夾:深度與檔案數上限
@@ -358,6 +361,49 @@ impl Host {
     }
 }
 
+struct RateLimit {
+    win_start: Instant,
+    count: u32,
+    max_per_sec: u32,
+}
+
+impl RateLimit {
+    fn new(max_per_sec: u32) -> Self {
+        Self { win_start: Instant::now(), count: 0, max_per_sec }
+    }
+    fn allow(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.win_start) >= Duration::from_secs(1) {
+            self.win_start = now;
+            self.count = 0;
+        }
+        if self.count >= self.max_per_sec {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+fn send_lifecycle(tx: &SyncSender<Ev>, mut ev: Ev, wake: &(dyn Fn() + Send + Sync), stop: &AtomicBool) {
+    loop {
+        match tx.try_send(ev) {
+            Ok(()) => {
+                wake();
+                return;
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
+            Err(std::sync::mpsc::TrySendError::Full(e)) => {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                wake();
+                ev = e;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn host_conn(
     s: TcpStream,
@@ -411,18 +457,22 @@ fn host_conn(
     if let Ok(mut ps) = peers.lock() {
         ps.push(Peer { id, name: name.clone(), tx: out.clone(), sock });
     }
-    let _ = tx.try_send(Ev::Joined(id, name));
-    wake();
+    send_lifecycle(tx, Ev::Joined(id, name), wake, stop);
     // 加入的人每 2 秒 ping 一次;30 秒沒有任何訊息就當作斷線
     let _ = r.get_ref().set_read_timeout(Some(Duration::from_secs(30)));
+    let mut rl = RateLimit::new(MAX_GUEST_MSG_PER_SEC);
     while !stop.load(Ordering::Acquire) {
-        match read_msg(&mut r) {
+        match read_msg_within(&mut r, Duration::MAX, MAX_GUEST_LINE) {
             Some(Ok(Msg::Ping { ts })) => {
-                let _ = out.try_send(Msg::Pong { ts }.line());
+                if rl.allow(Instant::now()) {
+                    let _ = out.try_send(Msg::Pong { ts }.line());
+                }
             }
             Some(Ok(m @ (Msg::Req { .. } | Msg::Edit { .. }))) => {
-                let _ = tx.try_send(Ev::Msg(id, m));
-                wake();
+                if rl.allow(Instant::now()) {
+                    let _ = tx.try_send(Ev::Msg(id, m));
+                    wake();
+                }
             }
             Some(_) => {}
             None => break,
@@ -431,8 +481,7 @@ fn host_conn(
     if let Ok(mut ps) = peers.lock() {
         ps.retain(|p| p.id != id);
     }
-    let _ = tx.try_send(Ev::Left(id));
-    wake();
+    send_lifecycle(tx, Ev::Left(id), wake, stop);
 }
 
 pub struct Guest {
@@ -819,7 +868,7 @@ impl App {
             return false;
         }
         let has_url = paths.iter().any(|p| is_url_path(p));
-        let items: Vec<String> = paths.iter().filter(|p| !is_url_path(p) && is_media(p)).take(500).map(|p| media_of(p)).filter(|s| !s.is_empty()).collect();
+        let items: Vec<String> = paths.iter().filter(|p| !is_url_path(p) && is_media(p)).take(MAX_EDIT_ADD).map(|p| media_of(p)).filter(|s| !s.is_empty()).collect();
         if items.is_empty() {
             self.osd(if has_url {
                 t!("一起看:只有主持人可以新增網址", "Watch together: only the host can add URLs")
@@ -849,7 +898,7 @@ impl App {
             }
             EditOp::Add { items } => {
                 let (mut added, mut missing) = (0, 0);
-                for s in items.iter().take(500) {
+                for s in items.iter().take(MAX_EDIT_ADD) {
                     let s = s.trim();
                     if features::is_url(s) {
                         missing += 1;
@@ -1638,6 +1687,30 @@ mod tests {
         assert!(g.try_enter(ip));
         g.leave(ip, AuthOutcome::Fail);
         assert!(!g.try_enter(ip));
+    }
+
+    #[test]
+    fn guest_flood_limits() {
+        assert_eq!(MAX_EDIT_ADD, 50);
+        assert_eq!(MAX_GUEST_LINE, 64 * 1024);
+        let mut rl = RateLimit::new(MAX_GUEST_MSG_PER_SEC);
+        let t0 = rl.win_start;
+        for _ in 0..MAX_GUEST_MSG_PER_SEC {
+            assert!(rl.allow(t0));
+        }
+        assert!(!rl.allow(t0));
+        assert!(!rl.allow(t0 + Duration::from_millis(500)));
+        assert!(rl.allow(t0 + Duration::from_secs(1)));
+
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Ev>(1);
+        tx.try_send(Ev::Msg(1, Msg::Req { op: "pause".into(), pos: 0.0 })).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let th = std::thread::spawn(move || send_lifecycle(&tx, Ev::Left(7), &|| {}, &stop2));
+        std::thread::sleep(Duration::from_millis(25));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(1)), Ok(Ev::Msg(1, _))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(1)), Ok(Ev::Left(7))));
+        th.join().unwrap();
     }
 
     #[test]
