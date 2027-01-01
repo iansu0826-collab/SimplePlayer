@@ -99,6 +99,39 @@ fn cache() -> &'static (Mutex<CacheState>, Condvar) {
     CACHE.get_or_init(|| (Mutex::new(CacheState::new()), Condvar::new()))
 }
 
+/// 確保 `Slot::Pending` 在執行緒提前退出、panic 或 spawn 失敗時自動清除並喚醒等待者
+struct PendingGuard<'a> {
+    cache: &'a (Mutex<CacheState>, Condvar),
+    key: Option<CacheKey>,
+}
+
+impl<'a> PendingGuard<'a> {
+    fn new(cache: &'a (Mutex<CacheState>, Condvar), key: CacheKey) -> Self {
+        Self { cache, key: Some(key) }
+    }
+    fn finish(mut self, val: Option<Resolved>) {
+        if let Some(key) = self.key.take() {
+            if let Ok(mut g) = self.cache.0.lock() {
+                g.put(key, val);
+                self.cache.1.notify_all();
+            }
+        }
+    }
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            if let Ok(mut g) = self.cache.0.lock() {
+                if matches!(g.slots.get(&key), Some(Slot::Pending)) {
+                    g.slots.remove(&key);
+                }
+                self.cache.1.notify_all();
+            }
+        }
+    }
+}
+
 /// 持久 Keep-Alive HTTP 連線池(重複開影片 / 切換清單曲目省下 DNS + TCP + TLS 握手)
 fn fast_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -161,9 +194,9 @@ pub fn spawn_prefetch(path: PathBuf, quality: String, avoid_av1: bool, bili_cook
     let url = path.to_string_lossy().into_owned();
     let Some(target) = parse_target(&url) else { return };
     let key = CacheKey { url: url.clone(), quality: quality.clone(), avoid_av1 };
-    let (mu, cvar) = cache();
-    {
-        let Ok(mut g) = mu.lock() else { return };
+    let cache = cache();
+    let guard = {
+        let Ok(mut g) = cache.0.lock() else { return };
         if g.is_bad(&url) {
             return;
         }
@@ -173,7 +206,8 @@ pub fn spawn_prefetch(path: PathBuf, quality: String, avoid_av1: bool, bili_cook
             _ => {}
         }
         g.slots.insert(key.clone(), Slot::Pending);
-    }
+        PendingGuard::new(cache, key)
+    };
     let _ = std::thread::Builder::new().name("streamfast".into()).spawn(move || {
         let t0 = Instant::now();
         let res = resolve_uncached(&url, &target, &quality, avoid_av1, bili_cookies.as_ref());
@@ -183,10 +217,7 @@ pub fn spawn_prefetch(path: PathBuf, quality: String, avoid_av1: bool, bili_cook
             t0.elapsed().as_secs_f64() * 1000.0,
             url
         ));
-        if let Ok(mut g) = mu.lock() {
-            g.put(key, res);
-            cvar.notify_all();
-        }
+        guard.finish(res);
     });
 }
 
@@ -213,8 +244,9 @@ pub fn spawn_resolve(
     let _ = std::thread::Builder::new().name("streamfast-open".into()).spawn(move || {
         let t0 = Instant::now();
         let key = CacheKey { url: url.clone(), quality: quality.clone(), avoid_av1 };
-        let (mu, cvar) = cache();
-        let mut need_fetch = false;
+        let cache = cache();
+        let (mu, cvar) = cache;
+        let mut pending = None;
         let cached = {
             let Ok(mut g) = mu.lock() else {
                 let _ = tx.send(AsyncResult { gen, path, resolved: None, ms: 0.0 });
@@ -224,24 +256,24 @@ pub fn spawn_resolve(
             loop {
                 match g.slots.get(&key) {
                     Some(Slot::Pending) => {
-                        let Ok((ng, _)) = cvar.wait_timeout(g, Duration::from_secs(5)) else { break None };
+                        let Ok((ng, wr)) = cvar.wait_timeout(g, Duration::from_secs(5)) else { break None };
                         g = ng;
+                        if wr.timed_out() {
+                            break None;
+                        }
                     }
                     Some(Slot::Ready(v, at)) if at.elapsed() < CACHE_TTL => break Some(v.clone()),
                     _ => {
                         g.slots.insert(key.clone(), Slot::Pending);
-                        need_fetch = true;
+                        pending = Some(PendingGuard::new(cache, key.clone()));
                         break None;
                     }
                 }
             }
         };
-        let resolved = if need_fetch {
+        let resolved = if let Some(guard) = pending {
             let r = resolve_uncached(&url, &target, &quality, avoid_av1, bili_cookies.as_ref());
-            if let Ok(mut g) = mu.lock() {
-                g.put(key, r.clone());
-                cvar.notify_all();
-            }
+            guard.finish(r.clone());
             r
         } else {
             cached.flatten()
@@ -1262,5 +1294,22 @@ mod tests {
         assert_eq!(read_cookie_file_capped(&p, 8), None);
         let hdr = load_bili_cookie_header_uncached(&crate::features::Cookies::File(p.to_string_lossy().into_owned()));
         assert_eq!(hdr.as_deref(), Some("SESSDATA=ok123"));
+    }
+
+    #[test]
+    fn pending_guard_clears_slot_on_drop() {
+        let state = (Mutex::new(CacheState::new()), Condvar::new());
+        let key = CacheKey { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(), quality: "1080".into(), avoid_av1: false };
+        {
+            state.0.lock().unwrap().slots.insert(key.clone(), Slot::Pending);
+            let _guard = PendingGuard::new(&state, key.clone());
+            assert!(matches!(state.0.lock().unwrap().slots.get(&key), Some(Slot::Pending)));
+        }
+        assert!(state.0.lock().unwrap().slots.get(&key).is_none());
+
+        state.0.lock().unwrap().slots.insert(key.clone(), Slot::Pending);
+        let guard = PendingGuard::new(&state, key.clone());
+        guard.finish(None);
+        assert!(matches!(state.0.lock().unwrap().slots.get(&key), Some(Slot::Ready(None, _))));
     }
 }
