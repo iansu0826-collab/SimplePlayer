@@ -546,9 +546,15 @@ impl eframe::App for App {
                 self.yt_bitrates.retain(|k, _| cur == Some(k));
             }
             if self.sub_generated.len() > 128 || self.sub_sources.len() > 128 || self.sub_titles.len() > 128 {
-                self.sub_generated.clear();
-                self.sub_sources.clear();
-                self.sub_titles.clear();
+                let keep: std::collections::HashSet<PathBuf> = self
+                    .tracks
+                    .iter()
+                    .filter(|t| t.kind == "sub" && !t.external_filename.is_empty())
+                    .map(|t| PathBuf::from(&t.external_filename))
+                    .collect();
+                self.sub_generated.retain(|p| keep.contains(p));
+                self.sub_sources.retain(|p, _| keep.contains(p));
+                self.sub_titles.retain(|p, _| keep.contains(p));
             }
         }
         self.af_debug_tick();
