@@ -128,7 +128,7 @@ impl Lyrics {
 /// "mm:ss"、"mm:ss.xx"、"mm:ss:xx"(少數軟體用冒號分隔百分秒)→ 秒
 fn parse_stamp(s: &str) -> Option<f64> {
     let (m, rest) = s.split_once(':')?;
-    let m: f64 = m.trim().parse().ok().filter(|v: &f64| *v >= 0.0)?;
+    let m: f64 = m.trim().parse().ok().filter(|v: &f64| v.is_finite() && *v >= 0.0)?;
     let (sec, frac) = match rest.find(['.', ':']) {
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, ""),
@@ -138,7 +138,8 @@ fn parse_stamp(s: &str) -> Option<f64> {
     }
     let sec: f64 = sec.parse().ok()?;
     let frac: f64 = if frac.is_empty() { 0.0 } else { format!("0.{frac}").parse().ok()? };
-    Some(m * 60.0 + sec + frac)
+    let t = m * 60.0 + sec + frac;
+    t.is_finite().then_some(t)
 }
 
 /// 時間、整句文字、逐字(時間, 文字)
@@ -148,19 +149,24 @@ type TranslateRx = Receiver<Result<Vec<String>, String>>;
 
 /// 解析 LRC 歌詞(支援 Enhanced LRC `<mm:ss.xx>` 逐字時間標記)。沒有任何有時間的句子時回傳 None
 pub fn parse_lrc(text: &str) -> Option<Lyrics> {
+    const MAX_ENTRIES: usize = 20_000;
     let mut offset = 0.0;
     let mut entries: Vec<LrcEntry> = Vec::new();
-    for raw in text.lines().take(20_000) {
+    'lines: for raw in text.lines().take(MAX_ENTRIES) {
         let mut rest = raw.trim();
         let mut stamps = Vec::new();
         while let Some(body) = rest.strip_prefix('[') {
             let Some(end) = body.find(']') else { break };
             let tag = &body[..end];
             if let Some(t) = parse_stamp(tag) {
-                stamps.push(t);
+                if stamps.len() < MAX_ENTRIES {
+                    stamps.push(t);
+                }
             } else if let Some(v) = tag.strip_prefix("offset:") {
                 // 正值 = 歌詞提早出現(毫秒)
-                offset = v.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
+                if let Some(ms) = v.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= 3_600_000.0) {
+                    offset = ms / 1000.0;
+                }
             }
             rest = &body[end + 1..];
         }
@@ -219,6 +225,9 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
         // 只有在單一時間標記時才保留逐字時間(多時間標記重複行不套用單組逐字時間)
         let line_words = if stamps.len() == 1 { raw_words } else { Vec::new() };
         for t in stamps {
+            if entries.len() >= MAX_ENTRIES {
+                break 'lines;
+            }
             entries.push((t, text.clone(), line_words.clone()));
         }
     }
@@ -1874,6 +1883,21 @@ mod tests {
         assert_eq!(parse_stamp("01:02:50"), Some(62.5));
         assert_eq!(parse_stamp("ar:abc"), None);
         assert_eq!(parse_stamp("-1:00"), None);
+    }
+
+    #[test]
+    fn lrc_caps_amplification_and_rejects_nonfinite() {
+        assert_eq!(parse_stamp("inf:00.00"), None);
+        assert_eq!(parse_stamp("NaN:00.00"), None);
+        assert_eq!(parse_stamp("1e308:00.00"), None);
+        let l = parse_lrc("[offset:NaN]\n[offset:inf]\n[offset:999999999]\n[inf:00.00]bad\n[00:10.00]ok\n").unwrap();
+        assert_eq!(l.lines, vec![(10.0, "ok".to_string())]);
+        // 500 行 × 每行 100 個時間標記 = 50,000 筆 → 上限 20,000
+        let stamps: String = (0..100).map(|i| format!("[00:{:02}.00]", i % 60)).collect();
+        let line = format!("{stamps}boom\n");
+        let bomb = line.repeat(500);
+        let capped = parse_lrc(&bomb).unwrap();
+        assert_eq!(capped.lines.len(), 20_000);
     }
 
     #[test]

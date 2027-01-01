@@ -160,6 +160,9 @@ fn lang_priority(lang: &str) -> u8 {
 
 /// 解析 TTML XML 成 `Lyrics`。沒有任何有效句子時回傳 None
 pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
+    const MAX_LINES: usize = 5_000;
+    const MAX_SPAN_DEPTH: usize = 32;
+    const MAX_HEAD_META: usize = 5_000;
     let tokens = tokenize(xml);
 
     // 1. 解析 <head> 中的 <translations> 與 <transliterations>(對應 itunes:key="L1")
@@ -216,6 +219,7 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
         Roman,
     }
     let mut spans: Vec<SpanCtx> = Vec::new();
+    let mut skipped_spans: usize = 0;
     let mut pending_space = false;
 
     for tok in tokens {
@@ -249,22 +253,27 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                     p_trans.clear();
                     p_roman.clear();
                     spans.clear();
+                    skipped_spans = 0;
                     pending_space = false;
                 } else if in_p && ln == "span" && !self_closing {
-                    let role = match attr(&attrs, "role") {
-                        Some("x-translation") => SpanRole::Trans,
-                        Some("x-roman") => SpanRole::Roman,
-                        Some("x-bg") => SpanRole::Bg,
-                        _ => SpanRole::Normal,
-                    };
-                    let start = attr(&attrs, "begin").and_then(parse_time);
-                    let end = attr(&attrs, "end").and_then(parse_time);
-                    if start.is_some() {
-                        if let Some(parent) = spans.last_mut() {
-                            parent.has_timed_child = true;
+                    if spans.len() >= MAX_SPAN_DEPTH {
+                        skipped_spans += 1;
+                    } else {
+                        let role = match attr(&attrs, "role") {
+                            Some("x-translation") => SpanRole::Trans,
+                            Some("x-roman") => SpanRole::Roman,
+                            Some("x-bg") => SpanRole::Bg,
+                            _ => SpanRole::Normal,
+                        };
+                        let start = attr(&attrs, "begin").and_then(parse_time);
+                        let end = attr(&attrs, "end").and_then(parse_time);
+                        if start.is_some() {
+                            if let Some(parent) = spans.last_mut() {
+                                parent.has_timed_child = true;
+                            }
                         }
+                        spans.push(SpanCtx { role, start, end, buf: String::new(), has_timed_child: false });
                     }
-                    spans.push(SpanCtx { role, start, end, buf: String::new(), has_timed_child: false });
                 } else if in_p && ln == "br" {
                     pending_space = true;
                 }
@@ -274,7 +283,7 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                     if meta_for.is_some() {
                         meta_buf.push_str(&t);
                     }
-                } else if in_p {
+                } else if in_p && skipped_spans == 0 {
                     if let Some(sp) = spans.last_mut() {
                         if sp.role == SpanRole::Trans || sp.role == SpanRole::Roman || sp.start.is_some() || !t.trim().is_empty() {
                             sp.buf.push_str(&t);
@@ -302,17 +311,19 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                     match ln {
                         "text" => {
                             if let Some(for_key) = meta_for.take() {
-                                let val = collapse_ws(&meta_buf);
+                                let val = crate::features::clip_text(&collapse_ws(&meta_buf), 300);
                                 if !val.is_empty() {
                                     match meta_kind {
                                         MetaKind::Translation(prio) => {
-                                            let replace = head_trans.get(&for_key).map(|(p, _)| prio > *p).unwrap_or(true);
+                                            let replace = head_trans.get(&for_key).map(|(p, _)| prio > *p).unwrap_or(head_trans.len() < MAX_HEAD_META);
                                             if replace {
                                                 head_trans.insert(for_key, (prio, val));
                                             }
                                         }
                                         MetaKind::Transliteration => {
-                                            head_roman.entry(for_key).or_insert(val);
+                                            if head_roman.len() < MAX_HEAD_META {
+                                                head_roman.entry(for_key).or_insert(val);
+                                            }
                                         }
                                         MetaKind::None => {}
                                     }
@@ -326,7 +337,9 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                         _ => {}
                     }
                 } else if in_p && ln == "span" {
-                    if let Some(sp) = spans.pop() {
+                    if skipped_spans > 0 {
+                        skipped_spans -= 1;
+                    } else if let Some(sp) = spans.pop() {
                         match sp.role {
                             SpanRole::Trans => {
                                 let s = collapse_ws(&sp.buf);
@@ -360,7 +373,7 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                                                 pending_space = false;
                                             }
                                             let en = sp.end.unwrap_or(st + 0.3).max(st);
-                                            p_words.push(WordSpan { start: st, end: en, text: txt });
+                                            p_words.push(WordSpan { start: st, end: en, text: crate::features::clip_text(&txt, 300) });
                                         }
                                     } else if !txt.trim().is_empty() {
                                         if !p_plain.is_empty() && !p_plain.ends_with(' ') {
@@ -416,6 +429,9 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
                         inline_trans: std::mem::take(&mut p_trans),
                         inline_roman: std::mem::take(&mut p_roman),
                     });
+                    if raw_lines.len() >= MAX_LINES {
+                        break;
+                    }
                 }
             }
         }
@@ -451,8 +467,8 @@ pub fn parse_ttml(xml: &str) -> Option<Lyrics> {
         lines.push((r.start, r.text));
         ends.push(r.end);
         words.push(r.words);
-        trans.push(tr);
-        roman.push(rm);
+        trans.push(crate::features::clip_text(&tr, 300));
+        roman.push(crate::features::clip_text(&rm, 300));
     }
 
     Some(Lyrics { lines, ends, words, trans, roman, synced: true })
@@ -526,5 +542,25 @@ mod tests {
         assert_eq!(lyr.trans[0], "我愛你");
         assert_eq!(lyr.roman[0], "aishiteru");
         assert_eq!(lyr.words[0].len(), 2);
+    }
+
+    #[test]
+    fn caps_lines_depth_and_field_lengths() {
+        let long = "a".repeat(500);
+        let deep_open = "<span>".repeat(100);
+        let deep_close = "</span>".repeat(100);
+        let mut xml = String::from("<tt><body><div>");
+        xml.push_str(&format!(
+            "<p begin=\"0.0\" end=\"1.0\"><span begin=\"0.0\" end=\"1.0\">{long}</span>{deep_open}deep{deep_close}<span ttm:role=\"x-translation\">{long}</span><span ttm:role=\"x-roman\">{long}</span></p>"
+        ));
+        for i in 1..6_000 {
+            xml.push_str(&format!("<p begin=\"{i}.0\" end=\"{}.0\">L{i}</p>", i + 1));
+        }
+        xml.push_str("</div></body></tt>");
+        let lyr = parse_ttml(&xml).unwrap();
+        assert_eq!(lyr.lines.len(), 5_000);
+        assert!(lyr.words[0][0].text.chars().count() <= 301);
+        assert!(lyr.trans[0].chars().count() <= 301);
+        assert!(lyr.roman[0].chars().count() <= 301);
     }
 }

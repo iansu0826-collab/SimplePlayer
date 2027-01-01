@@ -24,9 +24,11 @@ pub struct Comment {
 
 /// 彈幕 XML(`<d p="時間,類型,字級,顏色,…">內容</d>`)→ 依時間排序的彈幕
 pub fn parse_xml(xml: &str) -> Vec<Comment> {
+    const MAX_PARSED: usize = 20_000;
     let mut out = Vec::new();
     let mut rest = xml;
-    while let Some(i) = rest.find("<d p=\"") {
+    while out.len() < MAX_PARSED {
+        let Some(i) = rest.find("<d p=\"") else { break };
         rest = &rest[i + 6..];
         let Some(q) = rest.find('"') else { break };
         let attrs = &rest[..q];
@@ -238,7 +240,13 @@ pub fn fetch(ytdlp: &Path, deno: Option<&Path>, url: &str, cache: &Path, convert
     if comments.is_empty() {
         return Err(t!("這部影片沒有彈幕", "This video has no danmaku").into());
     }
-    Ok(comments.into_iter().map(|c| Comment { text: convert(&c.text), ..c }).collect())
+    // 超過 layout 上限時均勻抽樣,保留整段影片的彈幕分布並限制轉碼次數
+    if comments.len() > MAX {
+        let n = comments.len();
+        Ok((0..MAX).map(|i| { let c = &comments[i * n / MAX]; Comment { text: convert(&c.text), ..c.clone() } }).collect())
+    } else {
+        Ok(comments.into_iter().map(|c| Comment { text: convert(&c.text), ..c }).collect())
+    }
 }
 
 /// 播放中這部影片的彈幕:原始內容與依目前設定排好的版面(設定改了就重排)
@@ -493,5 +501,16 @@ mod tests {
         assert!(v.contains("\\pos(540,0)"), "{v}");
         // 不合理的大小退回 1080p
         assert!(to_ass_sized(&c, &id, 0, 0).contains("PlayResX: 1920"));
+    }
+
+    #[test]
+    fn parse_xml_caps_huge_input() {
+        let mut xml = String::from("<i>");
+        for i in 0..25_000 {
+            xml.push_str(&format!("<d p=\"{}.0,1,25,16777215\">m{i}</d>", i % 1000));
+        }
+        xml.push_str("</i>");
+        let c = parse_xml(&xml);
+        assert_eq!(c.len(), 20_000);
     }
 }
